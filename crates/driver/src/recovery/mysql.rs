@@ -161,6 +161,12 @@ fn tool_directories(flavor: &str) -> Vec<PathBuf> {
     } else if cfg!(target_os = "linux") {
         directories.extend(["/usr/bin", "/usr/local/mysql/bin", "/usr/local/bin"].map(PathBuf::from));
     }
+    #[cfg(windows)]
+    directories.extend(if flavor == "mysql" {
+        crate::win::program_files(&["MySQL", "MySQL Server 8.4", "bin"])
+    } else {
+        crate::win::program_files(&["MariaDB 11.8", "bin"])
+    });
     directories
 }
 
@@ -185,7 +191,7 @@ pub(super) async fn find_tools(limits: &Limits, flavor: &str) -> Result<Tools, F
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     for directory in tool_directories(flavor) {
-        let (dump, restore) = (directory.join(dump), directory.join(restore));
+        let (dump, restore) = (super::tool_path(&directory, dump), super::tool_path(&directory, restore));
         if !executable(&dump) || !executable(&restore) {
             continue;
         }
@@ -554,7 +560,7 @@ struct Dumped {
 async fn run_dump(limits: &Limits, mut command: tokio::process::Command, file: &mut tokio::fs::File) -> Result<Dumped, Fail> {
     limits.check()?;
     command.stderr(std::process::Stdio::piped());
-    let Ok(mut child) = command.spawn() else { return Ok(Dumped { success: false, exceeded: false, warning: false, size: 0, digest: [0; 32] }) };
+    let Ok(mut child) = super::spawn(&mut command) else { return Ok(Dumped { success: false, exceeded: false, warning: false, size: 0, digest: [0; 32] }) };
     let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
     let work = async {
         let output = async {
@@ -626,13 +632,13 @@ async fn dump(
     tables: &Inventory,
     case_mode: i64,
 ) -> Result<Manifest, Fail> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(archive).map_err(|_| Fail::BackupFailed)?;
+    let file = super::create_private(archive).map_err(|_| Fail::BackupFailed)?;
     let mut file = tokio::fs::File::from_std(file);
     let args = dump_arguments(flavor, options, database);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let home = format!("HOME={}", scratch.0.to_string_lossy());
-    let command = super::command(&tools.dump, &args, &scratch.0, &[home]);
+    let mut command = super::command(&tools.dump, &args, super::tool_directory(&tools.dump), &[home]);
+    super::in_scratch(&mut command, &scratch.0);
     let dumped = run_dump(limits, command, &mut file).await;
     let closed = file.flush().await.is_ok();
     let dumped = dumped?;
@@ -1625,7 +1631,6 @@ fn archive_error(limits: &Limits) -> Fail {
 
 /// `stageMySQLRestoreArchive`: the rest of stdin, a manifest and the SQL it describes, written to `path`.
 async fn stage_archive(limits: &Limits, path: &Path, input: &mut tokio::io::Stdin) -> Result<Staged, Fail> {
-    use std::os::unix::fs::OpenOptionsExt;
     let mut header = [0u8; 12];
     match limits.guard(input.read_exact(&mut header)).await {
         Ok(Ok(_)) if &header[..8] == MAGIC => {}
@@ -1645,7 +1650,7 @@ async fn stage_archive(limits: &Limits, path: &Path, input: &mut tokio::io::Stdi
     if manifest.sql_bytes > ARCHIVE_LIMIT as i64 - header_size {
         return Err(Fail::TooLarge);
     }
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(|_| Fail::Failed)?;
+    let file = super::create_private(path).map_err(|_| Fail::Failed)?;
     let mut file = tokio::fs::File::from_std(file);
     let (mut sql_hash, mut archive_hash) = (Sha256::new(), Sha256::new());
     archive_hash.update(header);

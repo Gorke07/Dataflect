@@ -3,7 +3,9 @@
 //! credentials in a scratch directory, a backup streams a verified custom archive in frames, and a restore reviews
 //! an archive and then creates a new database from it.
 //!
-//! Unix only: on Windows the Go build keeps these, with its cancellation event and scratch rules.
+//! On Windows the tools must be installed where only administrators can change them, the connection must name its
+//! CA, scratch directories follow `scratch_windows`, and the app's cancellation event stands in for SIGTERM; that
+//! part is compiled, not run.
 
 use std::cell::Cell;
 use std::future::Future;
@@ -37,6 +39,8 @@ const COPY_BUFFER: usize = 32 << 10;
 const MAX_TOOL_BYTES: u64 = 512 << 20;
 
 mod mysql;
+#[cfg(windows)]
+mod scratch_windows;
 
 pub const BACKUP: &str = "native-postgres-backup";
 pub const RESTORE: &str = "--native-postgres-restore";
@@ -119,9 +123,13 @@ impl Limits {
     /// Count the budget from now, and with `sigterm` listen for SIGTERM from now.
     fn start(budget: Duration, sigterm: bool) -> Self {
         let (sender, state) = tokio::sync::watch::channel(None);
+        #[cfg(unix)]
         let mut terminate = if sigterm { tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok() } else { None };
+        #[cfg(not(unix))]
+        let _ = sigterm;
         let deadline = tokio::time::Instant::now() + budget;
         tokio::spawn(async move {
+            #[cfg(unix)]
             let signalled = async {
                 match terminate.as_mut() {
                     Some(signal) => {
@@ -130,9 +138,13 @@ impl Limits {
                     None => std::future::pending().await,
                 }
             };
+            #[cfg(not(unix))]
+            let signalled = std::future::pending::<()>();
             let reason = tokio::select! {
                 () = tokio::time::sleep_until(deadline) => Fail::Timeout,
                 () = signalled => Fail::Cancelled,
+                // The app's Windows cancellation event, once negotiated.
+                () = crate::cancel_event::cancelled() => Fail::Cancelled,
             };
             let _ = sender.send(Some(reason));
         });
@@ -212,22 +224,67 @@ fn tool_locations() -> Vec<PathBuf> {
         }
         locations.extend(["/usr/bin", "/usr/local/pgsql/bin", "/usr/local/bin"].map(String::from));
     }
+    #[cfg(windows)]
+    {
+        let roots = crate::win::program_files(&[]);
+        let mut found = Vec::new();
+        for major in (14..=30).rev() {
+            for root in &roots {
+                found.push(root.join("PostgreSQL").join(major.to_string()).join("bin"));
+            }
+        }
+        return found;
+    }
+    #[cfg_attr(windows, allow(unreachable_code))]
     locations.into_iter().map(PathBuf::from).collect()
 }
 
+/// `recoveryToolPath`.
+fn tool_path(directory: &Path, tool: &str) -> PathBuf {
+    if cfg!(windows) { directory.join(format!("{tool}.exe")) } else { directory.join(tool) }
+}
+
+/// `recoveryRequiresExplicitCA`: on Windows the tools cannot use the system roots, so the connection names its CA.
+fn requires_explicit_ca(source: &Source) -> bool {
+    cfg!(windows) && source.ca_certificate_pem.as_deref().unwrap_or_default().is_empty()
+}
+
 /// `executablePostgresTool`.
+#[cfg(unix)]
 fn executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-/// `findPostgresBackupTools`: the first location with both tools.
-fn find_tools() -> Result<Tools, Fail> {
-    tool_locations()
-        .into_iter()
-        .map(|location| Tools { dump: location.join("pg_dump"), restore: location.join("pg_restore") })
-        .find(|tools| executable(&tools.dump) && executable(&tools.restore))
-        .ok_or(Fail::ToolsUnavailable)
+#[cfg(windows)]
+fn executable(path: &Path) -> bool {
+    crate::win::trusted_tool(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn executable(_: &Path) -> bool {
+    false
+}
+
+/// `findPostgresBackupTools`: the first location with both tools; on Windows, both of the same version.
+async fn find_tools(limits: &Limits) -> Result<Tools, Fail> {
+    for location in tool_locations() {
+        if limits.check().is_err() {
+            break;
+        }
+        let tools = Tools { dump: tool_path(&location, "pg_dump"), restore: tool_path(&location, "pg_restore") };
+        if !executable(&tools.dump) || !executable(&tools.restore) {
+            continue;
+        }
+        if cfg!(windows) {
+            let version = tool_version(limits, &tools.dump, "pg_dump").await;
+            if version.is_empty() || version != tool_version(limits, &tools.restore, "pg_restore").await {
+                continue;
+            }
+        }
+        return Ok(tools);
+    }
+    Err(Fail::ToolsUnavailable)
 }
 
 /// Where a tool's standard output goes.
@@ -265,12 +322,62 @@ fn command(executable: &Path, args: &[&str], directory: &Path, env: &[String]) -
     command
 }
 
+/// The directory a tool runs in before `in_scratch`: its own (`postgresUtilityCommand`).
+fn tool_directory(executable: &Path) -> &Path {
+    executable.parent().unwrap_or(Path::new("/"))
+}
+
+/// `setRecoveryUtilityScratch`: on Unix the tool runs in the scratch directory; on Windows it stays in its own
+/// directory, and its profile and temporary folders are the scratch directory.
+fn in_scratch(command: &mut tokio::process::Command, scratch: &Path) {
+    if cfg!(windows) {
+        for name in ["APPDATA", "USERPROFILE", "LOCALAPPDATA", "TEMP", "TMP"] {
+            command.env(name, scratch);
+        }
+    } else {
+        command.current_dir(scratch);
+    }
+}
+
+/// `configureRecoveryUtilityPlatform`: on Windows an absolute `.exe`, with only the system folders on `PATH`, in
+/// the kill-on-close job and without a console window. False when the tool must not start.
+#[cfg(windows)]
+fn platform(command: &mut tokio::process::Command) -> bool {
+    use crate::win;
+    let std = command.as_std();
+    let program = Path::new(std.get_program());
+    if !program.is_absolute() || !win::exe(program) {
+        return false;
+    }
+    let directory = std.get_current_dir().map(Path::to_path_buf).unwrap_or_default();
+    let (Some(root), Some(system)) = (win::windows_directory(), win::system_directory()) else { return false };
+    if !win::fixed_path(&root) || !win::fixed_path(&system) || win::contain_process_tree().is_err() {
+        return false;
+    }
+    let Ok(path) = std::env::join_paths([directory, system, root.clone()]) else { return false };
+    command.env("SystemRoot", &root).env("WINDIR", &root).env("PATH", path).creation_flags(win::CREATE_NO_WINDOW);
+    true
+}
+
+#[cfg(not(windows))]
+fn platform(_: &mut tokio::process::Command) -> bool {
+    true
+}
+
+/// Start a tool, unless the platform refuses it.
+fn spawn(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    if !platform(command) {
+        return Err(std::io::Error::other("the tool cannot start here"));
+    }
+    command.spawn()
+}
+
 /// Run a tool to its end, its output into `sink` up to `limit` bytes. `started` runs once it is running. When the
 /// limits stop it, it is killed and reaped before this returns.
 async fn run(limits: &Limits, mut command: tokio::process::Command, mut sink: Sink<'_>, limit: u64, started: impl FnOnce()) -> Result<Ran, Fail> {
     // exec.CommandContext starts nothing once its context has ended.
     limits.check()?;
-    let Ok(mut child) = command.spawn() else { return Ok(Ran { success: false, exceeded: false }) };
+    let Ok(mut child) = spawn(&mut command) else { return Ok(Ran { success: false, exceeded: false }) };
     started();
     let mut output = child.stdout.take();
     let work = async {
@@ -361,9 +468,37 @@ fn go_atoi(text: &str) -> Option<i64> {
 }
 
 /// A private directory that is removed with what it holds (`newRecoveryScratch`).
-struct Scratch(PathBuf);
+struct Scratch(
+    PathBuf,
+    // Held for its lease, and dropped to remove the run.
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    scratch_windows::Run,
+);
 
 impl Scratch {
+    #[cfg(windows)]
+    fn new(_: &str) -> Option<Self> {
+        let (path, run) = scratch_windows::create()?;
+        Some(Self(path, run))
+    }
+
+    #[cfg(windows)]
+    fn private(&self) -> bool {
+        self.0.is_absolute() && scratch_windows::private(&self.0)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn new(_: &str) -> Option<Self> {
+        None
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn private(&self) -> bool {
+        false
+    }
+
+    #[cfg(unix)]
     fn new(prefix: &str) -> Option<Self> {
         use std::os::unix::ffi::OsStringExt;
         let template = std::env::temp_dir().join(format!("{prefix}XXXXXXXXXX"));
@@ -378,23 +513,34 @@ impl Scratch {
     }
 
     /// `privateRecoveryScratch`.
+    #[cfg(unix)]
     fn private(&self) -> bool {
         use std::os::unix::fs::PermissionsExt;
         self.0.is_absolute() && std::fs::metadata(&self.0).is_ok_and(|metadata| metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0)
     }
 }
 
+/// On Windows the run removes itself, and only its own files.
+#[cfg(not(windows))]
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
+/// A new file only this user can read: mode 0600 on Unix; on Windows the scratch directory's private DACL.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 /// `writePostgresPrivateFile`.
 fn private_file(path: &Path, value: &str) -> bool {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) else { return false };
+    let Ok(mut file) = create_private(path) else { return false };
     file.write_all(value.as_bytes()).is_ok()
 }
 
@@ -414,7 +560,14 @@ fn plain(text: &str) -> bool {
 fn utility_connection(source: &Source, scratch: &Scratch) -> Result<Vec<String>, Fail> {
     let refused = Err(Fail::Connection);
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
-    if source.engine != "postgres" || !source.direct_tls() || !ssh.is_empty() || source.port == 0 || source.database.is_empty() || source.user.is_empty() {
+    if source.engine != "postgres"
+        || !source.direct_tls()
+        || !ssh.is_empty()
+        || source.port == 0
+        || source.database.is_empty()
+        || source.user.is_empty()
+        || requires_explicit_ca(source)
+    {
         return refused;
     }
     if crate::policy::normalized_host(&source.host).is_none() || ![&source.database, &source.user, &source.password].iter().all(|field| plain(field)) {
@@ -496,12 +649,12 @@ async fn verify_archive(limits: &Limits, tools: &Tools, path: &Path) -> Result<u
 
 /// `dumpPostgresArchive`: `pg_dump` of the connection's database, read-only, into `archive`.
 async fn dump(limits: &Limits, tools: &Tools, scratch: &Scratch, archive: &Path, env: &[String]) -> Result<(), Fail> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(archive).map_err(|_| Fail::BackupFailed)?;
+    let file = create_private(archive).map_err(|_| Fail::BackupFailed)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut env = env.to_vec();
     env.push("PGOPTIONS=-c default_transaction_read_only=on".into());
-    let dump = command(&tools.dump, &["--format=custom", "--no-password", "--lock-wait-timeout=5000"], &scratch.0, &env);
+    let mut dump = command(&tools.dump, &["--format=custom", "--no-password", "--lock-wait-timeout=5000"], tool_directory(&tools.dump), &env);
+    in_scratch(&mut dump, &scratch.0);
     let ran = run(limits, dump, Sink::File(&mut file), ARCHIVE_LIMIT, || {}).await;
     let closed = file.flush().await.and(file.sync_all().await).is_ok();
     let ran = ran?;
@@ -569,7 +722,7 @@ async fn backup(limits: &Limits, operation: &str) -> Result<(), Fail> {
     if source.engine == "mysql" {
         return mysql::backup(limits, &source).await;
     }
-    let tools = find_tools();
+    let tools = find_tools(limits).await;
     limits.check()?;
     let tools = tools?;
     require_trust(limits, &source, &tools.dump, "pg_dump").await?;
@@ -746,9 +899,8 @@ struct Archive {
 
 /// `stagePostgresRestoreArchive`: the rest of stdin, verified, with its digest and TOC entries.
 async fn stage(limits: &Limits, tools: &Tools, scratch: &Scratch, input: &mut tokio::io::Stdin) -> Result<Archive, Fail> {
-    use std::os::unix::fs::OpenOptionsExt;
     let path = scratch.0.join("snapshot.dump");
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|_| Fail::Failed)?;
+    let file = create_private(&path).map_err(|_| Fail::Failed)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut digest = Sha256::new();
     let copy = async {
@@ -854,6 +1006,7 @@ async fn prepare(limits: &Limits, maintenance: &Source, input: &mut tokio::io::S
         || maintenance.database == destination
         || !valid_name(destination)
         || !valid_name(&maintenance.user)
+        || requires_explicit_ca(maintenance)
     {
         return invalid;
     }
@@ -862,7 +1015,7 @@ async fn prepare(limits: &Limits, maintenance: &Source, input: &mut tokio::io::S
     }
     authorize(maintenance, destination, environment)?;
     limits.check()?;
-    let tools = find_tools();
+    let tools = find_tools(limits).await;
     limits.check()?;
     let tools = tools?;
     require_trust(limits, maintenance, &tools.restore, "pg_restore").await?;
@@ -1013,7 +1166,7 @@ async fn apply(limits: &Limits, maintenance: &Source, prepared: &Prepared, outco
     authorize(maintenance, &review.destination, &review.environment)?;
     // No archive-controlled creation, cleanup, ACLs or owners; the first error ends the one transaction.
     let path = prepared.archive.path.to_string_lossy().into_owned();
-    let restore = command(
+    let mut restore = command(
         &prepared.tools.restore,
         &[
             "--format=custom",
@@ -1030,9 +1183,10 @@ async fn apply(limits: &Limits, maintenance: &Source, prepared: &Prepared, outco
             "--",
             &path,
         ],
-        &prepared.scratch.0,
+        tool_directory(&prepared.tools.restore),
         &env,
     );
+    in_scratch(&mut restore, &prepared.scratch.0);
     let started = Cell::new(false);
     let ran = run(limits, restore, Sink::Discard, u64::MAX, || {
         started.set(true);
@@ -1127,11 +1281,16 @@ async fn restore_reply(limits: &Limits, engine: &str) -> Option<String> {
 /// the banner; a backup answers with frames and its exit status, a restore with one reply line.
 pub fn run_command(operation: &str, banner: &[u8]) -> ExitCode {
     use std::io::Write;
+    // The Windows cancellation event is opened before the banner and acknowledged after it.
+    let Ok(negotiated) = crate::cancel_event::negotiate() else { return ExitCode::FAILURE };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
     let code = runtime.block_on(async {
         let limits = Limits::start(TIMEOUT, true);
         let mut stdout = std::io::stdout();
         if stdout.write_all(banner).and_then(|()| stdout.flush()).is_err() {
+            return 1;
+        }
+        if negotiated && stdout.write_all(crate::cancel_event::ACKNOWLEDGEMENT.as_bytes()).and_then(|()| stdout.flush()).is_err() {
             return 1;
         }
         if operation == BACKUP || operation == MYSQL_BACKUP {
@@ -1173,22 +1332,56 @@ struct FileFacts {
     modified: Option<std::time::SystemTime>,
 }
 
-fn facts(metadata: &std::fs::Metadata) -> FileFacts {
+/// `os.SameFile`'s identity of an open file.
+#[cfg(unix)]
+fn identity(file: &std::fs::File) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    FileFacts { device: metadata.dev(), inode: metadata.ino(), mode: metadata.mode(), size: metadata.size(), modified: metadata.modified().ok() }
+    let metadata = file.metadata().ok()?;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn identity(file: &std::fs::File) -> Option<(u64, u64)> {
+    let (volume, high, low) = crate::win::identity(file)?;
+    Some((u64::from(volume), (u64::from(high) << 32) | u64::from(low)))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn identity(_: &std::fs::File) -> Option<(u64, u64)> {
+    None
+}
+
+/// `os.FileMode` as Go compares it: the Unix mode, or on Windows whether the file is read-only.
+fn mode(metadata: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::MetadataExt::mode(metadata)
+    }
+    #[cfg(not(unix))]
+    {
+        u32::from(metadata.permissions().readonly())
+    }
+}
+
+/// `os.Stat` of a path: what the file it names is now.
+fn facts(path: &Path) -> Option<FileFacts> {
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let (device, inode) = identity(&file)?;
+    Some(FileFacts { device, inode, mode: mode(&metadata), size: metadata.len(), modified: metadata.modified().ok() })
 }
 
 /// `hashRecoveryTool`: the digest of a regular file of up to 512 MiB, and what it was.
 fn hash_tool(path: &Path) -> Option<(String, FileFacts)> {
     use std::io::Read;
-    use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() < 1 || metadata.len() > MAX_TOOL_BYTES {
         return None;
     }
+    let stated = facts(path)?;
     let file = std::fs::File::open(path).ok()?;
     let opened = file.metadata().ok()?;
-    if opened.dev() != metadata.dev() || opened.ino() != metadata.ino() || !opened.is_file() {
+    if identity(&file)? != (stated.device, stated.inode) || !opened.is_file() {
         return None;
     }
     let mut hash = Sha256::new();
@@ -1206,7 +1399,7 @@ fn hash_tool(path: &Path) -> Option<(String, FileFacts)> {
     if size != metadata.len() {
         return None;
     }
-    Some((hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect(), facts(&metadata)))
+    Some((hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect(), stated))
 }
 
 /// `attestRecoveryToolIdentity`: both tools' digests, and a plain version that `version` reads while neither file
@@ -1222,7 +1415,7 @@ async fn attest(limits: &Limits, engine: &'static str, dump: &Path, restore: &Pa
         let parts: Vec<&str> = version.split('.').collect();
         (2..=3).contains(&parts.len()) && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
     };
-    let unchanged = |path: &Path, expected: &FileFacts| std::fs::metadata(path).is_ok_and(|metadata| facts(&metadata) == *expected);
+    let unchanged = |path: &Path, expected: &FileFacts| facts(path).is_some_and(|facts| facts == *expected);
     if limits.check().is_err() || !numbered || !unchanged(dump, &dump_facts) || !unchanged(restore, &restore_facts) {
         return None;
     }
@@ -1232,7 +1425,7 @@ async fn attest(limits: &Limits, engine: &'static str, dump: &Path, restore: &Pa
 /// `selectedRecoveryToolIdentity`.
 async fn tool_identity(limits: &Limits, engine: &'static str) -> Option<ToolIdentity> {
     if engine == "postgres" {
-        let tools = find_tools().ok()?;
+        let tools = find_tools(limits).await.ok()?;
         return attest(limits, engine, &tools.dump, &tools.restore, async || {
             let dump = tool_version(limits, &tools.dump, "pg_dump").await;
             let restore = tool_version(limits, &tools.restore, "pg_restore").await;
@@ -1246,7 +1439,11 @@ async fn tool_identity(limits: &Limits, engine: &'static str) -> Option<ToolIden
 
 /// `postgresRecoveryToolsAvailable`.
 async fn postgres_tools_available(limits: &Limits) -> bool {
-    let Ok(tools) = find_tools() else { return false };
+    let Ok(tools) = find_tools(limits).await else { return false };
+    // Windows discovery has already run and compared both tools.
+    if cfg!(windows) {
+        return true;
+    }
     let dump = tool_version(limits, &tools.dump, "pg_dump").await;
     !dump.is_empty() && dump == tool_version(limits, &tools.restore, "pg_restore").await
 }
@@ -1286,6 +1483,8 @@ pub fn tools_diagnostic(args: &[std::ffi::OsString]) -> ExitCode {
                 None => ExitCode::FAILURE,
             };
         }
+        #[cfg(windows)]
+        scratch_windows::cleanup_inactive();
         #[derive(Serialize)]
         struct Report {
             version: u8,

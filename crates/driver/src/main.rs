@@ -36,7 +36,6 @@ mod mysql_sql_write;
 mod parameters;
 mod policy;
 mod postgres;
-#[cfg(unix)]
 mod recovery;
 mod request;
 mod schema;
@@ -92,7 +91,6 @@ fn main() -> ExitCode {
     if first.is_some_and(|first| first.starts_with("--check-database-write-policy")) {
         return policy::diagnostic(&args);
     }
-    #[cfg(unix)]
     if first.is_some_and(|first| first.starts_with("--check-database-recovery-tools")) {
         return recovery::tools_diagnostic(&args);
     }
@@ -101,7 +99,6 @@ fn main() -> ExitCode {
         _ => return delegate::exec(&args),
     };
     // PostgreSQL backups and restores read their own input after the banner.
-    #[cfg(unix)]
     if [recovery::BACKUP, recovery::RESTORE, recovery::MYSQL_BACKUP, recovery::MYSQL_RESTORE].contains(&operation) {
         return recovery::run_command(operation, native_protocol_banner().as_bytes());
     }

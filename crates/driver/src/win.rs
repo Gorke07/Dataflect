@@ -375,3 +375,106 @@ pub(crate) fn contain_process_tree() -> Result<(), ()> {
     });
     if joined { Ok(()) } else { Err(()) }
 }
+
+/// `FILE_WRITE_DATA`, `FILE_APPEND_DATA`, `FILE_WRITE_EA` and `FILE_WRITE_ATTRIBUTES`.
+const OBJECT_WRITE: u32 = 0x0002 | 0x0004 | 0x0010 | 0x0100;
+/// `GENERIC_WRITE`, `GENERIC_ALL`, `DELETE`, `WRITE_DAC`, `WRITE_OWNER` and `FILE_DELETE_CHILD`.
+const REPLACE: u32 = GENERIC_WRITE | 0x1000_0000 | DELETE | 0x0004_0000 | 0x0008_0000 | 0x40;
+
+/// `checkRecoveryWindowsACL`: owned by an `allowed` SID, and no one else may replace it, nor, unless
+/// `parent_only`, write it.
+pub(crate) fn recovery_acl(path: &Path, directory: bool, parent_only: bool, allowed: &dyn Fn(PSID) -> bool) -> bool {
+    let Ok(handle) = open(path, directory, READ_CONTROL, SHARE_READ | SHARE_WRITE | SHARE_DELETE, OPEN_EXISTING, false) else { return false };
+    let forbidden = if parent_only { REPLACE } else { REPLACE | OBJECT_WRITE };
+    Descriptor::of(handle.0).is_some_and(|descriptor| descriptor.trusted(allowed, forbidden, false))
+}
+
+/// `protectedRecoveryWindowsAncestors`: every directory from the drive root down to `directory` is protected by
+/// `allowed` SIDs; only `directory` itself is checked for writes.
+pub(crate) fn protected_ancestors(directory: &Path, allowed: &dyn Fn(PSID) -> bool) -> bool {
+    if !fixed_path(directory) {
+        return false;
+    }
+    let mut paths = vec![directory.to_path_buf()];
+    loop {
+        let last = paths.last().cloned().unwrap_or_default();
+        let next = parent(&last);
+        if next == last {
+            break;
+        }
+        paths.push(next);
+    }
+    let Some(root) = paths.last() else { return false };
+    if open(root, true, 0, SHARE_READ | SHARE_WRITE | SHARE_DELETE, OPEN_EXISTING, false).is_err() {
+        return false;
+    }
+    (0..paths.len() - 1).rev().all(|index| recovery_acl(&paths[index], true, index != 0, allowed))
+}
+
+/// `windows.CreateDirectory` with the security descriptor of `sddl`.
+pub(crate) fn create_directory(path: &Path, sddl: &str) -> io::Result<()> {
+    use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows::Win32::Storage::FileSystem::CreateDirectoryW;
+    let name = wide(path.as_os_str()).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let text = wide(OsStr::new(sddl)).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: NUL-terminated wide strings; the descriptor is LocalAlloc'd and freed once below.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(text.as_ptr()), SDDL_REVISION_1, &mut descriptor, None)
+            .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xFFFF))?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        let made = CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&attributes));
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        made.map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xFFFF))
+    }
+}
+
+/// `ERROR_ALREADY_EXISTS`.
+pub(crate) const ALREADY_EXISTS: i32 = 183;
+
+/// `markRecoveryScratchForDeletion`: the object goes once its last handle closes.
+pub(crate) fn mark_for_deletion(handle: HANDLE) -> bool {
+    use windows::Win32::Storage::FileSystem::{FileDispositionInfo, SetFileInformationByHandle};
+    // FILE_DISPOSITION_INFO.DeleteFile.
+    let value = 1u8;
+    // SAFETY: a live handle opened with DELETE access, and a one-byte FILE_DISPOSITION_INFO.
+    unsafe { SetFileInformationByHandle(handle, FileDispositionInfo, std::ptr::from_ref(&value).cast(), 1) }.is_ok()
+}
+
+/// Random bytes from the system's generator.
+pub(crate) fn random(buffer: &mut [u8]) -> bool {
+    use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    // SAFETY: a writable buffer; no algorithm handle with the system-preferred flag.
+    unsafe { BCryptGenRandom(None, buffer, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok()
+}
+
+/// `windowsRecoveryToolLocations`: `parts` under each Program Files folder on a fixed drive, without repeats.
+pub(crate) fn program_files(parts: &[&str]) -> Vec<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86};
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for id in [&FOLDERID_ProgramFilesX64, &FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86] {
+        let Some(path) = known_folder(id).filter(|path| fixed_path(path)) else { continue };
+        let candidate = parts.iter().fold(path, |path, part| path.join(part));
+        let text = candidate.to_string_lossy().to_lowercase();
+        if !folders.iter().any(|folder| folder.to_string_lossy().to_lowercase() == text) {
+            folders.push(candidate);
+        }
+    }
+    folders
+}
+
+/// Whether a path ends in `.exe`, in any case.
+pub(crate) fn exe(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+}
+
+/// `executablePostgresTool` on Windows: an `.exe` in directories, and itself, that only administrators and
+/// TrustedInstaller may change.
+pub(crate) fn trusted_tool(path: &Path) -> bool {
+    exe(path) && protected_ancestors(&parent(path), &recovery_administrator) && recovery_acl(path, false, false, &recovery_administrator)
+}
