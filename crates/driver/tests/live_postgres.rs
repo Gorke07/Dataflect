@@ -1199,10 +1199,26 @@ fn ssh_bastions_match_the_go_driver() {
         ("native-query-script", serde_json::json!({"sql": "SELECT 1", "sql_script": [{"start": 0, "end": 8}]})),
         ("sql-catalog", serde_json::json!({})),
         ("query", serde_json::json!({"sql": "SELECT 1; SELECT {{v}}", "sql_cursor": 10})),
+        ("native-data-scan", serde_json::json!({"object": object, "native_data_scan": {"limit": 1}})),
     ];
     for (operation, fields) in &later {
         let reply = run(operation, jump.clone(), fields.clone(), &env);
         assert!(!reply.contains("issue") && !reply.contains("error"), "{operation}: {reply}");
+    }
+    let layout: serde_json::Value = serde_json::from_str(snapshot.split_once('\n').unwrap().1).unwrap();
+    let probe =
+        serde_json::json!({"object": object, "native_data_probe": {"layout_revision": layout["native_data_snapshot"]["layout_revision"], "keys": [[1]]}});
+    let reply = run("native-data-probe", jump.clone(), probe.clone(), &env);
+    assert!(reply.contains("\"revisions\":[\""), "{reply}");
+    let export = |operation: &str, source: &serde_json::Value, env: &[(&str, &str)]| {
+        for fields in [serde_json::json!({"object": object}), serde_json::json!({"sql": "SELECT * FROM public.items"})] {
+            let mut fields = fields;
+            fields["source"] = source.clone();
+            compare_export(&cluster, "postgres", operation, fields, true, env);
+        }
+    };
+    for operation in ["native-export-csv", "native-export-jsonl"] {
+        export(operation, &jump, &env);
     }
     let ssh = |code: &str| {
         let text = match code {
@@ -1238,6 +1254,10 @@ fn ssh_bastions_match_the_go_driver() {
         // The reply to an SSH failure differs by operation: a script names the code in its own issue.
         for (operation, fields) in &later {
             run(operation, source.clone(), fields.clone(), env);
+        }
+        run("native-data-probe", source.clone(), probe.clone(), env);
+        for operation in ["native-export-csv", "native-export-jsonl"] {
+            export(operation, &source, env);
         }
     }
 }
@@ -1984,13 +2004,20 @@ fn compare_export(cluster: &Cluster, user: &str, operation: &str, fields: serde_
         },
     });
     for (key, value) in fields.as_object().unwrap() {
-        request[key] = value.clone();
+        if key == "source" {
+            for (key, value) in value.as_object().unwrap() {
+                request["source"][key] = value.clone();
+            }
+        } else {
+            request[key] = value.clone();
+        }
     }
     let request = request.to_string();
     let args = ["--native-protocol=32", operation];
     let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
     let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), answer_here, None, env).0;
     assert_eq!(have.code, want.code, "{request}");
+    assert_eq!(have.raw.is_empty(), want.raw.is_empty(), "{request}");
     let (want, have) = (deframe(&want.raw), deframe(&have.raw));
     assert_eq!(have.is_some(), want.is_some(), "{request}");
     let (want_file, want_count) = want?;
@@ -2100,10 +2127,7 @@ fn exports_match_the_go_driver() {
             compare_export(&cluster, "postgres", operation, fields, false, &[]);
         }
     }
-    let mut closed = serde_json::json!({"sql": "SELECT 1"});
-    closed["source"] = serde_json::json!({"engine": "postgres", "host": "127.0.0.1", "port": 1, "database": "app", "user": "postgres",
-        "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca")});
-    compare_export(&cluster, "postgres", "native-export-csv", closed, true, &[]);
+    compare_export(&cluster, "postgres", "native-export-csv", serde_json::json!({"sql": "SELECT 1", "source": {"port": 1}}), true, &[]);
 }
 
 #[test]
