@@ -87,7 +87,7 @@ impl Failure {
 }
 
 /// `connectVerifiedSQLServer`: connects over verified TLS and checks the server, database and login.
-async fn connect_verified(source: &Source) -> Result<Session, Failure> {
+pub(crate) async fn connect_verified(source: &Source) -> Result<Session, Failure> {
     let config = crate::tls::client_config(source.ca_bundle(), None).map_err(|_| Issue::TlsFailed)?;
     let server_name = crate::tls::server_name(&source.host).map_err(|_| Issue::TlsFailed)?;
     let settings = tds::Settings {
@@ -214,9 +214,9 @@ fn diagnostic(label: &str, text: &str) -> Vec<crate::values::Value> {
 
 const RELATION_JOIN: &str = " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
 const LOCAL_TABLE_JOIN: &str = "FROM sys.tables AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
-const USER_RELATIONS: &str = " WHERE o.type IN ('U','V') AND o.is_ms_shipped=0
+pub(crate) const USER_RELATIONS: &str = " WHERE o.type IN ('U','V') AND o.is_ms_shipped=0
 	AND s.name NOT IN (N'sys',N'INFORMATION_SCHEMA')";
-const SELECT_PERMISSION: &str = "HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','SELECT',QUOTENAME(c.name),'COLUMN')=1";
+pub(crate) const SELECT_PERMISSION: &str = "HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','SELECT',QUOTENAME(c.name),'COLUMN')=1";
 const ORDINARY_TABLE: &str = " AND DB_ID()>4 AND o.is_external=0 AND o.is_filetable=0 AND o.is_memory_optimized=0 AND o.temporal_type=0 AND NOT EXISTS (SELECT 1 FROM sys.security_predicates AS p JOIN sys.security_policies AS pol ON p.object_id=pol.object_id
 		WHERE p.target_object_id=o.object_id AND p.predicate_type=0 AND pol.is_enabled=1)";
 /// The system type ids a grid can show (`sqlServerProjectionKinds`), in order.
@@ -692,7 +692,7 @@ pub(crate) async fn open_object(
 // ---------------------------------------------------------------------------------------------------------------
 // The editor's SELECT (`runSQLServerSelect`, `runSQLServerExplain`).
 
-const EXACT_OBJECT: &str = " AND CONVERT(varbinary(256),s.name)=CONVERT(varbinary(256),@schema)
+pub(crate) const EXACT_OBJECT: &str = " AND CONVERT(varbinary(256),s.name)=CONVERT(varbinary(256),@schema)
 	AND CONVERT(varbinary(256),o.name)=CONVERT(varbinary(256),@name)
 	AND o.type=@kind";
 

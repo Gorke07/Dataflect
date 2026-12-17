@@ -46,6 +46,7 @@ mod sql_catalog;
 mod sql_check;
 mod sql_write;
 mod sqlserver;
+mod sqlserver_edit;
 mod sqlserver_export;
 mod sqlserver_select;
 mod ssh;
@@ -108,6 +109,10 @@ fn main() -> ExitCode {
     if [recovery::BACKUP, recovery::RESTORE, recovery::MYSQL_BACKUP, recovery::MYSQL_RESTORE].contains(&operation) {
         return recovery::run_command(operation, native_protocol_banner().as_bytes());
     }
+    // A SQL Server edit request is always answered here: every request it cannot use is `invalid_request`.
+    if operation == sqlserver_edit::REVIEW || operation == sqlserver_edit::APPLY {
+        return sqlserver_edit(operation);
+    }
     if !request::answered_here(operation) {
         return delegate::exec(&args);
     }
@@ -130,6 +135,22 @@ fn main() -> ExitCode {
         Some(request) => answer(&request),
         None => delegate::after_banner(&args, &input, banner.as_bytes()),
     }
+}
+
+/// A SQL Server edit after the banner.
+fn sqlserver_edit(operation: &str) -> ExitCode {
+    if write_stdout(native_protocol_banner().as_bytes()) != ExitCode::SUCCESS {
+        return ExitCode::FAILURE;
+    }
+    let mut input = Vec::new();
+    if std::io::stdin().lock().take(sqlserver_edit::REQUEST_LIMIT as u64 + 1).read_to_end(&mut input).is_err() {
+        input.clear();
+    }
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
+    let reply = runtime.block_on(sqlserver_edit::answer(operation, &input));
+    let Ok(mut line) = json::go_encode(&reply) else { return ExitCode::FAILURE };
+    line.push('\n');
+    write_stdout(line.as_bytes())
 }
 
 /// `--capabilities`: the component name and protocol version, for the app's driver check. Anything else that starts

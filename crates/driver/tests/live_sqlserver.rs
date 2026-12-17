@@ -436,6 +436,308 @@ fn sqlserver_reads_match_the_go_driver() {
     selects_match(&server);
     exports_match(&server);
     structures_match(&server);
+    server.exec("app", EDIT_FIXTURE);
+    edit_refusals_match(&server);
+    #[cfg(feature = "test-machine-policy")]
+    edits_apply(&server);
+}
+
+const EDIT_FIXTURE: &str = "
+CREATE TABLE dbo.edits (id int PRIMARY KEY, qty int NOT NULL, note nvarchar(40) NULL, price decimal(9,2) NULL, rv rowversion);
+INSERT INTO dbo.edits (id, qty, note, price) VALUES (1, 10, N'eski', 1.50), (2, 20, NULL, NULL);
+CREATE TABLE dbo.edit_locked (id int PRIMARY KEY, qty int NOT NULL, rv rowversion);
+INSERT INTO dbo.edit_locked (id, qty) VALUES (1, 1);
+CREATE TABLE dbo.edit_triggered (id int PRIMARY KEY, qty int NOT NULL, rv rowversion);
+INSERT INTO dbo.edit_triggered (id, qty) VALUES (1, 1);
+EXEC('CREATE TRIGGER dbo.edit_audit ON dbo.edit_triggered AFTER UPDATE AS SET NOCOUNT ON');
+GRANT UPDATE ON dbo.edits TO app;
+GRANT UPDATE ON dbo.edit_triggered TO app;
+GRANT VIEW DEFINITION TO app;
+";
+
+const EDIT_REVIEW: &str = "native-sqlserver-row-review";
+const EDIT_APPLY: &str = "native-sqlserver-row-apply";
+
+/// A SQL Server edit request of `edit` to `table`, read-only for a review and writable for an apply.
+fn edit_request(operation: &str, port: u16, ca: &str, table: &str, edit: &serde_json::Value) -> Vec<u8> {
+    request(operation, port, ca, |value| {
+        value["source"]["read_only"] = (operation == EDIT_REVIEW).into();
+        value["object"] = serde_json::json!({"schema": "dbo", "name": table, "kind": "table"});
+        value["native_sqlserver_edit"] = edit.clone();
+    })
+}
+
+/// Without a machine policy no SQL Server edit reaches the server: each request is `invalid_request` or
+/// `policy_denied` in both drivers.
+fn edit_refusals_match(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let edit = serde_json::json!({"environment": "staging", "key_column": "id", "column": "qty", "rowversion_column": "rv", "key": "1", "before": "10", "after": "11", "rowversion": "00000000000007d1"});
+    let mut denied = 0;
+    let mut check = |operation: &str, body: Vec<u8>| {
+        let reply = compare(operation, &body, true).unwrap();
+        assert!(reply.contains("\"policy_denied\":true") || reply.contains("\"code\":\"invalid_request\""), "{reply}");
+        denied += usize::from(reply.contains("policy_denied"));
+    };
+    let changed = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut edit = edit.clone();
+        change(&mut edit);
+        edit
+    };
+    let digest = "a".repeat(64);
+    let cases: Vec<(&str, serde_json::Value)> = vec![
+        (EDIT_REVIEW, edit.clone()),
+        (EDIT_APPLY, changed(&|edit| edit["digest"] = digest.clone().into())),
+        (EDIT_APPLY, edit.clone()),
+        (EDIT_REVIEW, changed(&|edit| edit["digest"] = digest.clone().into())),
+        (EDIT_REVIEW, changed(&|edit| edit["environment"] = "production".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["after"] = "+11".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["after"] = "011".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["after"] = "10".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["key"] = "-0".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["after"] = "".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["after"] = 11.into())),
+        (EDIT_REVIEW, changed(&|edit| edit["after"] = serde_json::Value::Null)),
+        (EDIT_REVIEW, changed(&|edit| edit["rowversion"] = "00000000000007D1".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["rowversion"] = "07d1".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["column"] = "id".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["rowversion_column"] = "id".into())),
+        (EDIT_REVIEW, changed(&|edit| edit["extra"] = "x".into())),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                edit.as_object_mut().unwrap().remove("before");
+                edit.as_object_mut().unwrap().remove("after");
+                edit["text_values"] = serde_json::json!({"before": null, "after": "<yeni>"});
+            }),
+        ),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                edit.as_object_mut().unwrap().remove("before");
+                edit.as_object_mut().unwrap().remove("after");
+                edit["text_values"] = serde_json::json!({"before": null});
+            }),
+        ),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                edit.as_object_mut().unwrap().remove("before");
+                edit.as_object_mut().unwrap().remove("after");
+                edit["decimal_values"] = serde_json::json!({"before": "-0.0", "after": null});
+            }),
+        ),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                edit.as_object_mut().unwrap().remove("before");
+                edit.as_object_mut().unwrap().remove("after");
+                edit["text_values"] = serde_json::json!({"before": "a", "after": "b"});
+                edit["decimal_values"] = serde_json::json!({"before": "1", "after": "2"});
+            }),
+        ),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                for key in ["column", "before", "after"] {
+                    edit.as_object_mut().unwrap().remove(key);
+                }
+                edit["changes"] =
+                    serde_json::json!([{"column": "qty", "before": "1", "after": "2"}, {"column": "note", "text_values": {"before": "", "after": null}}]);
+            }),
+        ),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                for key in ["column", "before", "after"] {
+                    edit.as_object_mut().unwrap().remove(key);
+                }
+                edit["changes"] = serde_json::json!([{"column": "qty", "before": "1", "after": "2"}, {"column": "QTY", "before": "1", "after": "2"}]);
+            }),
+        ),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                for key in ["column", "before", "after"] {
+                    edit.as_object_mut().unwrap().remove(key);
+                }
+                edit["changes"] = serde_json::json!([{"column": "qty", "before": "1", "after": "2"}]);
+            }),
+        ),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                for key in ["column", "before", "after"] {
+                    edit.as_object_mut().unwrap().remove(key);
+                }
+                edit["changes"] = serde_json::Value::Null;
+            }),
+        ),
+        (
+            EDIT_REVIEW,
+            changed(&|edit| {
+                edit["changes"] = serde_json::json!([{"column": "a", "before": "1", "after": "2"}, {"column": "b", "before": "1", "after": "2"}]);
+            }),
+        ),
+    ];
+    for (operation, edit) in &cases {
+        check(operation, edit_request(operation, port, &ca, "edits", edit));
+    }
+    // Nine changes, a view, a missing read-only flag, a wrong operation, repeated keys and odd JSON.
+    let nine: Vec<serde_json::Value> = (0..9).map(|index| serde_json::json!({"column": format!("c{index}"), "before": "1", "after": "2"})).collect();
+    let mut batch = edit.clone();
+    for key in ["column", "before", "after"] {
+        batch.as_object_mut().unwrap().remove(key);
+    }
+    batch["changes"] = nine.into();
+    check(EDIT_REVIEW, edit_request(EDIT_REVIEW, port, &ca, "edits", &batch));
+    check(
+        EDIT_REVIEW,
+        request(EDIT_REVIEW, port, &ca, |value| {
+            value["object"] = serde_json::json!({"schema": "dbo", "name": "item_names", "kind": "view"});
+            value["native_sqlserver_edit"] = edit.clone();
+        }),
+    );
+    check(
+        EDIT_REVIEW,
+        request(EDIT_REVIEW, port, &ca, |value| {
+            value["source"].as_object_mut().unwrap().remove("read_only");
+            value["object"] = serde_json::json!({"schema": "dbo", "name": "edits", "kind": "table"});
+            value["native_sqlserver_edit"] = edit.clone();
+        }),
+    );
+    check(EDIT_APPLY, edit_request(EDIT_REVIEW, port, &ca, "edits", &edit));
+    let body = String::from_utf8(edit_request(EDIT_REVIEW, port, &ca, "edits", &edit)).unwrap();
+    for odd in [
+        body.replacen("\"key\":\"1\"", "\"key\":\"1\",\"key\":\"1\"", 1),
+        body.replacen("\"after\":\"11\"", "\"after\":\"\\ud800\"", 1),
+        body.replacen("\"engine\":\"sqlserver\"", "\"engine\":\"sqlserver\",\"mysql_session_time_zone\":\"+00:00\"", 1),
+        body.replacen("\"engine\":\"sqlserver\"", "\"engine\":\"sqlserver\",\"path\":\"\"", 1),
+        body.replacen("\"port\":", "\"port\":1e0,\"x\":", 1),
+        format!("{body} "),
+        format!("{body}{{}}"),
+        format!("{} {}", body, " ".repeat(64 * 1024)),
+        "[]".to_owned(),
+        String::new(),
+    ] {
+        check(EDIT_REVIEW, odd.into_bytes());
+    }
+    assert!(denied >= 6, "{denied} requests reached the policy");
+}
+
+/// With a machine policy of the test build, edits reach the server: a review, its apply, a replay and the refusals
+/// of a table that cannot be edited.
+#[cfg(feature = "test-machine-policy")]
+fn edits_apply(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let policy = server.dir.path().join("machine-policy.json");
+    let policy_text = serde_json::json!({
+        "version": 2,
+        "allowed_write_environments": ["staging"],
+        "endpoints": [{"engine": "sqlserver", "host": "127.0.0.1", "port": port, "database": "app", "environment": "staging"}],
+    });
+    std::fs::write(&policy, policy_text.to_string()).unwrap();
+    let policy = policy.to_str().unwrap().to_owned();
+    let send = |operation: &str, table: &str, edit: &serde_json::Value| -> serde_json::Value {
+        let body = edit_request(operation, port, &ca, table, edit);
+        let env = [("DATAFLECT_TEST_MACHINE_POLICY", policy.as_str())];
+        let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &env).0;
+        assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+        let line = outcome.stdout.lines().nth(1).unwrap_or_default();
+        serde_json::from_str(line).unwrap_or_else(|_| panic!("{}", outcome.stdout))
+    };
+    let row_version = |table: &str, id: i64| -> String {
+        let out = server
+            .sql("app", &format!("SET NOCOUNT ON; SELECT 'rv=' + LOWER(CONVERT(varchar(16), CONVERT(binary(8), rv), 2)) FROM dbo.{table} WHERE id = {id}"))
+            .unwrap();
+        let version = out.lines().find_map(|line| line.trim().strip_prefix("rv=")).unwrap_or_default().to_owned();
+        assert_eq!(version.len(), 16, "{out:?}");
+        version
+    };
+    let cell = |sql: &str| -> String {
+        let out = server.sql("app", &format!("SET NOCOUNT ON; SELECT 'v=' + {sql}")).unwrap();
+        out.lines().find_map(|line| line.trim().strip_prefix("v=").map(str::to_owned)).unwrap_or_else(|| "NULL".into())
+    };
+    let issue = |reply: &serde_json::Value| reply["native_sqlserver_edit_issue"]["code"].as_str().unwrap_or_default().to_owned();
+
+    // One integer cell: review, apply, then the same apply again is stale.
+    let version = row_version("edits", 1);
+    let mut edit = serde_json::json!({"environment": "staging", "key_column": "id", "column": "qty", "rowversion_column": "rv", "key": "1", "before": "10", "after": "11", "rowversion": version});
+    let review = send(EDIT_REVIEW, "edits", &edit);
+    let receipt = &review["native_sqlserver_edit"];
+    assert_eq!(
+        receipt["statement"], "UPDATE [dbo].[edits] SET [qty]=@value OUTPUT INSERTED.[id],INSERTED.[qty],INSERTED.[rv] WHERE [id]=@key AND [rv]=@rowversion",
+        "{review}"
+    );
+    edit["digest"] = receipt["digest"].clone();
+    let applied = send(EDIT_APPLY, "edits", &edit);
+    assert_eq!(applied, serde_json::json!({"native_sqlserver_edit": {"applied": true}}));
+    assert_eq!(cell("CONVERT(varchar(20), qty) FROM dbo.edits WHERE id = 1"), "11");
+    assert_ne!(row_version("edits", 1), version);
+    assert_eq!(issue(&send(EDIT_APPLY, "edits", &edit)), "stale");
+    // A digest that is not the review's.
+    let mut forged = edit.clone();
+    forged["rowversion"] = row_version("edits", 1).into();
+    forged["before"] = "11".into();
+    forged["after"] = "12".into();
+    forged["digest"] = "b".repeat(64).into();
+    assert_eq!(issue(&send(EDIT_APPLY, "edits", &forged)), "stale");
+    assert_eq!(cell("CONVERT(varchar(20), qty) FROM dbo.edits WHERE id = 1"), "11");
+
+    // A batch of an integer, a text to NULL and a NULL decimal to a value.
+    let version = row_version("edits", 1);
+    let mut batch = serde_json::json!({"environment": "staging", "key_column": "id", "rowversion_column": "rv", "key": "1", "rowversion": version, "changes": [
+        {"column": "qty", "before": "11", "after": "-5"},
+        {"column": "note", "text_values": {"before": "eski", "after": "yeni <b>😀</b>"}},
+        {"column": "price", "decimal_values": {"before": "1.50", "after": null}},
+    ]});
+    let review = send(EDIT_REVIEW, "edits", &batch);
+    batch["digest"] = review["native_sqlserver_edit"]["digest"].clone();
+    assert!(batch["digest"].is_string(), "{review}");
+    assert_eq!(send(EDIT_APPLY, "edits", &batch), serde_json::json!({"native_sqlserver_edit": {"applied": true}}));
+    assert_eq!(cell("CONVERT(varchar(20), qty) FROM dbo.edits WHERE id = 1"), "-5");
+    assert_eq!(cell("CONVERT(varchar(80), CONVERT(varbinary(80), note), 2) FROM dbo.edits WHERE id = 1"), {
+        "yeni <b>😀</b>".encode_utf16().flat_map(u16::to_le_bytes).map(|byte| format!("{byte:02X}")).collect::<String>()
+    });
+    assert_eq!(cell("ISNULL(CONVERT(varchar(20), price), 'NULL') FROM dbo.edits WHERE id = 1"), "NULL");
+
+    // A NULL text to empty text, and an empty text is not NULL.
+    let version = row_version("edits", 2);
+    let mut text = serde_json::json!({"environment": "staging", "key_column": "id", "column": "note", "rowversion_column": "rv", "key": "2", "text_values": {"before": null, "after": ""}, "rowversion": version});
+    let review = send(EDIT_REVIEW, "edits", &text);
+    text["digest"] = review["native_sqlserver_edit"]["digest"].clone();
+    assert_eq!(send(EDIT_APPLY, "edits", &text), serde_json::json!({"native_sqlserver_edit": {"applied": true}}));
+    assert_eq!(cell("ISNULL(CONVERT(varchar(20), LEN(note)), 'NULL') FROM dbo.edits WHERE id = 2"), "0");
+    let mut stale = text.clone();
+    stale["rowversion"] = row_version("edits", 2).into();
+    stale["text_values"] = serde_json::json!({"before": null, "after": "x"});
+    stale.as_object_mut().unwrap().remove("digest");
+    assert_eq!(issue(&send(EDIT_REVIEW, "edits", &stale)), "stale");
+
+    // Refusals: another environment, a value that does not fit, a table with a trigger, one without UPDATE, a key
+    // that is no primary key.
+    let base = serde_json::json!({"environment": "staging", "key_column": "id", "column": "qty", "rowversion_column": "rv", "key": "1", "before": "1", "after": "2", "rowversion": row_version("edit_triggered", 1)});
+    let mut development = base.clone();
+    development["environment"] = "development".into();
+    assert_eq!(send(EDIT_REVIEW, "edit_triggered", &development)["policy_denied"], true);
+    assert_eq!(issue(&send(EDIT_REVIEW, "edit_triggered", &base)), "unsupported");
+    let mut locked = base.clone();
+    locked["rowversion"] = row_version("edit_locked", 1).into();
+    assert_eq!(issue(&send(EDIT_REVIEW, "edit_locked", &locked)), "requires_review_privileges");
+    let mut wide = edit.clone();
+    wide.as_object_mut().unwrap().remove("digest");
+    wide["rowversion"] = row_version("edits", 1).into();
+    wide["before"] = "-5".into();
+    wide["after"] = "3000000000".into();
+    assert_eq!(issue(&send(EDIT_REVIEW, "edits", &wide)), "unsupported");
+    let mut keyless = wide.clone();
+    keyless["after"] = "6".into();
+    keyless["key_column"] = "qty".into();
+    keyless["column"] = "id".into();
+    keyless["before"] = "1".into();
+    keyless["key"] = "-5".into();
+    assert_eq!(issue(&send(EDIT_REVIEW, "edits", &keyless)), "unsupported");
 }
 
 /// The file and row count of a complete export, without its frames.

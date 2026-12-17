@@ -22,6 +22,7 @@ const MAX_PLP: u64 = (1 << 31) - 1;
 
 const SQL_BATCH: u8 = 1;
 const RPC: u8 = 3;
+const TRANSACTION_MANAGER: u8 = 14;
 const REPLY: u8 = 4;
 const LOGIN7: u8 = 16;
 const PRELOGIN: u8 = 18;
@@ -413,6 +414,10 @@ pub(crate) enum Param<'a> {
     Float(f64),
     Real(f32),
     Bool(bool),
+    /// A NULL as go-mssqldb sends `nil`: an untyped NULL declared `nvarchar(1)`.
+    Null,
+    /// `[]byte`: `varbinary`.
+    Bytes(&'a [u8]),
 }
 
 impl Param<'_> {
@@ -427,6 +432,14 @@ impl Param<'_> {
             Self::Float(_) => "float".into(),
             Self::Real(_) => "real".into(),
             Self::Bool(_) => "bit".into(),
+            Self::Null => "nvarchar(1)".into(),
+            Self::Bytes(bytes) => {
+                if bytes.is_empty() || bytes.len() > 8000 {
+                    "varbinary(max)".into()
+                } else {
+                    format!("varbinary({})", bytes.len())
+                }
+            }
         }
     }
 
@@ -470,6 +483,23 @@ impl Param<'_> {
                 out.extend_from_slice(&value.to_bits().to_le_bytes());
             }
             Self::Bool(value) => out.extend_from_slice(&[ty::BITN, 1, 1, u8::from(*value)]),
+            Self::Null => out.push(ty::NULL),
+            Self::Bytes(bytes) => {
+                out.push(ty::BIGVARBIN);
+                if bytes.is_empty() || bytes.len() > 8000 {
+                    out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+                    out.extend_from_slice(&(u64::MAX - 1).to_le_bytes());
+                    if !bytes.is_empty() {
+                        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                        out.extend_from_slice(bytes);
+                    }
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                } else {
+                    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+                    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+                    out.extend_from_slice(bytes);
+                }
+            }
         }
     }
 }
@@ -648,6 +678,38 @@ impl Conn {
         }
         self.send(RPC, &message).await?;
         self.begin_reply().await
+    }
+
+    /// Begins a serializable transaction with a transaction manager request, as `BeginTx` does (`sendBeginXact`),
+    /// and reads the reply. The server must name the new transaction.
+    pub(crate) async fn begin_serializable(&mut self) -> Result<(), Error> {
+        let mut message = self.headers();
+        message.extend_from_slice(&5u16.to_le_bytes());
+        // The serializable isolation level and an empty transaction name.
+        message.extend_from_slice(&[4, 0]);
+        self.send(TRANSACTION_MANAGER, &message).await?;
+        self.begin_reply().await?;
+        while self.next().await?.is_some() {}
+        if self.transaction == 0 {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
+    /// Commits the transaction (`sendCommitXact`) and reads the reply.
+    pub(crate) async fn commit(&mut self) -> Result<(), Error> {
+        // A transaction the server already ended cannot be committed (`checkServerAbortedTransaction`).
+        if self.transaction == 0 {
+            return Err(Error::Protocol);
+        }
+        let mut message = self.headers();
+        message.extend_from_slice(&7u16.to_le_bytes());
+        // An empty transaction name and no flags.
+        message.extend_from_slice(&[0, 0]);
+        self.send(TRANSACTION_MANAGER, &message).await?;
+        self.begin_reply().await?;
+        while self.next().await?.is_some() {}
+        Ok(())
     }
 
     /// The ALL_HEADERS of a request: the transaction descriptor and one outstanding request.

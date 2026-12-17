@@ -254,7 +254,7 @@ fn valid_like_pattern(pattern: &str) -> bool {
 }
 
 /// `strings.EqualFold`: equal under Unicode simple case folding.
-fn equal_fold(left: &str, right: &str) -> bool {
+pub(crate) fn equal_fold(left: &str, right: &str) -> bool {
     let fold = |char: char| -> (char, char) {
         let mut lower = char.to_lowercase();
         let mut upper = char.to_uppercase();

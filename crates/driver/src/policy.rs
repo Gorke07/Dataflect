@@ -216,11 +216,45 @@ fn machine_path() -> Option<&'static str> {
 
 /// `currentDatabasePolicy`: the machine policy, narrowed by the supplemental one when it is configured.
 pub fn current() -> Result<Policy, Denied> {
-    let base = machine_path().ok_or(Denied).and_then(read_machine);
+    let base = machine();
     match std::env::var_os(SUPPLEMENTAL_ENV) {
         Some(path) => add_supplemental(base, &path),
         None => base,
     }
+}
+
+/// `currentMachineDatabasePolicy`.
+fn machine() -> Result<Policy, Denied> {
+    // Tests stand in for the root-owned machine policy with a file of their own, only in a debug build made with
+    // the `test-machine-policy` feature.
+    #[cfg(feature = "test-machine-policy")]
+    if let Some(path) = std::env::var_os("DATAFLECT_TEST_MACHINE_POLICY") {
+        return read_file(std::path::Path::new(&path));
+    }
+    machine_path().ok_or(Denied).and_then(read_machine)
+}
+
+#[cfg(all(feature = "test-machine-policy", not(debug_assertions)))]
+compile_error!("the test-machine-policy feature is for debug test builds only");
+
+/// `checkSQLServerRowWritePolicy`: only an exact rule of a classifying machine policy grants a SQL Server row write,
+/// and a supplemental policy can only narrow it.
+pub(crate) fn sqlserver_row_write(source: &crate::source::Source, environment: &str) -> bool {
+    machine().is_ok_and(|machine| authorize_sqlserver_row_write(machine, std::env::var_os(SUPPLEMENTAL_ENV).as_deref(), source, environment))
+}
+
+/// `authorizeSQLServerRowWrite`.
+fn authorize_sqlserver_row_write(machine: Policy, supplemental: Option<&std::ffi::OsStr>, source: &crate::source::Source, environment: &str) -> bool {
+    let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
+    let allows = |policy: &Policy| policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment);
+    if source.engine != "sqlserver" || !machine.managed || machine.classifiers.is_empty() || !allows(&machine) {
+        return false;
+    }
+    let effective = match supplemental {
+        Some(path) => add_supplemental(Ok(machine), path),
+        None => Ok(machine),
+    };
+    effective.is_ok_and(|policy| allows(&policy))
 }
 
 /// `addSupplementalDatabasePolicy`.

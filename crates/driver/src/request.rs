@@ -442,7 +442,10 @@ pub struct Reply {
     ssh_issue: Option<crate::ssh::SshIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_sql_write: Option<crate::sql_write::Receipt>,
-    // Go's SQL Server edit fields come here when those operations move.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_sqlserver_edit: Option<crate::sqlserver_edit::Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_sqlserver_edit_issue: Option<crate::sqlserver_edit::EditIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_migration: Option<crate::migration::Receipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -508,6 +511,25 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// `databasePolicyDeniedResponse`.
+    pub(crate) fn policy_denied() -> Self {
+        Self { policy_denied: true, error: Some(crate::policy::DENIED.into()), ..Self::default() }
+    }
+
+    /// A SQL Server edit's receipt.
+    pub(crate) fn sqlserver_edit(receipt: crate::sqlserver_edit::Receipt) -> Self {
+        Self { native_sqlserver_edit: Some(receipt), ..Self::default() }
+    }
+
+    /// `sqlServerEditIssue`: a commit whose outcome is unknown says so.
+    pub(crate) fn sqlserver_edit_issue(code: &'static str) -> Self {
+        Self {
+            native_sqlserver_edit_issue: Some(crate::sqlserver_edit::EditIssue { code }),
+            change_outcome_unknown: code == "commit_unconfirmed",
+            ..Self::default()
+        }
+    }
+
     pub fn read_issue(issue: Issue) -> Self {
         match issue {
             Issue::Ssh(ssh) => Self::ssh(ssh),

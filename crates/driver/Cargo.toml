@@ -10,6 +10,10 @@ publish = false
 name = "dataflect-database-driver"
 path = "src/main.rs"
 
+[features]
+# A machine policy file named by DATAFLECT_TEST_MACHINE_POLICY, for live tests of SQL Server row edits.
+test-machine-policy = []
+
 [dependencies]
 libc = "0.2.191"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
