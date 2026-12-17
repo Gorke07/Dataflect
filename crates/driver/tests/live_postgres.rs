@@ -532,7 +532,14 @@ fn compare_with(cluster: &Cluster, user: &str, database: &str, operation: &str, 
         },
     });
     for (key, value) in fields.as_object().unwrap() {
-        request[key] = value.clone();
+        if key == "source" {
+            // Fields of the connection to change, such as a closed port.
+            for (key, value) in value.as_object().unwrap() {
+                request["source"][key] = value.clone();
+            }
+        } else {
+            request[key] = value.clone();
+        }
     }
     let request = request.to_string();
     let args = ["--native-protocol=32", operation];
@@ -897,6 +904,16 @@ fn object_lookups_and_searches_match_the_go_driver() {
         search("postgres", fields);
     }
     search("reader", serde_json::json!({"query": "bulk"}));
+    // The request is checked after connecting, so connection failures come first, as in Go.
+    let closed = serde_json::json!({"port": 1});
+    let bad_name = serde_json::json!({"schema": "public", "name": ""});
+    for (user, source) in [("nobody", serde_json::json!({})), ("postgres", closed.clone()), ("postgres", serde_json::json!({"password": "wrong"}))] {
+        run(user, "lookup-object", serde_json::json!({"object": bad_name, "source": source}));
+        run(user, "search-objects", serde_json::json!({"object_search": {"query": "a\u{0}"}, "source": source}));
+        run(user, "sql-catalog", serde_json::json!({"object": bad_name, "source": source}));
+        run(user, "native-data-snapshot", serde_json::json!({"object": {"schema": "public", "name": "x", "kind": "view"}, "source": source}));
+        run(user, "explain", serde_json::json!({"sql": "DELETE FROM x", "source": source}));
+    }
     run("postgres", "search-objects", serde_json::json!({}));
     lookup("postgres", "public", "a\u{200b}b", "");
     lookup("postgres", "public", "a\u{2028}b", "");

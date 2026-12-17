@@ -175,11 +175,11 @@ fn sort_key(expression: &str) -> String {
 
 /// `lookup-object`: the readable table or view with exactly this schema and name, if there is one.
 pub async fn lookup_object(source: &Source, object: &Object) -> Result<Vec<Object>, Issue> {
+    // `sql.Open` is lazy: the Go driver looks at the request before its first statement connects.
+    if !valid_catalog_identifier(&object.schema) || !valid_catalog_identifier(&object.name) || !object.kind.is_empty() {
+        return Err(Issue::Failed);
+    }
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
-        // The Go driver connects before it looks at the request.
-        if !valid_catalog_identifier(&object.schema) || !valid_catalog_identifier(&object.name) || !object.kind.is_empty() {
-            return Err(Issue::Failed);
-        }
         let sql = format!(
             "SELECT object_schema,object_name,object_kind FROM ({}) AS candidate WHERE {}={} AND {}={} LIMIT 2",
             object_list_source(),
@@ -196,10 +196,9 @@ pub async fn lookup_object(source: &Source, object: &Object) -> Result<Vec<Objec
 
 /// `search-objects`: a page of readable objects whose qualified name or kind contains the text, after a cursor.
 pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(Vec<Object>, bool), Issue> {
-    let checked = search_sql(search);
+    // `sql.Open` is lazy: the Go driver looks at the request before its first statement connects.
+    let (sql, params) = search_sql(search)?;
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
-        // The Go driver connects before it looks at the request.
-        let (sql, params) = checked.clone()?;
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
         let (rows, more) = text_rows(&session.client, &sql, &params, SEARCH_PAGE).await?;
         Ok((objects(rows)?, more))
