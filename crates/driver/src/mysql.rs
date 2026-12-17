@@ -1445,7 +1445,7 @@ enum Purpose {
 /// its `{{name}}` parameters bound, in a read-only transaction, prepared and run with the binary protocol, and its
 /// first rows as a grid.
 pub async fn run_query(source: &Source, request: &crate::postgres::QueryText<'_>, plan: bool) -> Result<crate::postgres::Answer, Issue> {
-    use crate::postgres::{Answer, COLUMN_LIMIT, Grid, MAX_SQL_BYTES, QUERY_GRID_BYTES, QUERY_ROW_LIMIT};
+    use crate::postgres::{Answer, MAX_SQL_BYTES, QUERY_GRID_BYTES, QUERY_ROW_LIMIT};
     const BUDGET: Duration = Duration::from_secs(12);
     let sql = request.sql;
     let settings = settings(source)?;
@@ -1513,39 +1513,8 @@ pub async fn run_query(source: &Source, request: &crate::postgres::QueryText<'_>
         let started = std::time::Instant::now();
         let mut prepared = session.prepare(&statement).await?;
         let grid = {
-            let mut rows = session.execute(&mut prepared, &arguments).await?;
-            if rows.columns.is_empty() {
-                // "This statement did not return any columns."
-                return Err(Error::Failed);
-            }
-            let columns = rows.columns.clone();
-            let visible = columns.len().min(COLUMN_LIMIT);
-            let mut grid = Grid {
-                columns: columns[..visible].iter().map(|column| column.name.clone()).collect(),
-                rows: Vec::new(),
-                more_rows: false,
-                hidden_columns: columns.len() - visible,
-            };
-            let mut remaining = if plan { None } else { Some(QUERY_GRID_BYTES.checked_sub(crate::json::go_encoded_len(&grid)).ok_or(Error::Failed)?) };
-            while let Some(row) = rows.next().await? {
-                if grid.rows.len() == QUERY_ROW_LIMIT {
-                    grid.more_rows = true;
-                    break;
-                }
-                let cells: Vec<_> = row.iter().zip(&columns).take(visible).map(|(value, column)| grid_cell(value, column)).collect();
-                if let Some(remaining) = remaining.as_mut() {
-                    let cost = crate::json::go_encoded_len(&cells) + usize::from(!grid.rows.is_empty());
-                    if cost > *remaining {
-                        grid.more_rows = true;
-                        break;
-                    }
-                    *remaining -= cost;
-                }
-                grid.rows.push(cells);
-            }
-            // Closing a clipped stream can surface a server error from unread rows.
-            rows.close().await?;
-            grid
+            let rows = session.execute(&mut prepared, &arguments).await?;
+            collect_grid(AnyRows::Binary(rows), QUERY_ROW_LIMIT, if plan { None } else { Some(QUERY_GRID_BYTES) }).await?
         };
         let elapsed = started.elapsed().as_millis();
         session.close_statement(prepared).await?;
@@ -1561,6 +1530,263 @@ pub async fn run_query(source: &Source, request: &crate::postgres::QueryText<'_>
         conn.close().await;
     }
     result.map_err(Issue::from)
+}
+
+/// The values of a text-protocol row as go-sql-driver converts them (`textRows.readRow` without `parseTime`):
+/// integers and floats parsed, everything else as the server sent it.
+fn text_values(row: Row, columns: &[Column]) -> Result<Vec<Value>, Error> {
+    row.into_iter()
+        .zip(columns)
+        .map(|(value, column)| {
+            let Some(bytes) = value else { return Ok(Value::Null) };
+            let text = || std::str::from_utf8(&bytes).map_err(|_| Error::Failed);
+            Ok(match column.field_type {
+                field::TINY | field::SHORT | field::INT24 | field::YEAR | field::LONG => Value::Int(text()?.parse().map_err(|_| Error::Failed)?),
+                field::LONG_LONG if column.flags & FLAG_UNSIGNED != 0 => {
+                    let number: u64 = text()?.parse().map_err(|_| Error::Failed)?;
+                    i64::try_from(number).map_or_else(|_| Value::Bytes(number.to_string().into_bytes()), Value::Int)
+                }
+                field::LONG_LONG => Value::Int(text()?.parse().map_err(|_| Error::Failed)?),
+                field::FLOAT => Value::Float32(text()?.parse().map_err(|_| Error::Failed)?),
+                field::DOUBLE => Value::Float64(text()?.parse().map_err(|_| Error::Failed)?),
+                _ => Value::Bytes(bytes),
+            })
+        })
+        .collect()
+}
+
+/// Rows of either protocol: text for a statement without arguments, binary for a prepared one.
+pub(crate) enum AnyRows<'a> {
+    Text(Rows<'a>),
+    Binary(BinaryRows<'a>),
+}
+
+impl AnyRows<'_> {
+    fn columns(&self) -> &[Column] {
+        match self {
+            Self::Text(rows) => &rows.columns,
+            Self::Binary(rows) => &rows.columns,
+        }
+    }
+
+    async fn next(&mut self) -> Result<Option<Vec<Value>>, Error> {
+        match self {
+            Self::Text(rows) => match rows.next().await? {
+                Some(row) => text_values(row, &rows.columns).map(Some),
+                None => Ok(None),
+            },
+            Self::Binary(rows) => rows.next().await,
+        }
+    }
+
+    async fn close(self) -> Result<(), Error> {
+        match self {
+            Self::Text(rows) => rows.close().await,
+            Self::Binary(rows) => rows.close().await,
+        }
+    }
+}
+
+/// `collectGridWithBudget`: at most `limit` rows and, with a byte limit, at most that much encoded grid.
+async fn collect_grid(mut rows: AnyRows<'_>, limit: usize, byte_limit: Option<usize>) -> Result<crate::postgres::Grid, Error> {
+    use crate::postgres::{COLUMN_LIMIT, Grid};
+    let columns = rows.columns().to_vec();
+    if columns.is_empty() {
+        // "This statement did not return any columns."
+        return Err(Error::Failed);
+    }
+    let visible = columns.len().min(COLUMN_LIMIT);
+    let mut grid = Grid {
+        columns: columns[..visible].iter().map(|column| column.name.clone()).collect(),
+        rows: Vec::new(),
+        more_rows: false,
+        hidden_columns: columns.len() - visible,
+    };
+    let mut remaining = match byte_limit {
+        Some(limit) => Some(limit.checked_sub(crate::json::go_encoded_len(&grid)).ok_or(Error::Failed)?),
+        None => None,
+    };
+    while let Some(row) = rows.next().await? {
+        if grid.rows.len() == limit {
+            grid.more_rows = true;
+            break;
+        }
+        let cells: Vec<_> = row.iter().zip(&columns).take(visible).map(|(value, column)| grid_cell(value, column)).collect();
+        if let Some(remaining) = remaining.as_mut() {
+            let cost = crate::json::go_encoded_len(&cells) + usize::from(!grid.rows.is_empty());
+            if cost > *remaining {
+                grid.more_rows = true;
+                break;
+            }
+            *remaining -= cost;
+        }
+        grid.rows.push(cells);
+    }
+    // Closing a clipped stream can surface a server error from unread rows.
+    rows.close().await?;
+    Ok(grid)
+}
+
+/// `readEngineGrid`: the statement as database/sql runs it (as text without arguments, else prepared) and its
+/// first `limit` rows.
+async fn read_grid(conn: &mut Conn, sql: &str, arguments: &[crate::parameters::Typed], limit: usize) -> Result<crate::postgres::Grid, Error> {
+    if arguments.is_empty() {
+        let rows = conn.query(sql).await?;
+        return collect_grid(AnyRows::Text(rows), limit, None).await;
+    }
+    let mut statement = conn.prepare(sql).await?;
+    let grid = {
+        let rows = conn.execute(&mut statement, arguments).await?;
+        collect_grid(AnyRows::Binary(rows), limit, None).await
+    };
+    let _ = conn.close_statement(statement).await;
+    grid
+}
+
+/// An identifier quoted for MySQL (`quote`).
+fn quote(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+/// The columns of a relation (`listColumns`): name, position in the primary key or 0, and whether it is invisible.
+const COLUMNS: &str = "SELECT c.COLUMN_NAME,c.COLUMN_TYPE,c.IS_NULLABLE,c.COLUMN_DEFAULT,COALESCE(k.ORDINAL_POSITION,0),
+			COALESCE(c.GENERATION_EXPRESSION<>'', FALSE), COALESCE(c.EXTRA, '') FROM INFORMATION_SCHEMA.COLUMNS c
+			LEFT JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.TABLE_SCHEMA=c.TABLE_SCHEMA AND k.TABLE_NAME=c.TABLE_NAME
+			  AND CAST(k.TABLE_SCHEMA AS BINARY)=CAST(c.TABLE_SCHEMA AS BINARY) AND CAST(k.TABLE_NAME AS BINARY)=CAST(c.TABLE_NAME AS BINARY)
+			  AND CAST(k.COLUMN_NAME AS BINARY)=CAST(c.COLUMN_NAME AS BINARY) AND k.CONSTRAINT_NAME='PRIMARY'
+			WHERE c.TABLE_SCHEMA=? AND c.TABLE_NAME=?
+			  AND CAST(c.TABLE_SCHEMA AS BINARY)=CAST(? AS BINARY) AND CAST(c.TABLE_NAME AS BINARY)=CAST(? AS BINARY)
+			ORDER BY c.ORDINAL_POSITION";
+
+/// A column of a relation as the browse query needs it.
+struct RelationColumn {
+    name: String,
+    primary: i64,
+    invisible: bool,
+}
+
+/// database/sql's conversion of a value scanned into an integer.
+fn scanned_int(value: &Value) -> Result<i64, Error> {
+    match value {
+        Value::Int(number) => Ok(*number),
+        Value::Bytes(bytes) => std::str::from_utf8(bytes).ok().and_then(|text| text.parse().ok()).ok_or(Error::Failed),
+        _ => Err(Error::Failed),
+    }
+}
+
+/// database/sql's conversion of a value scanned into a bool (`driver.Bool`, or `strconv.ParseBool` of text).
+fn scanned_bool(value: &Value) -> Result<bool, Error> {
+    match value {
+        Value::Int(1) => Ok(true),
+        Value::Int(0) => Ok(false),
+        Value::Bytes(bytes) => match bytes.as_slice() {
+            b"1" | b"t" | b"T" | b"TRUE" | b"true" | b"True" => Ok(true),
+            b"0" | b"f" | b"F" | b"FALSE" | b"false" | b"False" => Ok(false),
+            _ => Err(Error::Failed),
+        },
+        _ => Err(Error::Failed),
+    }
+}
+
+/// `listColumns` for MySQL.
+async fn relation_columns(conn: &mut Conn, object: &crate::browse::Object) -> Result<Vec<RelationColumn>, Error> {
+    use crate::parameters::Typed;
+    let mut statement = conn.prepare(COLUMNS).await?;
+    let arguments = [&object.schema, &object.name, &object.schema, &object.name].map(|text| Typed::Text(text.clone()));
+    let columns = {
+        let mut rows = conn.execute(&mut statement, &arguments).await?;
+        let mut columns = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let text = |index: usize| match row.get(index) {
+                Some(Value::Bytes(bytes)) => Ok(String::from_utf8_lossy(bytes).into_owned()),
+                _ => Err(Error::Failed),
+            };
+            let (name, _, _) = (text(0)?, text(1)?, text(2)?);
+            let primary = scanned_int(row.get(4).ok_or(Error::Failed)?)?;
+            scanned_bool(row.get(5).ok_or(Error::Failed)?)?;
+            let extra = text(6)?;
+            columns.push(RelationColumn { name, primary, invisible: extra.split_whitespace().any(|attribute| attribute == "INVISIBLE") });
+        }
+        rows.close().await?;
+        columns
+    };
+    let _ = conn.close_statement(statement).await;
+    Ok(columns)
+}
+
+/// The `SELECT` for a page of the object and its parameters (`dataQuery` for MySQL).
+fn data_query(object: &crate::browse::Object, columns: &[RelationColumn], settings: &crate::browse::Settings<'_>) -> Result<(String, Vec<String>), Error> {
+    let known = |name: &str| columns.iter().any(|column| column.name == name);
+    let mut ordering = Vec::new();
+    for (column, descending) in &settings.sorts {
+        if !known(column) {
+            return Err(Error::Failed);
+        }
+        ordering.push(format!("{}{}", quote(column), if *descending { " DESC" } else { " ASC" }));
+    }
+    let mut keys: Vec<&RelationColumn> =
+        columns.iter().filter(|column| column.primary > 0 && !settings.sorts.iter().any(|(sorted, _)| *sorted == column.name)).collect();
+    keys.sort_by_key(|column| column.primary);
+    ordering.extend(keys.into_iter().map(|column| quote(&column.name)));
+    let mut params = Vec::new();
+    let mut contains = |column: &str, term: &str| {
+        params.push(term.to_owned());
+        format!("locate(lower(?),lower(CAST({} AS CHAR)))>0", quote(column))
+    };
+    let mut clauses = Vec::new();
+    for (column, term) in &settings.filters {
+        if !known(column) {
+            return Err(Error::Failed);
+        }
+        clauses.push(contains(column, term));
+    }
+    let mut filter = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
+    if !settings.search.is_empty() {
+        let matches: Vec<String> = columns.iter().filter(|column| !column.invisible).map(|column| contains(&column.name, settings.search)).collect();
+        if matches.is_empty() {
+            // "The relation has no searchable columns."
+            return Err(Error::Failed);
+        }
+        filter.push_str(if filter.is_empty() { " WHERE " } else { " AND " });
+        filter.push_str(&format!("({})", matches.join(" OR ")));
+    }
+    let ordering = if ordering.is_empty() { String::new() } else { format!(" ORDER BY {}", ordering.join(", ")) };
+    let table = if object.schema.is_empty() { quote(&object.name) } else { format!("{}.{}", quote(&object.schema), quote(&object.name)) };
+    Ok((format!("SELECT * FROM {table}{filter}{ordering}"), params))
+}
+
+/// `requireVisibleCatalogObject`: the object must still be in the object list, with the same kind.
+async fn require_visible(conn: &mut Conn, object: &crate::browse::Object) -> Result<(), Error> {
+    if object.name.is_empty() || object.name.contains('\0') || object.schema.contains('\0') {
+        return Err(Error::Failed);
+    }
+    let sql = format!(
+        "SELECT object_schema, object_name, object_kind FROM ({OBJECT_LIST_SOURCE}) AS candidate WHERE CAST(object_schema AS BINARY) = CAST(? AS BINARY) AND CAST(object_name AS BINARY) = CAST(? AS BINARY) LIMIT 2"
+    );
+    let (rows, more) = catalog_rows(conn, &sql, &[&object.schema, &object.name], 1).await?;
+    if more || crate::browse::objects(rows).map_err(|_| Error::Failed)? != [object.clone()] {
+        return Err(Error::Failed);
+    }
+    Ok(())
+}
+
+/// `open-object` for MySQL and MariaDB (`browse`): a page of a table or view in a read-only transaction.
+pub async fn open_object(source: &Source, object: &crate::browse::Object, browse: Option<&crate::browse::Browse>) -> Result<crate::postgres::Grid, Issue> {
+    use crate::browse::PAGE_SIZE;
+    let settings = crate::browse::settings(browse)?;
+    with_conn(source, OPERATION_BUDGET, async |conn: &mut Conn| {
+        conn.exec("START TRANSACTION READ ONLY").await?;
+        require_visible(conn, object).await?;
+        let columns = relation_columns(conn, object).await?;
+        let (sql, params) = data_query(object, &columns, &settings)?;
+        let sql = format!("{sql} LIMIT {} OFFSET {}", PAGE_SIZE + 1, settings.page * PAGE_SIZE as u64);
+        let arguments: Vec<crate::parameters::Typed> = params.into_iter().map(crate::parameters::Typed::Text).collect();
+        let grid = read_grid(conn, &sql, &arguments, PAGE_SIZE).await?;
+        // The Go driver rolls back in a deferred call and ignores its result.
+        let _ = conn.exec("ROLLBACK").await;
+        Ok(grid)
+    })
+    .await
 }
 
 /// One operation's connection: connect within the budget, run `work` until the budget ends, and close.

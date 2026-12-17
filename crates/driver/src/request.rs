@@ -300,7 +300,7 @@ impl Request {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none()
             }
             "sql-catalog" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none(),
-            "open-object" => self.native_postgres() && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
+            "open-object" => (self.native_postgres() || self.native_mysql()) && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
         }
     }
@@ -609,7 +609,11 @@ pub async fn run(request: &Request) -> Reply {
         }
         "open-object" => {
             let object = request.object.clone().unwrap_or_default();
-            match crate::browse::open_object(&request.source, &object, request.browse.as_ref()).await {
+            match if request.source.engine == "mysql" {
+                crate::mysql::open_object(&request.source, &object, request.browse.as_ref()).await
+            } else {
+                crate::browse::open_object(&request.source, &object, request.browse.as_ref()).await
+            } {
                 Ok(grid) => Reply { grid: Some(grid), ..Reply::default() },
                 Err(issue) => Reply::read_issue(issue),
             }

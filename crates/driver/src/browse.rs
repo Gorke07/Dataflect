@@ -10,7 +10,7 @@ use crate::source::Source;
 /// The most objects one list returns (`objectLimit`).
 pub(crate) const OBJECT_LIMIT: usize = 1000;
 /// Rows in one page of an opened object (`pageSize`).
-const PAGE_SIZE: usize = 50;
+pub(crate) const PAGE_SIZE: usize = 50;
 /// The last page an opened object can show (`maxBrowsePage`).
 const MAX_PAGE: u64 = 1_000_000;
 /// Row filters and sort columns per request (`dataFilterLimit`, `dataSortLimit`).
@@ -271,10 +271,10 @@ pub(crate) fn search_sql(search: &ObjectSearch, mysql: bool) -> Result<(String, 
 
 /// A browse request after `applyRemoteBrowse`: filters as `contains`, sorts with a direction, a page and a search.
 pub(crate) struct Settings<'a> {
-    filters: Vec<(&'a str, &'a str)>,
-    sorts: Vec<(&'a str, bool)>,
+    pub(crate) filters: Vec<(&'a str, &'a str)>,
+    pub(crate) sorts: Vec<(&'a str, bool)>,
     pub(crate) page: u64,
-    search: &'a str,
+    pub(crate) search: &'a str,
 }
 
 fn valid_term(term: &str) -> bool {

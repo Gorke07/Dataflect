@@ -537,3 +537,73 @@ fn mysql_object_catalog_matches_the_go_driver() {
 fn mariadb_object_catalog_matches_the_go_driver() {
     object_catalog_matches(Flavor::MariaDb);
 }
+
+fn open_object_matches(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(TYPES_FIXTURE);
+    server.sql(
+        "CREATE TABLE app.pairs (tenant int, id int, `Name``s` varchar(20), hidden int INVISIBLE, PRIMARY KEY (tenant, id));
+         INSERT INTO app.pairs (tenant, id, `Name``s`, hidden) VALUES (2, 1, 'Beta', 1), (1, 2, 'alpha', 2), (1, 1, 'ALPHA%', 3), (3, 9, NULL, 4);
+         CREATE VIEW app.`v pairs` AS SELECT tenant, `Name``s` FROM app.pairs;
+         CREATE TABLE app.many (n int PRIMARY KEY);
+         INSERT INTO app.many WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 120) SELECT n FROM s;
+         CREATE TABLE app.secret (a int); CREATE USER 'narrow'@'%' IDENTIFIED BY 'secret'; GRANT SELECT (id) ON app.types TO 'narrow'@'%';",
+    );
+    let object = |name: &str, kind: &str| serde_json::json!({"schema": "app", "name": name, "kind": kind});
+    let open = |item: serde_json::Value, browse: Option<serde_json::Value>| {
+        let mut request = serde_json::json!({"operation": "open-object", "source": server.source(), "object": item});
+        if let Some(browse) = browse {
+            request["browse"] = browse;
+        }
+        same_reply("open-object", request)
+    };
+    let Some(types) = open(object("types", "table"), None) else { return };
+    assert_eq!(types["grid"]["rows"].as_array().map(Vec::len), Some(3), "{types}");
+    let filter = |column: &str, value: &str| serde_json::json!({"column": column, "value": value});
+    let sort = |column: &str, descending: bool| serde_json::json!({"column": column, "descending": descending});
+    let cases = [
+        (object("types", "table"), Some(serde_json::json!({"search": "é"}))),
+        (object("types", "table"), Some(serde_json::json!({"filters": [filter("vc", "ÉÉ")], "sorts": [sort("id", true)]}))),
+        (object("types", "table"), Some(serde_json::json!({"filters": [filter("bu", "1844")]}))),
+        (object("types", "table"), Some(serde_json::json!({"filters": [filter("missing", "x")]}))),
+        (object("types", "table"), Some(serde_json::json!({"sorts": [sort("missing", false)]}))),
+        (object("types", "view"), None),
+        (object("Types", "table"), None),
+        (object("pairs", "table"), None),
+        (object("pairs", "table"), Some(serde_json::json!({"sorts": [sort("id", false)]}))),
+        (object("pairs", "table"), Some(serde_json::json!({"search": "alpha"}))),
+        (object("pairs", "table"), Some(serde_json::json!({"search": "%"}))),
+        (object("pairs", "table"), Some(serde_json::json!({"search": "4"}))),
+        (object("pairs", "table"), Some(serde_json::json!({"filters": [filter("hidden", "3")]}))),
+        (object("pairs", "table"), Some(serde_json::json!({"filters": [filter("Name`s", "a"), filter("tenant", "1")], "sorts": [sort("Name`s", true)]}))),
+        (object("v pairs", "view"), Some(serde_json::json!({"sorts": [sort("Name`s", false)]}))),
+        (object("many", "table"), None),
+        (object("many", "table"), Some(serde_json::json!({"page": 1}))),
+        (object("many", "table"), Some(serde_json::json!({"page": 2}))),
+        (object("many", "table"), Some(serde_json::json!({"page": 1000000}))),
+        (object("many", "table"), Some(serde_json::json!({"page": 1000001}))),
+        (object("many", "table"), Some(serde_json::json!({"page": -1}))),
+        (object("missing", "table"), None),
+        (object("", "table"), None),
+        (serde_json::json!({"schema": "", "name": "types", "kind": "table"}), None),
+    ];
+    for (item, browse) in cases {
+        open(item, browse).unwrap();
+    }
+    // A user who sees the table only through a column grant cannot select every column.
+    let mut source = server.source();
+    source["user"] = "narrow".into();
+    let request = serde_json::json!({"operation": "open-object", "source": source, "object": object("types", "table")});
+    let narrow = same_reply("open-object", request).unwrap();
+    assert!(narrow["native_read_issue"].is_object(), "{narrow}");
+}
+
+#[test]
+fn mysql_open_object_matches_the_go_driver() {
+    open_object_matches(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_open_object_matches_the_go_driver() {
+    open_object_matches(Flavor::MariaDb);
+}
