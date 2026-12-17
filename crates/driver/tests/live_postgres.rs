@@ -4210,6 +4210,27 @@ fn interrupted_restores_match_the_go_driver() {
     let _ = holder.wait();
     cluster.psql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'template0'");
     cluster.psql("ALTER DATABASE template0 ALLOW_CONNECTIONS false");
+
+    // SIGTERM while pg_restore runs: the materialized view sleeps when it is refreshed anywhere but in `app`.
+    cluster.psql_in("app", "CREATE MATERIALIZED VIEW slow AS SELECT 1 AS n FROM pg_catalog.pg_sleep(CASE WHEN current_database() = 'app' THEN 0 ELSE 8 END)");
+    let Some(slow) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { panic!("backup") };
+    let drop_copy = || cluster.psql("DROP DATABASE IF EXISTS copy WITH (FORCE)");
+    drop_copy();
+    let reviewed = run_restore(&go, &restore_input(&restore_header(&cluster, "copy", None), &slow), false, &[], None)["review"].clone();
+    let apply = restore_input(&restore_header(&cluster, "copy", Some(&reviewed)), &slow);
+    let mut replies = Vec::new();
+    for (driver, answer_here) in [(&go, false), (&common::rust_driver(), true)] {
+        drop_copy();
+        let started = std::time::Instant::now();
+        replies.push(run_restore(driver, &apply, answer_here, &[], Some(std::time::Duration::from_millis(2500))));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        // The created database stays behind, as in Go.
+        assert!(!cluster_has_no(&cluster, "copy"));
+        drop_copy();
+    }
+    assert_eq!(replies[1], replies[0]);
+    assert_eq!(replies[0]["issue"], serde_json::json!({"code": "cancelled", "outcome": "unknown"}), "{}", replies[0]);
+    drop_copy();
 }
 
 #[test]

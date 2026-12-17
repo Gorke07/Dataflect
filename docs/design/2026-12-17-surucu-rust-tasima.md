@@ -348,8 +348,9 @@ biçimler:
   `unknown`), istemci sertifikasıyla yedek, inceleme ve uygulama Go ile aynı. SIGTERM: işe başlamadan (yedekte çıkış 1,
   geri yüklemede `cancelled`) ve `template0` başka oturumca tutulurken `CREATE DATABASE` beklerken (`failed`/`unknown`)
   denendi; sunucunun 55006 reddi `failed`/`before_creation`. Her çalıştırmadan sonra özel `TMPDIR` boş kalıyor (parola
-  ve anahtar dosyaları siliniyor). `pg_restore` sürerken gelen SIGTERM ve `created_unrestored` yolu canlı testte
-  tetiklenemedi; Go ile kod okunarak eşlendi. `--check-database-recovery-tools --identity=postgres` de Rust'ta; motorların
+  ve anahtar dosyaları siliniyor). `pg_restore` sürerken gelen SIGTERM (yalnızca geri yüklenen veritabanında uyuyan
+  bir materialized view ile) iki sürücüde `cancelled`/`unknown`, oluşturulan veritabanı kalıyor. `created_unrestored`
+  yolu canlı testte tetiklenemedi; Go ile kod okunarak eşlendi. `--check-database-recovery-tools --identity=postgres` de Rust'ta; motorların
   toplu raporu MySQL/MariaDB araç keşfi taşınana kadar Go'da. **Windows'ta** iptal olayı ve geçici dizin kuralları
   yüzünden bu işlemler Go'da kalıyor: Go silinmeden önce taşınması gereken bir engel.
 - **Ayar denetiminin sırası:** Go bağlantı ayarlarını (SSH, ana makine, TLS) bağlantı havuzunu açarken, işlemin kendi
