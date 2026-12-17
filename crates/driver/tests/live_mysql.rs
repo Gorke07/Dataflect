@@ -623,3 +623,67 @@ fn mysql_open_object_matches_the_go_driver() {
 fn mariadb_open_object_matches_the_go_driver() {
     open_object_matches(Flavor::MariaDb);
 }
+
+/// The session activity reply with each session's age, which moves between two runs, set to 0.
+fn without_ages(mut answer: serde_json::Value) -> serde_json::Value {
+    if let Some(rows) = answer["grid"]["rows"].as_array_mut() {
+        for row in rows {
+            row[2]["text"] = "0".into();
+        }
+    }
+    answer
+}
+
+fn session_activity_matches(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    let Some(go) = common::go_driver() else { return };
+    let activity = || {
+        let request = serde_json::json!({"operation": "session-activity", "source": server.source()}).to_string();
+        let args = ["--native-protocol=32", "session-activity"];
+        let want = common::run(&go, &args, request.as_bytes(), false);
+        let have = common::run(&common::rust_driver(), &args, request.as_bytes(), true);
+        assert_eq!(have.code, want.code);
+        let (have, want) = (without_ages(reply(&have.stdout)), without_ages(reply(&want.stdout)));
+        assert_eq!(have, want, "{flavor:?}");
+        want
+    };
+    assert_eq!(activity()["grid"]["rows"], serde_json::json!([]));
+    // Another session of the same login in the same database, and one elsewhere.
+    let client = server.bin.join(if flavor == Flavor::MySql { "mysql" } else { "mariadb" });
+    let session = |database: &str| {
+        Command::new(&client)
+            .arg("--no-defaults")
+            .arg(format!("--socket={}", server.dir.path().join("server.sock").display()))
+            .args(["-uapp", "-psecret", database, "-e", "SELECT SLEEP(30)"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    server.sql("CREATE DATABASE elsewhere; GRANT ALL ON elsewhere.* TO 'app'@'%'");
+    let mut sessions = [session("app"), session("elsewhere")];
+    let started = Instant::now();
+    while server.sql("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = 'app'").trim() != "2" {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let listed = activity();
+    assert_eq!(listed["grid"]["rows"].as_array().map(Vec::len), Some(1), "{listed}");
+    // With performance_schema readable, MySQL reads it instead.
+    server.sql("GRANT SELECT ON performance_schema.* TO 'app'@'%'");
+    activity();
+    for session in &mut sessions {
+        let _ = session.kill();
+        let _ = session.wait();
+    }
+}
+
+#[test]
+fn mysql_session_activity_matches_the_go_driver() {
+    session_activity_matches(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_session_activity_matches_the_go_driver() {
+    session_activity_matches(Flavor::MariaDb);
+}

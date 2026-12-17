@@ -296,6 +296,9 @@ impl Request {
                     && self.schema_name.is_none()
                     && self.object_search.is_none()
             }
+            "session-activity" if self.source.engine == "mysql" => {
+                self.native_mysql() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none()
+            }
             "session-activity" | "native-postgres-session-activity" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none()
             }
@@ -501,6 +504,10 @@ pub async fn run(request: &Request) -> Reply {
         }
         "diagnose-query" => match crate::diagnosis::diagnose(&request.source, request.sql.as_deref().unwrap_or_default()).await {
             Ok(diagnosis) => Reply { sql_diagnosis: Some(diagnosis), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "session-activity" if request.source.engine == "mysql" => match crate::mysql::session_activity(&request.source).await {
+            Ok(grid) => Reply { grid: Some(grid), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
         "session-activity" | "native-postgres-session-activity" => {

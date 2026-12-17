@@ -1821,6 +1821,42 @@ pub async fn sql_catalog(source: &Source, priority: &crate::browse::Object) -> R
     Ok(crate::sql_catalog::collect(rows))
 }
 
+/// `session-activity` for MySQL and MariaDB (`readSessionActivity`): the same login's other sessions in the current
+/// database, from `performance_schema` when it is on and readable, else from `information_schema`.
+pub async fn session_activity(source: &Source) -> Result<crate::postgres::Grid, Issue> {
+    const LIMIT: usize = 100;
+    let statement = |schema: &str| {
+        format!(
+            "SELECT p.ID AS `Session ID`, p.COMMAND AS `State`, GREATEST(0, p.TIME) AS `State age (s)`, NULLIF(p.STATE, '') AS `Wait / stage` \
+             FROM {schema}.PROCESSLIST AS p WHERE p.ID <> CONNECTION_ID() AND CAST(p.USER AS BINARY) = CAST(? AS BINARY) \
+             AND CAST(p.DB AS BINARY) = CAST(DATABASE() AS BINARY) ORDER BY (p.COMMAND = 'Sleep') ASC, p.TIME DESC, p.ID LIMIT {}",
+            LIMIT + 1
+        )
+    };
+    let user = [crate::parameters::Typed::Text(source.user.clone())];
+    with_conn(source, OPERATION_BUDGET, async |conn: &mut Conn| {
+        conn.exec("START TRANSACTION READ ONLY").await?;
+        let mut rows = conn.query("SELECT @@performance_schema").await?;
+        let row = rows.next().await?.ok_or(Error::Failed)?;
+        let columns = rows.columns.clone();
+        rows.close().await?;
+        let enabled = scanned_bool(text_values(row, &columns)?.first().ok_or(Error::Failed)?)?;
+        if enabled {
+            let grid = read_grid(conn, &statement("performance_schema"), &user, LIMIT).await;
+            // A schema or table that is denied or missing falls back to information_schema.
+            if !matches!(grid, Err(Error::Server { number: 1044 | 1109 | 1142 | 1146, .. })) {
+                let _ = conn.exec("ROLLBACK").await;
+                return grid;
+            }
+        }
+        let grid = read_grid(conn, &statement("information_schema"), &user, LIMIT).await;
+        // The Go driver rolls back in a deferred call and ignores its result.
+        let _ = conn.exec("ROLLBACK").await;
+        grid
+    })
+    .await
+}
+
 /// One operation's connection: connect within the budget, run `work` until the budget ends, and close.
 async fn with_conn<T>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&mut Conn) -> Result<T, Error>) -> Result<T, Issue> {
     let settings = settings(source)?;

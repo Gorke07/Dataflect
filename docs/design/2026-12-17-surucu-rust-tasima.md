@@ -309,7 +309,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-export-csv`, `native-export-jsonl` | P M S | P (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | P (Unix) |
 | `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |
-| `session-activity` (M), `native-postgres-session-activity` (P) | P M | P (salt okunur) |
+| `session-activity` (M), `native-postgres-session-activity` (P) | P M | P, M (salt okunur) |
 | `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | — |
 | `--check-database-recovery-tools` | — | `--identity=postgres` (Unix) |
 | `--check-database-write-policy` | — | bitti |
