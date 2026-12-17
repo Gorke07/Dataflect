@@ -308,10 +308,10 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P, M |
 | `native-export-csv`, `native-export-jsonl` | P M S | P, M (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | P (Unix) |
-| `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |
+| `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | M (Unix) |
 | `session-activity` (M), `native-postgres-session-activity` (P) | P M | P, M (salt okunur) |
 | `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | — |
-| `--check-database-recovery-tools` | — | `--identity=postgres` (Unix) |
+| `--check-database-recovery-tools` | — | rapor ve tüm `--identity=` (Unix) |
 | `--check-database-write-policy` | — | bitti |
 
 "P (salt okunur)": doğrudan TLS, istemci sertifikası ve SSH atlama sunucusu dahil. Motor sütunu Go'dan ve
@@ -352,8 +352,8 @@ biçimler:
   denendi; sunucunun 55006 reddi `failed`/`before_creation`. Her çalıştırmadan sonra özel `TMPDIR` boş kalıyor (parola
   ve anahtar dosyaları siliniyor). `pg_restore` sürerken gelen SIGTERM (yalnızca geri yüklenen veritabanında uyuyan
   bir materialized view ile) iki sürücüde `cancelled`/`unknown`, oluşturulan veritabanı kalıyor. `created_unrestored`
-  yolu canlı testte tetiklenemedi; Go ile kod okunarak eşlendi. `--check-database-recovery-tools --identity=postgres` de Rust'ta; motorların
-  toplu raporu MySQL/MariaDB araç keşfi taşınana kadar Go'da. **Windows'ta** iptal olayı ve geçici dizin kuralları
+  yolu canlı testte tetiklenemedi; Go ile kod okunarak eşlendi. `--check-database-recovery-tools` (toplu rapor ve
+  postgres/mysql/mariadb kimlikleri) de Rust'ta. **Windows'ta** iptal olayı ve geçici dizin kuralları
   yüzünden bu işlemler Go'da kalıyor: Go silinmeden önce taşınması gereken bir engel.
 - **MySQL/MariaDB protokol istemcisi ve `verify-profile`: bitti** (`mysql.rs`). go-sql-driver'ın el sıkışması
   (yetenek bayrakları, MariaDB genişletilmiş bayrakları, utf8mb4_general_ci, Go'nun bağlantı öznitelikleri ve
@@ -467,6 +467,13 @@ biçimler:
   `verify_table` ve ekleme kanıtı şema anlık görüntüsüyle ortak. Özet sunucu kimliğini (`server_uuid` /
   `server_uid`) ve InnoDB sözlüğündeki tablo kimliğini bağlıyor (PROCESS gerekiyor). SSH ya da yerel düz bağlantı
   isteği geçersiz. Canlı testler incelemeyi, uygulamayı ve sonraki sütunları iki sürümde Go ile karşılaştırıyor.
+- **MySQL yedekleme ve geri yükleme bitti** (`recovery/mysql.rs`). Yedek, aynı oturumda DDL çitini
+  (`LOCK INSTANCE FOR BACKUP` / `BACKUP STAGE BLOCK_DDL`) tutarken envanteri, `mysqldump`/`mariadb-dump` anlık
+  görüntüsünü ve son envanteri alıyor; dökümün geri yüklemenin kabul ettiği SQL alt kümesinde olduğunu doğruluyor ve
+  `CYMYSQL1` manifestli arşivi çerçeveliyor. Geri yükleme hiç istemci çalıştırmıyor: arşivi doğruluyor, tam yetkileri
+  (`SHOW GRANTS`) denetliyor, tabloları oluşturuyor, satırları tek işlemde, yabancı anahtarları en son ekliyor ve sonucu
+  doğruluyor. Canlı testler yedek baytlarını, ret çıkış kodlarını, inceleme/uygulama yanıtlarını ve geri yüklenen
+  sütunları iki sürümde Go ile karşılaştırıyor.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

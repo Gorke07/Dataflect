@@ -158,7 +158,7 @@ pub(crate) fn valid_digest(digest: &str) -> bool {
 }
 
 /// `strings.EqualFold` for the names compared here.
-fn equal_fold(left: &str, right: &str) -> bool {
+pub(crate) fn equal_fold(left: &str, right: &str) -> bool {
     let mut left = left.chars();
     let mut right = right.chars();
     loop {

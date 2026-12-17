@@ -36,8 +36,12 @@ const COPY_BUFFER: usize = 32 << 10;
 /// `maxRecoveryToolBytes`.
 const MAX_TOOL_BYTES: u64 = 512 << 20;
 
+mod mysql;
+
 pub const BACKUP: &str = "native-postgres-backup";
 pub const RESTORE: &str = "--native-postgres-restore";
+pub const MYSQL_BACKUP: &str = mysql::BACKUP;
+pub const MYSQL_RESTORE: &str = mysql::RESTORE;
 
 /// Why a backup or restore stopped: the Go driver's errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +69,10 @@ enum Fail {
     ReviewChanged,
     /// `errDatabasePolicyDenied`.
     Denied,
+    /// `errMySQLBackupUnsupported`.
+    MysqlBackupUnsupported,
+    /// `errMySQLRestoreUnsupported`.
+    MysqlRestoreUnsupported,
     /// `errPostgresRestoreFailed`, and any other error.
     Failed,
 }
@@ -78,6 +86,7 @@ impl Fail {
             Self::Connection => 26,
             Self::ToolsUnavailable => 21,
             Self::TooLarge => 22,
+            Self::MysqlBackupUnsupported => 23,
             _ => 1,
         }
     }
@@ -92,6 +101,7 @@ impl Fail {
             Self::Occupied => "occupied",
             Self::Permissions => "permissions",
             Self::ReviewChanged => "review_changed",
+            Self::MysqlRestoreUnsupported => "unsupported",
             Self::Denied => "policy_denied",
             Self::Timeout | Self::Cancelled => "cancelled",
             _ => "failed",
@@ -506,7 +516,7 @@ async fn dump(limits: &Limits, tools: &Tools, scratch: &Scratch, archive: &Path,
 
 /// The backup request (`decodeServerBackupRequest`): exit 1 for a request Go cannot read as JSON, otherwise the
 /// connection or a refusal.
-fn backup_request(data: &[u8]) -> Result<Source, Fail> {
+fn backup_request(data: &[u8], operation: &str) -> Result<Source, Fail> {
     if data.len() > BACKUP_REQUEST_LIMIT
         || std::str::from_utf8(data).is_err()
         || serde_json::from_slice::<serde::de::IgnoredAny>(data).is_err()
@@ -527,8 +537,8 @@ fn backup_request(data: &[u8]) -> Result<Source, Fail> {
     let Some(source) = request.source else { return refused };
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
     if !crate::request::strict_deep(data)
-        || request.operation.as_deref() != Some(BACKUP)
-        || source.engine != "postgres"
+        || request.operation.as_deref() != Some(operation)
+        || source.engine != if operation == MYSQL_BACKUP { "mysql" } else { "postgres" }
         || !source.read_only
         || !source.direct_tls()
         || !ssh.is_empty()
@@ -552,10 +562,13 @@ async fn write_out(output: &mut tokio::io::Stdout, bytes: &[u8]) -> Result<(), F
 }
 
 /// `runNativeServerBackupCLI` and `writePostgresBackup`.
-async fn backup(limits: &Limits) -> Result<(), Fail> {
+async fn backup(limits: &Limits, operation: &str) -> Result<(), Fail> {
     let data = limits.guard(read_limited(&mut tokio::io::stdin(), BACKUP_REQUEST_LIMIT)).await?.map_err(|_| Fail::Failed);
     limits.check()?;
-    let source = backup_request(&data?)?;
+    let source = backup_request(&data?, operation)?;
+    if source.engine == "mysql" {
+        return mysql::backup(limits, &source).await;
+    }
     let tools = find_tools();
     limits.check()?;
     let tools = tools?;
@@ -659,8 +672,8 @@ struct RestoreRequest {
     review: Option<Review>,
 }
 
-/// `decodeNativeServerRestoreRequest` after the length: one object of unique keys and no nulls, for PostgreSQL.
-fn restore_request(data: &[u8]) -> Result<RestoreRequest, Fail> {
+/// `decodeNativeServerRestoreRequest` after the length: one object of unique keys and no nulls, for `engine`.
+fn restore_request(data: &[u8], engine: &str) -> Result<RestoreRequest, Fail> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Header {
@@ -682,13 +695,18 @@ fn restore_request(data: &[u8]) -> Result<RestoreRequest, Fail> {
     let Ok(header) = serde_json::from_slice::<Header>(data) else { return invalid };
     let Some(source) = header.source else { return invalid };
     // Go refuses a session time zone outside MySQL while decoding, and a path or plaintext before any work.
-    if source.engine != "postgres" || !source.direct_tls() || header.destination.is_empty() || header.environment.is_empty() {
+    if source.engine != engine || !source.direct_tls() || header.destination.is_empty() || header.environment.is_empty() {
         return invalid;
     }
+    let (reviewing, applying) = if engine == "mysql" {
+        ("native-mysql-restore-review", "native-mysql-restore-apply")
+    } else {
+        ("native-postgres-restore-review", "native-postgres-restore-apply")
+    };
     match (header.operation.as_str(), &header.review) {
-        ("native-postgres-restore-review", None) if source.read_only => {}
-        ("native-postgres-restore-apply", Some(review))
-            if !source.read_only && review.destination == header.destination && review.environment == header.environment => {}
+        (operation, None) if operation == reviewing && source.read_only => {}
+        (operation, Some(review))
+            if operation == applying && !source.read_only && review.destination == header.destination && review.environment == header.environment => {}
         _ => return invalid,
     }
     if let Some(review) = &header.review
@@ -1059,7 +1077,7 @@ enum Restored {
 }
 
 /// `getNativeServerRestoreReply`.
-async fn restore(limits: &Limits, outcome: &Cell<Outcome>) -> Result<Restored, Fail> {
+async fn restore(limits: &Limits, engine: &str, outcome: &Cell<Outcome>) -> Result<Restored, Fail> {
     limits.check()?;
     let mut input = tokio::io::stdin();
     let header = limits
@@ -1073,9 +1091,13 @@ async fn restore(limits: &Limits, outcome: &Cell<Outcome>) -> Result<Restored, F
             Some(data)
         })
         .await;
-    let request = header.map(|data| data.ok_or(Fail::RestoreInvalid).and_then(|data| restore_request(&data)));
+    let request = header.map(|data| data.ok_or(Fail::RestoreInvalid).and_then(|data| restore_request(&data, engine)));
     limits.check()?;
     let request = request??;
+    if engine == "mysql" {
+        let RestoreRequest { source, destination, environment, review } = &request;
+        return mysql::restore(limits, source, &mut input, destination, environment, review.as_ref(), outcome).await;
+    }
     let prepared = prepare(limits, &request.source, &mut input, &request.destination, &request.environment).await?;
     let result = match &request.review {
         None => Ok(Restored::Review(prepared.review.clone())),
@@ -1089,9 +1111,9 @@ async fn restore(limits: &Limits, outcome: &Cell<Outcome>) -> Result<Restored, F
 }
 
 /// The restore reply line (`getNativeServerRestoreReply`).
-async fn restore_reply(limits: &Limits) -> Option<String> {
+async fn restore_reply(limits: &Limits, engine: &str) -> Option<String> {
     let outcome = Cell::new(Outcome::BeforeCreation);
-    let reply = match restore(limits, &outcome).await {
+    let reply = match restore(limits, engine, &outcome).await {
         Ok(Restored::Review(review)) => RestoreReply { review: Some(review), result: None, issue: None },
         Ok(Restored::Result(objects)) => RestoreReply { review: None, result: Some(RestoreResult { outcome: Outcome::Restored, objects }), issue: None },
         Err(fail) => RestoreReply { review: None, result: None, issue: Some(RestoreIssue { code: fail.restore_code(), outcome: outcome.get() }) },
@@ -1112,13 +1134,14 @@ pub fn run_command(operation: &str, banner: &[u8]) -> ExitCode {
         if stdout.write_all(banner).and_then(|()| stdout.flush()).is_err() {
             return 1;
         }
-        if operation == BACKUP {
-            return match backup(&limits).await {
+        if operation == BACKUP || operation == MYSQL_BACKUP {
+            return match backup(&limits, operation).await {
                 Ok(()) => 0,
                 Err(fail) => fail.backup_exit(),
             };
         }
-        let Some(line) = restore_reply(&limits).await else { return 1 };
+        let engine = if operation == MYSQL_RESTORE { "mysql" } else { "postgres" };
+        let Some(line) = restore_reply(&limits, engine).await else { return 1 };
         let mut output = tokio::io::stdout();
         // Allow a second to report an outcome even after a stop, as Go's write deadline does.
         match tokio::time::timeout(Duration::from_secs(1) + limits.remaining(), write_out(&mut output, line.as_bytes())).await {
@@ -1186,35 +1209,96 @@ fn hash_tool(path: &Path) -> Option<(String, FileFacts)> {
     Some((hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect(), facts(&metadata)))
 }
 
-/// `--check-database-recovery-tools --identity=postgres`: the selected tools' version and digests.
-pub fn tool_identity_command() -> ExitCode {
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
-    let identity = runtime.block_on(async {
-        let limits = Limits::start(VERSION_TIMEOUT, false);
+/// `attestRecoveryToolIdentity`: both tools' digests, and a plain version that `version` reads while neither file
+/// changes.
+async fn attest(limits: &Limits, engine: &'static str, dump: &Path, restore: &Path, version: impl AsyncFnOnce() -> String) -> Option<ToolIdentity> {
+    limits.check().ok()?;
+    let (dump_sha256, dump_facts) = hash_tool(dump)?;
+    limits.check().ok()?;
+    let (restore_sha256, restore_facts) = hash_tool(restore)?;
+    limits.check().ok()?;
+    let version = version().await;
+    let numbered = {
+        let parts: Vec<&str> = version.split('.').collect();
+        (2..=3).contains(&parts.len()) && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let unchanged = |path: &Path, expected: &FileFacts| std::fs::metadata(path).is_ok_and(|metadata| facts(&metadata) == *expected);
+    if limits.check().is_err() || !numbered || !unchanged(dump, &dump_facts) || !unchanged(restore, &restore_facts) {
+        return None;
+    }
+    Some(ToolIdentity { version: 1, engine, tool_version: version, dump_sha256, restore_sha256 })
+}
+
+/// `selectedRecoveryToolIdentity`.
+async fn tool_identity(limits: &Limits, engine: &'static str) -> Option<ToolIdentity> {
+    if engine == "postgres" {
         let tools = find_tools().ok()?;
-        let (dump_sha256, dump_facts) = hash_tool(&tools.dump)?;
-        limits.check().ok()?;
-        let (restore_sha256, restore_facts) = hash_tool(&tools.restore)?;
-        limits.check().ok()?;
-        let dump = tool_version(&limits, &tools.dump, "pg_dump").await;
-        let restore = tool_version(&limits, &tools.restore, "pg_restore").await;
-        let version = if dump == restore { dump.split(' ').next().unwrap_or_default().to_owned() } else { String::new() };
-        let numbered = {
-            let parts: Vec<&str> = version.split('.').collect();
-            (2..=3).contains(&parts.len()) && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        };
-        let unchanged = |path: &Path, expected: &FileFacts| std::fs::metadata(path).is_ok_and(|metadata| facts(&metadata) == *expected);
-        if limits.check().is_err() || !numbered || !unchanged(&tools.dump, &dump_facts) || !unchanged(&tools.restore, &restore_facts) {
-            return None;
-        }
-        Some(ToolIdentity { version: 1, engine: "postgres", tool_version: version, dump_sha256, restore_sha256 })
-    });
-    runtime.shutdown_background();
-    let Some(Ok(mut line)) = identity.map(|identity| serde_json::to_string(&identity)) else { return ExitCode::FAILURE };
-    line.push('\n');
+        return attest(limits, engine, &tools.dump, &tools.restore, async || {
+            let dump = tool_version(limits, &tools.dump, "pg_dump").await;
+            let restore = tool_version(limits, &tools.restore, "pg_restore").await;
+            if dump == restore { dump.split(' ').next().unwrap_or_default().to_owned() } else { String::new() }
+        })
+        .await;
+    }
+    let tools = mysql::find_tools(limits, engine).await.ok()?;
+    attest(limits, engine, &tools.dump, &tools.restore, async || tools.version(limits, engine).await).await
+}
+
+/// `postgresRecoveryToolsAvailable`.
+async fn postgres_tools_available(limits: &Limits) -> bool {
+    let Ok(tools) = find_tools() else { return false };
+    let dump = tool_version(limits, &tools.dump, "pg_dump").await;
+    !dump.is_empty() && dump == tool_version(limits, &tools.restore, "pg_restore").await
+}
+
+/// Write one JSON line to stdout.
+fn print_line(value: &impl Serialize) -> ExitCode {
     use std::io::Write;
+    let Ok(mut line) = serde_json::to_string(value) else { return ExitCode::FAILURE };
+    line.push('\n');
     let mut stdout = std::io::stdout().lock();
     if stdout.write_all(line.as_bytes()).and_then(|()| stdout.flush()).is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// `runRecoveryToolsDiagnostic`: with `--identity=<engine>` the selected tools' version and digests, otherwise
+/// which engines have usable tools. Malformed arguments exit with 2.
+pub fn tools_diagnostic(args: &[std::ffi::OsString]) -> ExitCode {
+    const FLAG: &str = "--check-database-recovery-tools";
+    let args: Vec<Option<&str>> = args.iter().map(|arg| arg.to_str()).collect();
+    if args.is_empty() || args.len() > 2 || args[0] != Some(FLAG) {
+        return ExitCode::from(2);
+    }
+    let engine = match args.get(1) {
+        None => None,
+        Some(arg) => match arg.and_then(|arg| arg.strip_prefix("--identity=")) {
+            Some("postgres") => Some("postgres"),
+            Some("mysql") => Some("mysql"),
+            Some("mariadb") => Some("mariadb"),
+            _ => return ExitCode::from(2),
+        },
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
+    let code = runtime.block_on(async {
+        let limits = Limits::start(VERSION_TIMEOUT, false);
+        if let Some(engine) = engine {
+            return match tool_identity(&limits, engine).await {
+                Some(identity) => print_line(&identity),
+                None => ExitCode::FAILURE,
+            };
+        }
+        #[derive(Serialize)]
+        struct Report {
+            version: u8,
+            postgres: bool,
+            mysql: bool,
+            mariadb: bool,
+        }
+        let (postgres, mysql, mariadb) =
+            tokio::join!(postgres_tools_available(&limits), mysql::find_tools(&limits, "mysql"), mysql::find_tools(&limits, "mariadb"));
+        print_line(&Report { version: 1, postgres, mysql: mysql.is_ok(), mariadb: mariadb.is_ok() })
+    });
+    runtime.shutdown_background();
+    code
 }
 
 #[cfg(test)]
@@ -1236,13 +1320,13 @@ mod tests {
             "operation": "native-postgres-restore-review", "destination": "copy", "environment": "development",
             "source": {"engine": "postgres", "host": "127.0.0.1", "port": 5432, "database": "postgres", "user": "u", "read_only": true},
         });
-        assert!(restore_request(base.to_string().as_bytes()).is_ok());
+        assert!(restore_request(base.to_string().as_bytes(), "postgres").is_ok());
         let review = serde_json::json!({"destination": "copy", "environment": "development", "digest": "0".repeat(64), "bytes": 6, "objects": 0});
         let mut apply = base.clone();
         apply["operation"] = "native-postgres-restore-apply".into();
         apply["source"]["read_only"] = false.into();
         apply["review"] = review.clone();
-        assert!(restore_request(apply.to_string().as_bytes()).is_ok());
+        assert!(restore_request(apply.to_string().as_bytes(), "postgres").is_ok());
         for broken in [
             r#"{"operation":"native-postgres-restore-review","operation":"x"}"#.to_owned(),
             base.to_string().replace("\"copy\"", "null"),
@@ -1254,7 +1338,7 @@ mod tests {
             apply.to_string().replace("\"destination\":\"copy\",\"environment\"", "\"destination\":\"other\",\"environment\""),
             format!("{base} x"),
         ] {
-            assert_eq!(restore_request(broken.as_bytes()).err(), Some(Fail::RestoreInvalid), "{broken}");
+            assert_eq!(restore_request(broken.as_bytes(), "postgres").err(), Some(Fail::RestoreInvalid), "{broken}");
         }
     }
 

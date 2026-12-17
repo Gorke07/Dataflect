@@ -459,7 +459,7 @@ pub(crate) fn without_auto_increment(ddl: &str, ansi_quotes: bool, escape_string
 
 /// `mysqlAppendClauses`: the clauses of an InnoDB table's definition and its table options, unless the definition
 /// has anything a migration cannot reproduce exactly.
-fn append_clauses(ddl: &str, name: &str, ansi_quotes: bool, escape: bool) -> Option<(Vec<String>, String)> {
+pub(crate) fn append_clauses(ddl: &str, name: &str, ansi_quotes: bool, escape: bool) -> Option<(Vec<String>, String)> {
     if ddl.contains('\0') {
         return None;
     }

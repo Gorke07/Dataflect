@@ -87,10 +87,9 @@ fn main() -> ExitCode {
     if first.is_some_and(|first| first.starts_with("--check-database-write-policy")) {
         return policy::diagnostic(&args);
     }
-    // The PostgreSQL tools' identity; the report of every engine's tools stays with the Go build.
     #[cfg(unix)]
-    if first == Some("--check-database-recovery-tools") && args.len() == 2 && args[1] == "--identity=postgres" {
-        return recovery::tool_identity_command();
+    if first.is_some_and(|first| first.starts_with("--check-database-recovery-tools")) {
+        return recovery::tools_diagnostic(&args);
     }
     let operation = match (first, args.get(1).and_then(|arg| arg.to_str())) {
         (Some(flag), Some(operation)) if args.len() == 2 && flag == native_protocol_flag() => operation,
@@ -102,7 +101,7 @@ fn main() -> ExitCode {
     }
     // PostgreSQL backups and restores read their own input after the banner.
     #[cfg(unix)]
-    if operation == recovery::BACKUP || operation == recovery::RESTORE {
+    if [recovery::BACKUP, recovery::RESTORE, recovery::MYSQL_BACKUP, recovery::MYSQL_RESTORE].contains(&operation) {
         return recovery::run_command(operation, native_protocol_banner().as_bytes());
     }
     if !request::answered_here(operation) {

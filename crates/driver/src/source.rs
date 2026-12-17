@@ -87,6 +87,11 @@ impl Source {
         zone && !set(&self.path) && self.local_plaintext != Some(true)
     }
 
+    /// The connection without its MySQL session time zone, which a restore session does not apply.
+    pub(crate) fn without_session_time_zone(&self) -> Self {
+        Self { mysql_session_time_zone: None, ..self.clone() }
+    }
+
     /// The MySQL session time zone the connection sets after login (`mysql_session_time_zone`), when one is given.
     pub(crate) fn session_time_zone(&self) -> &str {
         match &self.mysql_session_time_zone {

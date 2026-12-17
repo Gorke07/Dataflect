@@ -2349,3 +2349,203 @@ fn mysql_migrations_match_the_go_driver() {
 fn mariadb_migrations_match_the_go_driver() {
     migrations_match(Flavor::MariaDb);
 }
+
+/// Run a recovery command in a private temporary directory, which must be left empty.
+fn run_scratched(driver: &PathBuf, args: &[&str], input: &[u8], answer_here: bool) -> common::Outcome {
+    let scratch = tempfile::tempdir().unwrap();
+    let env = [("TMPDIR", scratch.path().to_str().unwrap())];
+    let outcome = common::run_timed(driver, args, input, answer_here, None, &env).0;
+    let left: Vec<_> = std::fs::read_dir(scratch.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "{} left {left:?}", driver.display());
+    outcome
+}
+
+/// The archive inside a backup's frames.
+fn mysql_backup_archive(raw: &[u8]) -> Option<Vec<u8>> {
+    let rest = raw.strip_prefix(b"dataflect-database-driver native-protocol=32\n".as_slice())?;
+    let mut rest = rest.strip_prefix(b"CYDBBKP1".as_slice())?;
+    let mut file = Vec::new();
+    loop {
+        let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        rest = &rest[4..];
+        if length == 0 {
+            let size = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
+            return (rest.len() == 4 && size as usize == file.len()).then_some(file);
+        }
+        file.extend_from_slice(rest.get(..length)?);
+        rest = &rest[length..];
+    }
+}
+
+/// A backup request for the `recsrc` database.
+fn mysql_backup_request(server: &Server, edit: Edit) -> String {
+    let mut source = server.source();
+    source["database"] = "recsrc".into();
+    let mut request = serde_json::json!({"operation": "native-mysql-backup", "source": source});
+    edit(&mut request);
+    request.to_string()
+}
+
+/// A backup through both drivers: the same exit status and the same bytes. The archive, on success.
+fn compare_mysql_backup(request: &str) -> Option<Vec<u8>> {
+    let go = common::go_driver()?;
+    let args = ["--native-protocol=32", "native-mysql-backup"];
+    let want = run_scratched(&go, &args, request.as_bytes(), false);
+    let have = run_scratched(&common::rust_driver(), &args, request.as_bytes(), true);
+    assert_eq!((have.code, &have.raw), (want.code, &want.raw), "{request}");
+    eprintln!("backup {:?}: {} bytes", want.code, want.raw.len());
+    (want.code == Some(0)).then(|| mysql_backup_archive(&want.raw).expect("frames"))
+}
+
+/// A restore header: a review into `destination`, or an apply of `review`.
+fn mysql_restore_input(server: &Server, destination: &str, review: Option<&serde_json::Value>, edit: Edit, archive: &[u8]) -> Vec<u8> {
+    let mut source = server.source();
+    (source["database"], source["user"], source["read_only"]) = ("restmaint".into(), "restorer".into(), review.is_none().into());
+    let mut header = serde_json::json!({
+        "operation": if review.is_some() { "native-mysql-restore-apply" } else { "native-mysql-restore-review" },
+        "source": source, "destination": destination, "environment": "development",
+    });
+    if let Some(review) = review {
+        header["review"] = review.clone();
+    }
+    edit(&mut header);
+    let header = header.to_string();
+    let mut input = (header.len() as u32).to_be_bytes().to_vec();
+    input.extend_from_slice(header.as_bytes());
+    input.extend_from_slice(archive);
+    input
+}
+
+fn run_mysql_restore(driver: &PathBuf, input: &[u8], answer_here: bool) -> serde_json::Value {
+    let outcome = run_scratched(driver, &["--native-protocol=32", "--native-mysql-restore"], input, answer_here);
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+    let line = outcome.stdout.strip_prefix("dataflect-database-driver native-protocol=32\n").expect("banner");
+    serde_json::from_str(line).unwrap()
+}
+
+/// The same restore through both drivers, `reset` before each: the same reply and the same destination. Go's reply.
+fn compare_mysql_restore(server: &Server, input: &[u8], reset: &str) -> serde_json::Value {
+    let go = common::go_driver().unwrap();
+    const STATE: &str =
+        "SELECT COALESCE(GROUP_CONCAT(CONCAT(TABLE_NAME,':',COLUMN_NAME,':',COLUMN_TYPE,':',IS_NULLABLE) ORDER BY TABLE_NAME,ORDINAL_POSITION),'')
+        FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='restdest'";
+    let rows = "SELECT IF(EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA='restdest' AND TABLE_NAME='child'),
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA='restdest'), -1)";
+    server.sql(reset);
+    let want = run_mysql_restore(&go, input, false);
+    let want_state = (server.sql(STATE), server.sql(rows));
+    server.sql(reset);
+    let have = run_mysql_restore(&common::rust_driver(), input, true);
+    assert_eq!(have, want);
+    assert_eq!((server.sql(STATE), server.sql(rows)), want_state);
+    eprintln!("restore: {want}");
+    want
+}
+
+fn mysql_recovery_matches(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    let fence = if flavor == Flavor::MySql { "BACKUP_ADMIN" } else { "RELOAD" };
+    server.sql(&format!(
+        "CREATE DATABASE recsrc DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+         CREATE TABLE recsrc.parent (id int PRIMARY KEY, name varchar(20) NOT NULL, UNIQUE KEY name (name));
+         CREATE TABLE recsrc.child (id int NOT NULL AUTO_INCREMENT, parent_id int DEFAULT NULL, note text, data blob,
+           amount decimal(10,2) NOT NULL DEFAULT '0.00', PRIMARY KEY (id), KEY parent_id (parent_id),
+           CONSTRAINT child_parent FOREIGN KEY (parent_id) REFERENCES parent (id) ON DELETE CASCADE,
+           CONSTRAINT positive CHECK ((amount >= 0))) ENGINE=InnoDB;
+         INSERT INTO recsrc.parent VALUES (1,'one'),(2,'two');
+         INSERT INTO recsrc.child (parent_id,note,data,amount) VALUES (1,'it''s;fine',0x00FF10,1.50),(2,NULL,NULL,0),(NULL,'\\\\n','',3);
+         GRANT ALL ON recsrc.* TO 'app'@'%'; GRANT {fence} ON *.* TO 'app'@'%';
+         CREATE DATABASE restmaint;
+         CREATE USER 'restorer'@'%' IDENTIFIED BY 'secret';
+         GRANT SELECT ON restmaint.* TO 'restorer'@'%';
+         GRANT CREATE, SELECT, INSERT, ALTER, REFERENCES ON restdest.* TO 'restorer'@'%';"
+    ));
+    let Some(archive) = compare_mysql_backup(&mysql_backup_request(&server, &|_| {})) else { panic!("the backup failed") };
+    assert!(archive.starts_with(b"CYMYSQL1"));
+    // Backups the drivers refuse or cannot make.
+    let refused: &[Edit] = &[
+        &|request| request["source"]["read_only"] = false.into(),
+        &|request| request["source"]["engine"] = "postgres".into(),
+        &|request| request["operation"] = "native-postgres-backup".into(),
+        &|request| request["source"]["local_plaintext"] = true.into(),
+        &|request| request["source"]["ca_certificate_pem"] = "".into(),
+        &|request| request["source"]["password"] = "wrong".into(),
+        &|request| request["source"]["database"] = "app".into(),
+        &|request| request["source"]["database"] = "missing".into(),
+        &|request| request["source"]["mysql_session_time_zone"] = "+00:00".into(),
+        &|request| request["extra"] = 1.into(),
+    ];
+    for edit in refused {
+        compare_mysql_backup(&mysql_backup_request(&server, edit));
+    }
+    server.sql("CREATE TRIGGER recsrc.audit BEFORE INSERT ON recsrc.parent FOR EACH ROW SET NEW.name = NEW.name");
+    assert!(compare_mysql_backup(&mysql_backup_request(&server, &|_| {})).is_none());
+    server.sql("DROP TRIGGER recsrc.audit");
+
+    let drop = "DROP DATABASE IF EXISTS restdest";
+    let none = |_: &mut serde_json::Value| {};
+    let review = compare_mysql_restore(&server, &mysql_restore_input(&server, "restdest", None, &none, &archive), drop);
+    let review = review["review"].clone();
+    assert_eq!(review["objects"], 2, "{review}");
+    let applied = compare_mysql_restore(&server, &mysql_restore_input(&server, "restdest", Some(&review), &none, &archive), drop);
+    assert_eq!(applied["result"], serde_json::json!({"outcome": "restored", "objects": 2}), "{applied}");
+    assert_eq!(server.sql("SELECT COUNT(*) FROM restdest.child").trim(), "3");
+    // The destination now exists.
+    let occupied = compare_mysql_restore(&server, &mysql_restore_input(&server, "restdest", None, &none, &archive), "");
+    assert_eq!(occupied["issue"]["code"], "occupied", "{occupied}");
+    // Refused requests and changed inputs.
+    let mut changed = archive.clone();
+    let last = changed.len() - 2;
+    changed[last] ^= 1;
+    let cases: Vec<(Option<&serde_json::Value>, Edit, &[u8])> = vec![
+        (Some(&review), &|header| header["review"]["objects"] = 3.into(), &archive),
+        (Some(&review), &|header| header["review"]["digest"] = "0".repeat(64).into(), &archive),
+        (Some(&review), &|header| header["review"]["environment"] = "staging".into(), &archive),
+        (None, &|header| header["source"]["read_only"] = false.into(), &archive),
+        (None, &|header| header["destination"] = "restmaint".into(), &archive),
+        (None, &|header| header["destination"] = "Upper".into(), &archive),
+        (None, &|header| header["source"]["password"] = "wrong".into(), &archive),
+        (None, &|header| header["source"]["user"] = "app".into(), &archive),
+        (None, &|header| header["source"]["database"] = "app".into(), &archive),
+        (None, &|header| header["source"]["mysql_session_time_zone"] = "+00:00".into(), &archive),
+        (None, &none, &changed),
+        (None, &none, &archive[..archive.len() - 1]),
+        (None, &none, b"CYMYSQL1\0\0\0\0"),
+    ];
+    for (review, edit, archive) in cases {
+        compare_mysql_restore(&server, &mysql_restore_input(&server, "restdest", review, edit, archive), drop);
+    }
+}
+
+#[test]
+fn mysql_recovery_matches_the_go_driver() {
+    mysql_recovery_matches(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_recovery_matches_the_go_driver() {
+    mysql_recovery_matches(Flavor::MariaDb);
+}
+
+#[test]
+fn recovery_tool_reports_match_the_go_driver() {
+    let Some(go) = common::go_driver() else { return };
+    for args in [
+        &["--check-database-recovery-tools"][..],
+        &["--check-database-recovery-tools", "--identity=mysql"],
+        &["--check-database-recovery-tools", "--identity=mariadb"],
+        &["--check-database-recovery-tools", "--identity=postgres"],
+        &["--check-database-recovery-tools", "--identity=sqlserver"],
+        &["--check-database-recovery-tools", "--identity="],
+        &["--check-database-recovery-tools", "x", "y"],
+        &["--check-database-recovery-toolsx"],
+    ] {
+        let want = common::run_timed(&go, args, b"", false, None, &[]).0;
+        let have = common::run_timed(&common::rust_driver(), args, b"", true, None, &[]).0;
+        assert_eq!((have.code, &have.raw), (want.code, &want.raw), "{args:?}");
+        eprintln!("{args:?}: {:?} {}", want.code, want.stdout);
+    }
+}
