@@ -106,10 +106,10 @@ struct Limits {
 }
 
 impl Limits {
-    /// Start listening for SIGTERM now, and count the budget from now.
-    fn start(budget: Duration) -> Self {
+    /// Count the budget from now, and with `sigterm` listen for SIGTERM from now.
+    fn start(budget: Duration, sigterm: bool) -> Self {
         let (sender, state) = tokio::sync::watch::channel(None);
-        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let mut terminate = if sigterm { tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok() } else { None };
         let deadline = tokio::time::Instant::now() + budget;
         tokio::spawn(async move {
             let signalled = async {
@@ -258,6 +258,8 @@ fn command(executable: &Path, args: &[&str], directory: &Path, env: &[String]) -
 /// Run a tool to its end, its output into `sink` up to `limit` bytes. `started` runs once it is running. When the
 /// limits stop it, it is killed and reaped before this returns.
 async fn run(limits: &Limits, mut command: tokio::process::Command, mut sink: Sink<'_>, limit: u64, started: impl FnOnce()) -> Result<Ran, Fail> {
+    // exec.CommandContext starts nothing once its context has ended.
+    limits.check()?;
     let Ok(mut child) = command.spawn() else { return Ok(Ran { success: false, exceeded: false }) };
     started();
     let mut output = child.stdout.take();
@@ -1105,7 +1107,7 @@ pub fn run_command(operation: &str, banner: &[u8]) -> ExitCode {
     use std::io::Write;
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
     let code = runtime.block_on(async {
-        let limits = Limits::start(TIMEOUT);
+        let limits = Limits::start(TIMEOUT, true);
         let mut stdout = std::io::stdout();
         if stdout.write_all(banner).and_then(|()| stdout.flush()).is_err() {
             return 1;
@@ -1188,7 +1190,7 @@ fn hash_tool(path: &Path) -> Option<(String, FileFacts)> {
 pub fn tool_identity_command() -> ExitCode {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
     let identity = runtime.block_on(async {
-        let limits = Limits::start(VERSION_TIMEOUT);
+        let limits = Limits::start(VERSION_TIMEOUT, false);
         let tools = find_tools().ok()?;
         let (dump_sha256, dump_facts) = hash_tool(&tools.dump)?;
         limits.check().ok()?;

@@ -3797,6 +3797,8 @@ const RECOVERY_FIXTURE: &[&str] = &[
     "CREATE INDEX items_name ON items (name)",
     "CREATE VIEW cheap AS SELECT id, name FROM items WHERE price < 10",
     "CREATE SEQUENCE tickets START 42",
+    // Enough data that the archive needs several frames.
+    "CREATE TABLE notes AS SELECT n, md5(n::text) || md5((n * 7)::text) AS body FROM generate_series(1, 6000) n",
 ];
 
 /// The roles the recovery tests use: a reader for backups, a dedicated creator for restores, and passwords that
@@ -3812,6 +3814,25 @@ fn recovery_cluster() -> Option<Cluster> {
     cluster.psql(&format!("CREATE ROLE dumper LOGIN PASSWORD '{DUMPER_PASSWORD}' IN ROLE pg_read_all_data"));
     cluster.psql(&format!("CREATE ROLE restorer LOGIN CREATEDB PASSWORD '{RESTORER_PASSWORD}'"));
     Some(cluster)
+}
+
+/// Run `driver` with a private temporary directory, which must be empty again afterwards: the scratch directory
+/// with the password and key files is gone whatever happened.
+fn run_scratched(
+    driver: &PathBuf,
+    args: &[&str],
+    input: &[u8],
+    answer_here: bool,
+    sigterm: Option<std::time::Duration>,
+    env: &[(&str, &str)],
+) -> common::Outcome {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut env = env.to_vec();
+    env.push(("TMPDIR", scratch.path().to_str().unwrap()));
+    let outcome = common::run_timed(driver, args, input, answer_here, sigterm, &env).0;
+    let left: Vec<_> = std::fs::read_dir(scratch.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "{} left {left:?}", driver.display());
+    outcome
 }
 
 /// The archive inside a backup's frames.
@@ -3860,8 +3881,8 @@ fn backup_request(cluster: &Cluster, edit: Edit) -> String {
 fn compare_backup(cluster: &Cluster, request: &str) -> Option<Vec<u8>> {
     let go = common::go_driver()?;
     let args = ["--native-protocol=32", "native-postgres-backup"];
-    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, &[]).0;
-    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, &[]).0;
+    let want = run_scratched(&go, &args, request.as_bytes(), false, None, &[]);
+    let have = run_scratched(&common::rust_driver(), &args, request.as_bytes(), true, None, &[]);
     assert_eq!(have.code, want.code, "{request}");
     if want.code != Some(0) {
         assert_eq!(have.raw, b"dataflect-database-driver native-protocol=32\n", "{request}");
@@ -3878,6 +3899,7 @@ fn compare_backup(cluster: &Cluster, request: &str) -> Option<Vec<u8>> {
 fn backups_match_the_go_driver() {
     let Some(cluster) = recovery_cluster() else { return };
     let Some(archive) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { return };
+    assert!(archive.len() > 2 * 64 * 1024, "{}", archive.len());
     let script = archive_script(&cluster, &archive);
     assert!(script.contains("CREATE TABLE public.items") && script.contains("COPY public.items"), "{script}");
     let refused: &[Edit] = &[
@@ -3955,7 +3977,7 @@ fn restore_header(cluster: &Cluster, destination: &str, review: Option<&serde_js
 /// Run a restore through one driver: its reply.
 fn run_restore(driver: &PathBuf, input: &[u8], answer_here: bool, env: &[(&str, &str)], sigterm: Option<std::time::Duration>) -> serde_json::Value {
     let args = ["--native-protocol=32", "--native-postgres-restore"];
-    let outcome = common::run_timed(driver, &args, input, answer_here, sigterm, env).0;
+    let outcome = run_scratched(driver, &args, input, answer_here, sigterm, env);
     assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
     let line = outcome.stdout.strip_prefix("dataflect-database-driver native-protocol=32\n").expect("banner");
     assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line}");
@@ -4148,10 +4170,85 @@ fn interrupted_restores_match_the_go_driver() {
     // SIGTERM stops a backup with status 1 and nothing after the banner.
     let request = backup_request(&cluster, &|_| {});
     let args = ["--native-protocol=32", "native-postgres-backup"];
-    let want = common::run_timed(&go, &args, request.as_bytes(), false, Some(std::time::Duration::ZERO), &[]).0;
-    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, Some(std::time::Duration::ZERO), &[]).0;
+    let want = run_scratched(&go, &args, request.as_bytes(), false, Some(std::time::Duration::ZERO), &[]);
+    let have = run_scratched(&common::rust_driver(), &args, request.as_bytes(), true, Some(std::time::Duration::ZERO), &[]);
     assert_eq!((have.code, &have.raw), (want.code, &want.raw));
     assert_eq!(want.code, Some(1));
+
+    // A session on template0 holds CREATE DATABASE for five seconds, and then the server refuses it (55006).
+    cluster.psql("ALTER DATABASE template0 ALLOW_CONNECTIONS true");
+    let hold = || {
+        Command::new(cluster.bin.join("psql"))
+            .env("PGPASSWORD", "secret")
+            .args(["-X", "-h"])
+            .arg(cluster.dir.path())
+            .args(["-p", &cluster.port.to_string(), "-U", "postgres", "-d", "template0", "-c", "SELECT pg_sleep(60)"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut holder = hold();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let reviewed = run_restore(&go, &review, false, &[], None)["review"].clone();
+    let apply = restore_input(&restore_header(&cluster, "copy", Some(&reviewed)), &archive);
+    let want = run_restore(&go, &apply, false, &[], None);
+    let have = run_restore(&common::rust_driver(), &apply, true, &[], None);
+    assert_eq!(have, want);
+    assert_eq!(want["issue"], serde_json::json!({"code": "failed", "outcome": "before_creation"}), "{want}");
+    // SIGTERM while the server waits: the creation's outcome is unknown.
+    for (driver, answer_here) in [(&go, false), (&common::rust_driver(), true)] {
+        let started = std::time::Instant::now();
+        let reply = run_restore(driver, &apply, answer_here, &[], Some(std::time::Duration::from_millis(2000)));
+        assert_eq!(reply["issue"], serde_json::json!({"code": "failed", "outcome": "unknown"}), "{reply}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(4500), "{:?}", started.elapsed());
+        // Let the server give up on the creation before the next run.
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        assert!(cluster_has_no(&cluster, "copy"));
+    }
+    let _ = holder.kill();
+    let _ = holder.wait();
+    cluster.psql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'template0'");
+    cluster.psql("ALTER DATABASE template0 ALLOW_CONNECTIONS false");
+}
+
+#[test]
+fn recovery_with_client_certificates_matches_the_go_driver() {
+    let Some(cluster) = Cluster::start_with(true, true) else { return };
+    for statement in RECOVERY_FIXTURE {
+        cluster.psql_in("app", statement);
+    }
+    cluster.psql("CREATE ROLE certuser LOGIN CREATEDB PASSWORD 'secret' IN ROLE pg_read_all_data");
+    let (certificate, key) = (cluster.ca("client"), std::fs::read_to_string(cluster.dir.path().join("client.key")).unwrap());
+    let request = backup_request(&cluster, &|request| {
+        request["source"]["user"] = "certuser".into();
+        request["source"]["password"] = "secret".into();
+        request["source"]["client_certificate_pem"] = certificate.clone().into();
+        request["source"]["client_private_key_pem"] = key.clone().into();
+    });
+    let Some(archive) = compare_backup(&cluster, &request) else { panic!("the Go driver could not back up with a client certificate") };
+    let with_identity = |review: Option<&serde_json::Value>| {
+        let mut header = restore_header(&cluster, "copy", review);
+        header["source"]["user"] = "certuser".into();
+        header["source"]["password"] = "secret".into();
+        header["source"]["client_certificate_pem"] = certificate.clone().into();
+        header["source"]["client_private_key_pem"] = key.clone().into();
+        header
+    };
+    let nothing = || {};
+    let review = compare_restore(&restore_input(&with_identity(None), &archive), &[], &nothing).unwrap();
+    let review = review["review"].clone();
+    assert!(review.get("digest").is_some(), "{review}");
+    let applied =
+        compare_restore(&restore_input(&with_identity(Some(&review)), &archive), &[], &|| cluster.psql("DROP DATABASE IF EXISTS copy WITH (FORCE)")).unwrap();
+    assert_eq!(applied["result"]["outcome"], "restored", "{applied}");
+    // Without the certificate the server refuses the login.
+    let mut bare = with_identity(None);
+    bare["source"].as_object_mut().unwrap().remove("client_certificate_pem");
+    bare["source"].as_object_mut().unwrap().remove("client_private_key_pem");
+    cluster.psql("DROP DATABASE IF EXISTS copy WITH (FORCE)");
+    let refused = compare_restore(&restore_input(&bare, &archive), &[], &nothing).unwrap();
+    assert_eq!(refused["issue"]["code"], "failed", "{refused}");
 }
 
 #[test]
