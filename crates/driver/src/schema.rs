@@ -37,11 +37,23 @@ pub struct SchemaError {
     text: String,
     interrupted: bool,
     ssh: Option<crate::ssh::SshIssue>,
+    /// A MySQL server error's number and SQLSTATE (`MySQLError`), which some operations classify.
+    server: Option<(u16, String)>,
 }
 
 impl SchemaError {
     pub(crate) fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into(), interrupted: false, ssh: None }
+        Self { text: text.into(), interrupted: false, ssh: None, server: None }
+    }
+
+    /// A MySQL server error, keeping its number and SQLSTATE.
+    pub(crate) fn mysql_server(text: String, number: u16, state: String) -> Self {
+        Self { server: Some((number, state)), ..Self::new(text) }
+    }
+
+    /// The MySQL error number, when the server reported the failure.
+    pub(crate) fn mysql_number(&self) -> Option<u16> {
+        self.server.as_ref().map(|(number, _)| *number)
     }
 
     /// The SSH issue, which the reply carries with its text.
@@ -58,7 +70,7 @@ impl SchemaError {
 impl From<Issue> for SchemaError {
     fn from(issue: Issue) -> Self {
         if let Issue::Ssh(ssh) = issue {
-            return Self { text: ssh.text().into(), interrupted: false, ssh: Some(ssh) };
+            return Self { text: ssh.text().into(), interrupted: false, ssh: Some(ssh), server: None };
         }
         let text = match issue {
             Issue::Timeout => "context deadline exceeded",
@@ -68,7 +80,7 @@ impl From<Issue> for SchemaError {
             Issue::PermissionDenied => "failed to connect: permission denied",
             _ => "failed to connect to the PostgreSQL server",
         };
-        Self { text: text.into(), interrupted: matches!(issue, Issue::Timeout | Issue::Cancelled), ssh: None }
+        Self { text: text.into(), interrupted: matches!(issue, Issue::Timeout | Issue::Cancelled), ssh: None, server: None }
     }
 }
 

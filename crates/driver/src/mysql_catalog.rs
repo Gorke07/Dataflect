@@ -22,8 +22,8 @@ impl From<Error> for SchemaError {
     /// ran out, and a generic text for connection failures, which the app treats as any other error text.
     fn from(error: Error) -> Self {
         match error {
-            Error::Server { number, state, message } if state.is_empty() => SchemaError::new(format!("Error {number}: {message}")),
-            Error::Server { number, state, message } => SchemaError::new(format!("Error {number} ({state}): {message}")),
+            Error::Server { number, state, message } if state.is_empty() => SchemaError::mysql_server(format!("Error {number}: {message}"), number, state),
+            Error::Server { number, state, message } => SchemaError::mysql_server(format!("Error {number} ({state}): {message}"), number, state),
             Error::Timeout => Issue::Timeout.into(),
             Error::Connection => SchemaError::new("invalid connection"),
             Error::Tls => SchemaError::new("failed to connect to the MySQL server: TLS failed"),

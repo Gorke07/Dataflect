@@ -1,5 +1,6 @@
-//! Values written to a PostgreSQL column by a reviewed write (`native_import_input.go`, `transfer_jsonl_import.go`):
-//! which column types take them, the checks each value must pass, and the text sent for it.
+//! Values written to a PostgreSQL or MySQL column by a reviewed write (`native_import_input.go`,
+//! `transfer_jsonl_import.go`): which column types take them, the checks each value must pass, and what is sent for
+//! it.
 
 use crate::changes::Column;
 
@@ -12,6 +13,47 @@ pub(crate) enum Raw {
     Bytes(Vec<u8>),
     /// A JSON number, as written.
     Number(String),
+}
+
+/// A value as it is bound: PostgreSQL takes text or NULL, MySQL also Booleans and bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Bound {
+    Null,
+    Text(String),
+    Bool(bool),
+    Bytes(Vec<u8>),
+}
+
+impl Bound {
+    /// The PostgreSQL parameter, which is always text.
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The MySQL argument, as go-sql-driver binds the Go value.
+    pub(crate) fn typed(&self) -> crate::parameters::Typed {
+        use crate::parameters::Typed;
+        match self {
+            Self::Null => Typed::Null,
+            Self::Text(text) => Typed::Text(text.clone()),
+            Self::Bool(value) => Typed::Boolean(*value),
+            Self::Bytes(bytes) => Typed::Bytes(bytes.clone()),
+        }
+    }
+}
+
+/// `jsonlSQLType` for the engine: the column's type in upper case, without its modifier and, for MySQL, without
+/// attributes such as `UNSIGNED`.
+pub(crate) fn engine_base_type(field: &Column, mysql: bool) -> String {
+    if !mysql {
+        return base_type(field);
+    }
+    let name = field.Type.to_uppercase();
+    let name = name.split('(').next().unwrap_or_default();
+    name.split(' ').next().unwrap_or_default().trim().to_owned()
 }
 
 /// `jsonlSQLType` for PostgreSQL: the column's type without its modifier, in upper case.
@@ -48,7 +90,12 @@ pub(crate) fn float_bits(base: &str) -> u32 {
 
 /// `nativeImportTypeSupported`.
 pub(crate) fn type_supported(field: &Column) -> bool {
-    let base = base_type(field);
+    engine_type_supported(field, false)
+}
+
+/// `nativeImportTypeSupported` for the engine.
+pub(crate) fn engine_type_supported(field: &Column, mysql: bool) -> bool {
+    let base = engine_base_type(field, mysql);
     binary_type(&base)
         || integer_bits(&base) != 0
         || float_bits(&base) != 0
@@ -90,14 +137,42 @@ fn type_argument(declared: &str) -> Option<i64> {
 
 /// `validateNativeImportScalar` for PostgreSQL.
 pub(crate) fn validate(field: &Column, item: &Raw) -> Result<(), ()> {
-    let Raw::Text(text) = item else { return Ok(()) };
+    engine_validate(field, item, false)
+}
+
+/// `validateNativeImportScalar` for the engine. MySQL also bounds bytes and text by the column's storage.
+pub(crate) fn engine_validate(field: &Column, item: &Raw, mysql: bool) -> Result<(), ()> {
+    let base = engine_base_type(field, mysql);
+    let text = match item {
+        Raw::Text(text) => text,
+        Raw::Bytes(blob) if mysql => {
+            let overflow = match base.as_str() {
+                "TINYBLOB" => blob.len() > 255,
+                "BLOB" => blob.len() > 65535,
+                "MEDIUMBLOB" => blob.len() > (1 << 24) - 1,
+                "VARBINARY" => type_argument(&field.Type).is_none_or(|limit| blob.len() as i64 > limit),
+                _ => false,
+            };
+            return if overflow { Err(()) } else { Ok(()) };
+        }
+        _ => return Ok(()),
+    };
     if text.contains('\0') {
         return Err(());
     }
-    let base = base_type(field);
     match base.as_str() {
         "VARCHAR" | "CHAR" | "CHARACTER" | "CHARACTER VARYING" => {
             if type_argument(&field.Type).is_some_and(|limit| text.chars().count() as i64 > limit) {
+                return Err(());
+            }
+        }
+        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" if mysql => {
+            let maximum = match base.as_str() {
+                "TINYTEXT" => 255,
+                "TEXT" => 65535,
+                _ => (1 << 24) - 1,
+            };
+            if text.len() > maximum {
                 return Err(());
             }
         }
@@ -117,7 +192,8 @@ pub(crate) fn validate(field: &Column, item: &Raw) -> Result<(), ()> {
             if !layouts.iter().any(|layout| go_time::parses(layout, text) && !text.starts_with("0000")) {
                 return Err(());
             }
-            let precision = type_argument(&field.Type).unwrap_or(6);
+            // MySQL keeps no fraction unless the column declares one.
+            let precision = type_argument(&field.Type).unwrap_or(if mysql { 0 } else { 6 });
             if let Some((_, fraction)) = text.split_once('.') {
                 let digits = fraction.find(|char: char| !char.is_ascii_digit()).map_or(fraction, |end| &fraction[..end]);
                 if digits.trim_end_matches('0').len() as i64 > precision {
@@ -168,6 +244,35 @@ pub(crate) fn bind(field: &Column, item: &Raw) -> Result<Option<String>, ()> {
     }
 }
 
+/// `bindJSONLImportValue` for MySQL.
+pub(crate) fn bind_mysql(field: &Column, item: &Raw) -> Result<Bound, ()> {
+    let base = engine_base_type(field, true);
+    match item {
+        Raw::Null => {
+            if field.Nullable == "No" {
+                return Err(());
+            }
+            Ok(Bound::Null)
+        }
+        Raw::Text(value) => {
+            if integer_bits(&base) != 0 || float_bits(&base) != 0 || matches!(base.as_str(), "NUMERIC" | "DECIMAL" | "BOOLEAN") || binary_type(&base) {
+                return Err(());
+            }
+            Ok(Bound::Text(value.clone()))
+        }
+        Raw::Bool(value) if matches!(base.as_str(), "TINYINT" | "BOOLEAN") => Ok(Bound::Bool(*value)),
+        Raw::Bool(_) => Err(()),
+        Raw::Bytes(value) if binary_type(&base) => {
+            if base == "BINARY" && type_argument(&field.Type) != Some(value.len() as i64) {
+                return Err(());
+            }
+            Ok(Bound::Bytes(value.clone()))
+        }
+        Raw::Bytes(_) => Err(()),
+        Raw::Number(input) => bind_number(&base, &field.Type, input).map(Bound::Text),
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -207,7 +312,7 @@ fn decimal_shape(input: &str) -> Result<Shape, ()> {
 
 impl Shape {
     /// `integerText`.
-    fn integer_text(&self, bits: u32) -> Result<String, ()> {
+    fn integer_text(&self, bits: u32, unsigned: bool) -> Result<String, ()> {
         if self.exponent < 0 || self.digits.len() as i64 + self.exponent > 20 {
             return Err(());
         }
@@ -216,8 +321,9 @@ impl Shape {
             text.insert(0, '-');
         }
         let number: i128 = text.parse().map_err(|_| ())?;
-        let limit = 1i128 << (bits - 1);
-        if number < -limit || number >= limit {
+        let (lower, upper) = if unsigned { (0, 1i128 << bits) } else { (-(1i128 << (bits - 1)), 1i128 << (bits - 1)) };
+        // `strconv.ParseUint` refuses any sign, even on zero.
+        if number < lower || number >= upper || unsigned && self.negative {
             return Err(());
         }
         Ok(text)
@@ -241,7 +347,7 @@ fn bind_number(base: &str, declared: &str, input: &str) -> Result<String, ()> {
     let shape = decimal_shape(input)?;
     let bits = integer_bits(base);
     if bits != 0 {
-        return shape.integer_text(bits);
+        return shape.integer_text(bits, declared.to_uppercase().contains("UNSIGNED"));
     }
     let bits = float_bits(base);
     if bits != 0 {

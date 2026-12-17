@@ -304,6 +304,8 @@ pub enum Typed {
     Text(String),
     /// An unsigned 64-bit integer, which MySQL's binary protocol flags as unsigned.
     Unsigned(u64),
+    /// Raw bytes, which go-sql-driver sends as a string without conversion.
+    Bytes(Vec<u8>),
 }
 
 /// The typed value of a parameter that [`bind`] accepted.

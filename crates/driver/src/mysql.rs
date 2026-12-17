@@ -892,6 +892,11 @@ impl Conn {
                         values.extend_from_slice(text.as_bytes());
                         field::STRING
                     }
+                    Typed::Bytes(bytes) => {
+                        append_lenenc_int(&mut values, bytes.len() as u64);
+                        values.extend_from_slice(bytes);
+                        field::STRING
+                    }
                 };
                 types.extend_from_slice(&[field, flags]);
             }

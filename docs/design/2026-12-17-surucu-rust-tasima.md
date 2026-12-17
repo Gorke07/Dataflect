@@ -303,7 +303,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-data-transfer` | P M | P |
 | `check-row-edits` | M | M (salt okunur, `native_review`) |
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı), M (yazılabilir, `native_review`) |
-| `native-sql-write-review`, `native-sql-write-apply` | P M | P |
+| `native-sql-write-review`, `native-sql-write-apply` | P M | P, M (sınıflandıran politika yokken) |
 | `native-migration-review`, `native-migration-apply` | P M | P |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P |
 | `native-export-csv`, `native-export-jsonl` | P M S | P, M (salt okunur) |
@@ -433,6 +433,16 @@ biçimler:
   özelliği bu yüzden açık. Uygulama tabloyu `FOR UPDATE` ile kilitliyor, katı kipe geçiyor, her satırdan önce korumayı
   doğruluyor ve her yazımdan sonra uyarı sayıyor. Sınıflandıran politika Go'da kalıyor. Canlı testler planları, hata
   metinlerini ve uygulamaları (aynı başlangıç satırlarından, sonraki satırlar dahil) iki sürücüde karşılaştırıyor.
+- **MySQL incelenen SQL yazma (`native-sql-write-*`): bitti.** Ayrıştırıcı ve derleyici motoru biliyor: MySQL'de ad
+  tırnağı ters tırnak, çıplak adlar küçültülmüyor, `X'..'` bayt değeri, tek tırnaklı metinde ters bölü desteklenmiyor
+  (iki kaçış kipi farklı okur), yer tutucu `?`, `ONLY` yok. `hex.DecodeString` gibi yalnız ASCII onaltılık rakamlar
+  kabul ediliyor (önceki `from_str_radix` "+f"yi geçiriyordu). Değerler `import_values`'in MySQL kolundan geçiyor:
+  BLOB/TEXT bayt sınırları, BINARY(n) tam genişlik, TINYINT/BOOLEAN için Boolean, UNSIGNED aralığı; bağlama için
+  `Typed::Bytes` eklendi. Hedef kilidi (`mysqlNativeImportTarget`) kimliğe oturum `sql_mode`, saat dilimleri ve
+  karakter kümesini katıyor; güncelleme üretilmiş, `ON UPDATE` ya da dizinli sütuna dokunamıyor. Uygulama
+  `NO_AUTO_VALUE_ON_ZERO` ile katı kipte çalışıyor, etkilenen satır sayısını ve uyarıları denetliyor. Sınıflandıran
+  politika (silme topolojisi) Go'da kalıyor. Canlı testler incelemeleri ve uygulamaları (sonraki satırlar dahil) iki
+  sürümde karşılaştırıyor.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

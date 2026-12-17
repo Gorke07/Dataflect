@@ -218,8 +218,9 @@ impl Request {
             }
             // A reviewed SQL write on PostgreSQL. Parameters Go refuses while decoding (none, too many or badly named)
             // are left to it.
+            // MySQL under a policy that classifies endpoints needs delete checks that are still in the Go build.
             "native-sql-write-review" | "native-sql-write-apply" => {
-                self.source.engine == "postgres"
+                (self.source.engine == "postgres" || self.source.engine == "mysql" && !crate::changes::classified_policy())
                     && self.source.direct_tls()
                     && self.browse.is_none()
                     && self.schema_name.is_none()

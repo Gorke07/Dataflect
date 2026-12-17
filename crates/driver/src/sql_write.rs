@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::browse::Object;
 use crate::changes::Column;
 use crate::data::{DataColumn, DataIssue};
-use crate::import_values::{self, Raw};
+use crate::import_values::{self, Bound, Raw};
 use crate::issue::Issue;
 use crate::parameters::Parameter;
 use crate::postgres::{self, Failure, Interrupts};
@@ -22,9 +22,9 @@ const MAX_SQL_BYTES: usize = 128 << 10;
 /// The most fields a statement names (`nativeSQLWriteMaxFields`).
 const MAX_FIELDS: usize = 50;
 /// The most rows a statement may change (`nativeSQLWriteRows`).
-const MAX_ROWS: usize = 50;
+pub(crate) const MAX_ROWS: usize = 50;
 /// The operation budget (`operationTimeout`).
-const BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 /// The longest table identity (`catalogByteLimit`).
 pub(crate) const IDENTITY_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -33,22 +33,22 @@ pub(crate) const IDENTITY_LIMIT: usize = 2 * 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct Input {
     #[serde(default)]
-    environment: String,
+    pub(crate) environment: String,
     #[serde(default)]
-    digest: Option<String>,
+    pub(crate) digest: Option<String>,
 }
 
 /// What a review or apply did (`nativeSQLWriteReceipt`).
 #[derive(Debug, Serialize)]
 pub struct Receipt {
-    action: &'static str,
-    object: Object,
+    pub(crate) action: &'static str,
+    pub(crate) object: Object,
     #[serde(skip_serializing_if = "Option::is_none")]
-    digest: Option<String>,
+    pub(crate) digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    matched_rows: Option<usize>,
+    pub(crate) matched_rows: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    rows: Option<usize>,
+    pub(crate) rows: Option<usize>,
 }
 
 /// Why a review or apply stopped (`nativeDataIssue`).
@@ -121,7 +121,7 @@ pub enum Outcome {
 
 /// A value in the statement.
 #[derive(Debug, Clone, PartialEq)]
-enum Literal {
+pub(crate) enum Literal {
     Value(Raw),
     /// A `{{name}}` before binding.
     Parameter(String),
@@ -131,18 +131,18 @@ enum Literal {
 
 /// One `name = value` or `name IS [NOT] NULL` (`nativeSQLWriteField`).
 #[derive(Debug, Clone)]
-struct Field {
-    name: String,
+pub(crate) struct Field {
+    pub(crate) name: String,
     op: &'static str,
     raw: Literal,
 }
 
 /// A parsed statement (`nativeSQLWriteStatement`).
 #[derive(Debug)]
-struct Statement {
-    action: &'static str,
-    object: Object,
-    assignments: Vec<Field>,
+pub(crate) struct Statement {
+    pub(crate) action: &'static str,
+    pub(crate) object: Object,
+    pub(crate) assignments: Vec<Field>,
     predicates: Vec<Field>,
 }
 
@@ -155,16 +155,19 @@ enum Token {
     Word(String),
     Number(String),
     Punctuation(u8),
+    /// The `X` of a MySQL `X'...'` hex literal.
+    HexPrefix,
 }
 
-/// `tokenizeNativeSQLWrite` for PostgreSQL.
-fn tokenize(sql: &str) -> Option<Vec<Token>> {
+/// `tokenizeNativeSQLWrite`.
+fn tokenize(sql: &str, mysql: bool) -> Option<Vec<Token>> {
     if sql.is_empty() || sql.len() > MAX_SQL_BYTES || sql.chars().any(|char| char < ' ' && !matches!(char, '\t' | '\r' | '\n') || char == '\u{7f}') {
         return None;
     }
     let text = sql.as_bytes();
     let mut tokens = Vec::with_capacity(32);
     let letter = |byte: u8| byte == b'_' || byte.is_ascii_alphabetic();
+    let identifier_quote = if mysql { b'`' } else { b'"' };
     let mut index = 0;
     while index < text.len() {
         if tokens.len() == MAX_FIELDS * 8 + 20 {
@@ -173,11 +176,15 @@ fn tokenize(sql: &str) -> Option<Vec<Token>> {
         let (start, char) = (index, text[index]);
         match char {
             b' ' | b'\t' | b'\n' | b'\r' => index += 1,
-            b'"' | b'\'' => {
+            _ if char == identifier_quote || char == b'\'' => {
                 index += 1;
                 let mut decoded = Vec::new();
                 loop {
                     if index == text.len() {
+                        return None;
+                    }
+                    // The two MySQL string-escape modes can disagree.
+                    if mysql && char == b'\'' && text[index] == b'\\' {
                         return None;
                     }
                     if text[index] != char {
@@ -192,7 +199,7 @@ fn tokenize(sql: &str) -> Option<Vec<Token>> {
                 }
                 index += 1;
                 let decoded = String::from_utf8(decoded).ok()?;
-                tokens.push(if char == b'"' { Token::Identifier(decoded) } else { Token::Text(decoded) });
+                tokens.push(if char == b'\'' { Token::Text(decoded) } else { Token::Identifier(decoded) });
             }
             _ if text[index..].starts_with(b"{{") => {
                 let site = crate::parameters::site(sql, index)?;
@@ -204,7 +211,11 @@ fn tokenize(sql: &str) -> Option<Vec<Token>> {
                 while index < text.len() && (letter(text[index]) || text[index].is_ascii_digit()) {
                     index += 1;
                 }
-                tokens.push(Token::Word(sql[start..index].to_owned()));
+                if mysql && index == start + 1 && matches!(char, b'X' | b'x') && text.get(index) == Some(&b'\'') {
+                    tokens.push(Token::HexPrefix);
+                } else {
+                    tokens.push(Token::Word(sql[start..index].to_owned()));
+                }
             }
             b'0'..=b'9' | b'-' | b'+' => {
                 index += 1;
@@ -233,6 +244,7 @@ fn tokenize(sql: &str) -> Option<Vec<Token>> {
 /// `nativeSQLWriteParser`.
 struct Parser {
     tokens: std::collections::VecDeque<Token>,
+    mysql: bool,
 }
 
 impl Parser {
@@ -256,7 +268,8 @@ impl Parser {
         let name = match self.tokens.front()? {
             Token::Identifier(name) => name.clone(),
             Token::Word(word) => {
-                let name = word.to_lowercase();
+                // PostgreSQL folds a bare name to lower case; MySQL keeps it.
+                let name = if self.mysql { word.clone() } else { word.to_lowercase() };
                 // Bare names whose reading in this grammar could be ambiguous.
                 if matches!(
                     word.to_uppercase().as_str(),
@@ -303,6 +316,11 @@ impl Parser {
             Token::Text(text) => Literal::Value(Raw::Text(text.clone())),
             Token::Parameter(name) => Literal::Parameter(name.clone()),
             Token::Number(number) => Literal::Value(Raw::Number(number.clone())),
+            Token::HexPrefix => {
+                self.tokens.pop_front();
+                let Some(Token::Text(digits)) = self.tokens.pop_front() else { return None };
+                return decode_hex(&digits).map(|bytes| Literal::Value(Raw::Bytes(bytes)));
+            }
             Token::Word(_) => {
                 return if self.word("NULL") {
                     Some(Literal::Value(Raw::Null))
@@ -378,9 +396,9 @@ impl Parser {
     }
 }
 
-/// `parseNativeSQLWrite` for PostgreSQL.
-fn parse(sql: &str) -> Option<Statement> {
-    let mut parser = Parser { tokens: tokenize(sql)?.into() };
+/// `parseNativeSQLWrite`.
+fn parse(sql: &str, mysql: bool) -> Option<Statement> {
+    let mut parser = Parser { tokens: tokenize(sql, mysql)?.into(), mysql };
     let action = if parser.word("INSERT") {
         if !parser.word("INTO") {
             return None;
@@ -508,27 +526,30 @@ fn real_number(input: &str) -> String {
 }
 
 /// A statement ready to run (`compiledNativeSQLWrite`).
-struct Compiled {
-    statement: String,
-    args: Vec<Option<String>>,
-    filter: String,
-    predicate_args: Vec<Option<String>>,
+pub(crate) struct Compiled {
+    pub(crate) statement: String,
+    pub(crate) args: Vec<Bound>,
+    pub(crate) filter: String,
+    pub(crate) predicate_args: Vec<Bound>,
 }
 
-/// `nativeSQLWritePlaceholder` for PostgreSQL.
-fn placeholder(field: &Column, index: usize) -> String {
+/// `nativeSQLWritePlaceholder`.
+fn placeholder(field: &Column, index: usize, mysql: bool) -> String {
+    if mysql {
+        return "?".into();
+    }
     format!("CAST(${index}::text AS {})", field.ComparisonType)
 }
 
-/// `nativeSQLWriteArg`: the text sent for a literal or bound value.
-fn argument(field: &Column, raw: &Literal) -> Result<Option<String>, Stop> {
+/// `nativeSQLWriteArg`: what is sent for a literal or bound value.
+fn argument(field: &Column, raw: &Literal, mysql: bool) -> Result<Bound, Stop> {
     let (raw, issue) = match raw {
         Literal::Value(raw) => (raw.clone(), Stop::UnsupportedSql),
         Literal::Bound(raw) => (raw.clone(), Stop::InvalidParameters),
         Literal::Parameter(_) => return Err(Stop::InvalidParameters),
     };
     let raw = match raw {
-        Raw::Text(text) if import_values::base_type(field) == "BYTEA" => {
+        Raw::Text(text) if !mysql && import_values::base_type(field) == "BYTEA" => {
             let digits = text.strip_prefix("\\x").ok_or(issue)?;
             Raw::Bytes(decode_hex(digits).ok_or(issue)?)
         }
@@ -544,20 +565,23 @@ fn argument(field: &Column, raw: &Literal) -> Result<Option<String>, Stop> {
         Identity: field.Identity,
         ComparisonType: field.ComparisonType.clone(),
     };
-    import_values::validate(&field, &raw).map_err(|()| issue)?;
-    import_values::bind(&field, &raw).map_err(|()| issue)
+    import_values::engine_validate(&field, &raw, mysql).map_err(|()| issue)?;
+    if mysql {
+        return import_values::bind_mysql(&field, &raw).map_err(|()| issue);
+    }
+    import_values::bind(&field, &raw).map(|text| text.map_or(Bound::Null, Bound::Text)).map_err(|()| issue)
 }
 
-/// `hex.DecodeString`.
+/// `hex.DecodeString`: pairs of hex digits in either case, and nothing else.
 fn decode_hex(digits: &str) -> Option<Vec<u8>> {
-    if !digits.len().is_multiple_of(2) {
+    if !digits.len().is_multiple_of(2) || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     (0..digits.len()).step_by(2).map(|index| u8::from_str_radix(digits.get(index..index + 2)?, 16).ok()).collect()
 }
 
 /// `compileNativeSQLWriteWhere`.
-fn compile_where(predicates: &[Field], fields: &[Column], offset: usize) -> Result<(String, Vec<Option<String>>), Stop> {
+fn compile_where(predicates: &[Field], fields: &[Column], offset: usize, mysql: bool) -> Result<(String, Vec<Bound>), Stop> {
     if predicates.is_empty() {
         return Err(Stop::UnsupportedSql);
     }
@@ -565,22 +589,26 @@ fn compile_where(predicates: &[Field], fields: &[Column], offset: usize) -> Resu
     let mut args = Vec::with_capacity(predicates.len());
     for predicate in predicates {
         let field = fields.iter().find(|field| field.Name == predicate.name).ok_or(Stop::UnsupportedTarget)?;
-        if predicate.op == "=" && !import_values::type_supported(field) {
+        if predicate.op == "=" && !import_values::engine_type_supported(field, mysql) {
             return Err(Stop::UnsupportedTarget);
         }
-        let name = crate::data::quote(&field.Name);
+        let name = quote(&field.Name, mysql);
         if predicate.op != "=" {
             expressions.push(format!("{name} {}", predicate.op));
             continue;
         }
-        args.push(argument(field, &predicate.raw)?);
-        expressions.push(format!("{name}={}", placeholder(field, offset + args.len())));
+        args.push(argument(field, &predicate.raw, mysql)?);
+        expressions.push(format!("{name}={}", placeholder(field, offset + args.len(), mysql)));
     }
     Ok((format!(" WHERE {}", expressions.join(" AND ")), args))
 }
 
+fn quote(name: &str, mysql: bool) -> String {
+    if mysql { crate::mysql::quote(name) } else { crate::data::quote(name) }
+}
+
 /// `compileNativeSQLWrite`.
-fn compile(statement: &Statement, fields: &[Column], columns: &[DataColumn], primary: &[usize]) -> Result<Compiled, Stop> {
+pub(crate) fn compile(statement: &Statement, fields: &[Column], columns: &[DataColumn], primary: &[usize], mysql: bool) -> Result<Compiled, Stop> {
     let mut names = std::collections::HashSet::new();
     if fields.len() != columns.len() || fields.iter().any(|field| !names.insert(field.Name.as_str())) {
         return Err(Stop::UnsupportedTarget);
@@ -591,12 +619,12 @@ fn compile(statement: &Statement, fields: &[Column], columns: &[DataColumn], pri
     let mut args = Vec::new();
     for assignment in &statement.assignments {
         let field = find(&assignment.name).ok_or(Stop::UnsupportedTarget)?;
-        if field.Generated || !import_values::type_supported(field) || statement.action == "update" && (field.Primary != 0 || field.Identity) {
+        if field.Generated || !import_values::engine_type_supported(field, mysql) || statement.action == "update" && (field.Primary != 0 || field.Identity) {
             return Err(Stop::UnsupportedTarget);
         }
-        args.push(argument(field, &assignment.raw)?);
-        write_names.push(crate::data::quote(&field.Name));
-        write_params.push(placeholder(field, args.len()));
+        args.push(argument(field, &assignment.raw, mysql)?);
+        write_names.push(quote(&field.Name, mysql));
+        write_params.push(placeholder(field, args.len(), mysql));
         assigned.push(assignment);
     }
     let mut predicates = statement.predicates.clone();
@@ -613,18 +641,20 @@ fn compile(statement: &Statement, fields: &[Column], columns: &[DataColumn], pri
             return Err(Stop::UnsupportedTarget);
         }
     }
-    let (filter, predicate_args) = compile_where(&predicates, fields, 0)?;
-    let target = crate::data::qualified(&statement.object);
+    let (filter, predicate_args) = compile_where(&predicates, fields, 0, mysql)?;
+    let target = if mysql { crate::mysql_catalog::qualified(&statement.object) } else { crate::data::qualified(&statement.object) };
+    // PostgreSQL writes ONLY the named table, never its inheritance children.
+    let only = if mysql { "" } else { "ONLY " };
     let (statement, args) = match statement.action {
         "insert" => (format!("INSERT INTO {target} ({}) VALUES ({})", write_names.join(","), write_params.join(",")), args),
         "update" => {
             let sets: Vec<String> = write_names.iter().zip(&write_params).map(|(name, param)| format!("{name}={param}")).collect();
-            let (filter, more) = compile_where(&predicates, fields, args.len())?;
+            let (filter, more) = compile_where(&predicates, fields, args.len(), mysql)?;
             let mut args = args;
             args.extend(more);
-            (format!("UPDATE ONLY {target} SET {}{filter}", sets.join(",")), args)
+            (format!("UPDATE {only}{target} SET {}{filter}", sets.join(",")), args)
         }
-        _ => (format!("DELETE FROM ONLY {target}{filter}"), predicate_args.clone()),
+        _ => (format!("DELETE FROM {only}{target}{filter}"), predicate_args.clone()),
     };
     Ok(Compiled { statement, args, filter, predicate_args })
 }
@@ -657,7 +687,7 @@ fn check(
     if sql.len() > MAX_SQL_BYTES {
         return Err(Stop::Limit);
     }
-    let mut statement = parse(sql).ok_or(Stop::UnsupportedSql)?;
+    let mut statement = parse(sql, source.engine == "mysql").ok_or(Stop::UnsupportedSql)?;
     if object.is_some_and(|object| *object != Object::default() && *object != statement.object) {
         return Err(Stop::InvalidRequest);
     }
@@ -676,7 +706,7 @@ fn check(
 
 /// `checkDatabaseWritePolicy` for an apply: unreadable policy files, or a policy that does not allow this connection
 /// in this environment, deny it.
-fn policy_allows(source: &Source, environment: &str) -> Result<(), Stop> {
+pub(crate) fn policy_allows(source: &Source, environment: &str) -> Result<(), Stop> {
     let policy = crate::policy::current().map_err(|_| Stop::Denied)?;
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
     if !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment) {
@@ -700,6 +730,9 @@ pub async fn run(
         Err(stop) => return Outcome::Stopped(stop),
     };
     let input = input.expect("checked");
+    if source.engine == "mysql" {
+        return crate::mysql_sql_write::run(apply, source, sql.unwrap_or_default(), parameters, input, &checked.statement).await;
+    }
     if postgres::settings(source).is_err() {
         return Outcome::Stopped(Stop::TargetUnavailable);
     }
@@ -777,7 +810,7 @@ async fn transaction(
     let (catalog, key) = crate::data::inventory(client, object).await.map_err(target_issue)?;
     let (columns, primary) = crate::data::data_columns(&catalog, &key, false).map_err(target_issue)?;
     let layout = crate::data::layout(client, source, object, &columns).await.map_err(|_| Stop::UnsupportedTarget)?;
-    let compiled = compile(statement, &fields, &columns, &primary)?;
+    let compiled = compile(statement, &fields, &columns, &primary, false)?;
     guard_effects(client, statement, &fields).await?;
     let mut preimages = preimages(client, object, &columns, &primary, &compiled).await?;
     let mut count = preimages.len();
@@ -802,7 +835,7 @@ async fn transaction(
     }
     policy_allows(source, &input.environment)?;
     let prepared = client.prepare(&compiled.statement).await.map_err(|_| Stop::TargetUnavailable)?;
-    let params: Vec<Option<&str>> = compiled.args.iter().map(Option::as_deref).collect();
+    let params: Vec<Option<&str>> = compiled.args.iter().map(Bound::text).collect();
     let affected = async {
         let rows = client.query_raw_with_result_formats_nullable(&prepared, &params, &[]).await?;
         let mut rows = std::pin::pin!(rows);
@@ -893,7 +926,7 @@ async fn preimages(
     compiled: &Compiled,
 ) -> Result<Vec<String>, Stop> {
     let query = format!("{}{} LIMIT {}", crate::data::select(object, columns), compiled.filter, MAX_ROWS + 1);
-    let params: Vec<Option<&str>> = compiled.predicate_args.iter().map(Option::as_deref).collect();
+    let params: Vec<Option<&str>> = compiled.predicate_args.iter().map(Bound::text).collect();
     let mut revisions = Vec::new();
     crate::data::walk(client, &query, &params, columns, primary, &mut |_, row, _| {
         if revisions.len() == MAX_ROWS {
@@ -908,7 +941,14 @@ async fn preimages(
 }
 
 /// `nativeSQLWriteDigest`: version 1 without parameters, version 2 with them.
-fn digest(sql: &str, environment: &str, identity: &str, layout: &str, preimages: &[String], parameters: Option<&BTreeMap<String, Parameter>>) -> String {
+pub(crate) fn digest(
+    sql: &str,
+    environment: &str,
+    identity: &str,
+    layout: &str,
+    preimages: &[String],
+    parameters: Option<&BTreeMap<String, Parameter>>,
+) -> String {
     #[derive(Serialize)]
     struct Value<'a> {
         kind: &'a str,
@@ -1031,7 +1071,7 @@ mod tests {
             "UPDATE s.t SET a = TRUE WHERE b IS NULL",
         ];
         for sql in accepted {
-            assert!(parse(sql).is_some(), "{sql}");
+            assert!(parse(sql, false).is_some(), "{sql}");
         }
         let refused = [
             "",
@@ -1052,13 +1092,41 @@ mod tests {
             "INSERT s.t (a) VALUES (1)",
         ];
         for sql in refused {
-            assert!(parse(sql).is_none(), "{sql}");
+            assert!(parse(sql, false).is_none(), "{sql}");
         }
-        let statement = parse("UPDATE \"Sch\".Tab SET \"Name\" = '' WHERE Id = +5").unwrap();
+        let statement = parse("UPDATE \"Sch\".Tab SET \"Name\" = '' WHERE Id = +5", false).unwrap();
         assert_eq!(statement.object, Object { schema: "Sch".into(), name: "tab".into(), kind: "table".into() });
         assert_eq!(statement.assignments[0].name, "Name");
         assert_eq!(statement.predicates[0].name, "id");
         assert_eq!(statement.predicates[0].raw, Literal::Value(Raw::Number("5".into())));
+        // PostgreSQL has no hex literal and no backquoted names; `\x` text stays text.
+        assert!(parse("DELETE FROM s.t WHERE id = X'00'", false).is_none());
+        assert!(parse("DELETE FROM `s`.t WHERE id = 1", false).is_none());
+        assert!(parse("DELETE FROM s.t WHERE id = '\\x00'", false).is_some());
+    }
+
+    /// The MySQL cases of `TestParseNativeSQLWrite`: backquoted names keep their case, `X'..'` is bytes, and a
+    /// backslash in a string is refused because the two escape modes read it differently.
+    #[test]
+    fn mysql_statements_parse_as_in_go() {
+        let statement = parse("UPDATE `App`.Items SET `Name` = X'0aFF', b = x'' WHERE Id = 'it''s'", true).unwrap();
+        assert_eq!(statement.object, Object { schema: "App".into(), name: "Items".into(), kind: "table".into() });
+        assert_eq!(statement.assignments[0].raw, Literal::Value(Raw::Bytes(vec![0x0a, 0xff])));
+        assert_eq!(statement.assignments[1].raw, Literal::Value(Raw::Bytes(Vec::new())));
+        assert_eq!(statement.predicates[0].name, "Id");
+        assert_eq!(statement.predicates[0].raw, Literal::Value(Raw::Text("it's".into())));
+        for sql in [
+            "DELETE FROM \"s\".t WHERE id = 1",
+            "DELETE FROM s.t WHERE id = 'a\\b'",
+            "DELETE FROM s.t WHERE id = X'0'",
+            "DELETE FROM s.t WHERE id = X'+f'",
+            "DELETE FROM s.t WHERE id = X 'ff'",
+            "DELETE FROM s.t WHERE id = X'ff' 'ff'",
+            "DELETE FROM s.t WHERE id = X",
+        ] {
+            assert!(parse(sql, true).is_none(), "{sql}");
+        }
+        assert!(parse("DELETE FROM s.t WHERE X = 1 AND Xy = 2", true).is_some());
     }
 
     #[test]

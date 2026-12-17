@@ -216,7 +216,7 @@ fn matches_cell(value: &Value, column: &mysql::Column, expected: &Cell) -> bool 
 /// `mysqlNativeReviewIdentity`: the digest of the table's definition without its AUTO_INCREMENT counter, after
 /// checking that it is a visible InnoDB table without triggers. The table's metadata lock holds until the
 /// transaction ends; an apply takes one for writing.
-async fn identity(conn: &mut Conn, object: &Object, applying: bool) -> Result<String, WriteError> {
+pub(crate) async fn identity(conn: &mut Conn, object: &Object, applying: bool) -> Result<String, WriteError> {
     let innodb = || error("Native MySQL edits require an InnoDB table.");
     if object.kind != "table" {
         return Err(innodb());
@@ -296,7 +296,7 @@ async fn trigger_safety(conn: &mut Conn, object: &Object) -> Result<(), WriteErr
 
 /// `mysqlNativeReviewColumns`: the columns (`listColumns`) with their primary key positions from `SHOW INDEX`,
 /// which resolves the exact table under the metadata lock.
-async fn columns(conn: &mut Conn, object: &Object) -> Result<Vec<Column>, WriteError> {
+pub(crate) async fn columns(conn: &mut Conn, object: &Object) -> Result<Vec<Column>, WriteError> {
     const SQL: &str = "SELECT c.COLUMN_NAME,c.COLUMN_TYPE,c.IS_NULLABLE,c.COLUMN_DEFAULT,COALESCE(k.ORDINAL_POSITION,0),
 			COALESCE(c.GENERATION_EXPRESSION<>'', FALSE), COALESCE(c.EXTRA, '') FROM INFORMATION_SCHEMA.COLUMNS c
 			LEFT JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.TABLE_SCHEMA=c.TABLE_SCHEMA AND k.TABLE_NAME=c.TABLE_NAME

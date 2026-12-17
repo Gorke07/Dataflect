@@ -1564,14 +1564,19 @@ fn edit_request(server: &Server, operation: &str, fields: serde_json::Value) -> 
 
 /// An apply through each driver from the same starting rows: the same reply and the same rows after it.
 fn compare_apply(server: &Server, request: &serde_json::Value) -> Option<serde_json::Value> {
+    compare_write(server, "apply", request, EDIT_RESET, EDIT_DUMP)
+}
+
+/// A write through each driver after `reset`: the same reply and the same `dump` after it.
+fn compare_write(server: &Server, operation: &str, request: &serde_json::Value, reset: &str, dump: &str) -> Option<serde_json::Value> {
     let go = common::go_driver()?;
-    let (args, request) = (["--native-protocol=32", "apply"], request.to_string());
-    server.sql(EDIT_RESET);
+    let (args, request) = (["--native-protocol=32", operation], request.to_string());
+    server.sql(reset);
     let want = common::run(&go, &args, request.as_bytes(), false);
-    let want_rows = server.sql(EDIT_DUMP);
-    server.sql(EDIT_RESET);
+    let want_rows = server.sql(dump);
+    server.sql(reset);
     let have = common::run(&common::rust_driver(), &args, request.as_bytes(), true);
-    let have_rows = server.sql(EDIT_DUMP);
+    let have_rows = server.sql(dump);
     assert_eq!(have, want, "{request}");
     assert_eq!(have_rows, want_rows, "{request}");
     Some(reply(&want.stdout))
@@ -1704,4 +1709,140 @@ fn mysql_native_edits_match_the_go_driver() {
 #[test]
 fn mariadb_native_edits_match_the_go_driver() {
     native_edits_match(Flavor::MariaDb);
+}
+
+const SQL_WRITE_FIXTURE: &str = "
+    CREATE TABLE app.items (id int PRIMARY KEY, name varchar(10) NOT NULL, note text, price decimal(6,2), flag tinyint(1),
+      data varbinary(4), fixed binary(2), born date, seen datetime(3), doc json, big bigint unsigned, f float, d double, idx int, KEY (idx));
+    CREATE TABLE app.stamped (id int PRIMARY KEY, v int, changed timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP);
+    CREATE TABLE app.counted (id int AUTO_INCREMENT PRIMARY KEY, v int);
+    CREATE TABLE app.many (id int PRIMARY KEY, v int);
+    CREATE TABLE app.old (id int PRIMARY KEY, v int) ENGINE=MyISAM;
+    CREATE TABLE app.watched (id int PRIMARY KEY, v int);
+    CREATE TRIGGER app.watched_audit BEFORE UPDATE ON app.watched FOR EACH ROW SET NEW.v = NEW.v;
+    CREATE USER 'inserter'@'%' IDENTIFIED BY 'secret';
+    GRANT INSERT ON app.items TO 'inserter'@'%';";
+
+const SQL_WRITE_RESET: &str = "
+    DELETE FROM app.items; INSERT INTO app.items (id, name, note, price, flag, data, fixed, big) VALUES
+      (1, 'a', NULL, 1.50, 1, X'01', X'0102', 18446744073709551615), (2, 'b', 'é', NULL, NULL, NULL, NULL, 0), (3, 'c', NULL, NULL, NULL, NULL, NULL, 1);
+    DELETE FROM app.counted; INSERT INTO app.counted VALUES (1, 1);
+    DELETE FROM app.many; INSERT INTO app.many WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 60) SELECT n, 1 FROM s";
+
+const SQL_WRITE_DUMP: &str = "SELECT id, name, note, price, flag, HEX(data), HEX(fixed), born, seen, doc, big, f, d, idx FROM app.items ORDER BY id;
+    SELECT * FROM app.counted ORDER BY id; SELECT COUNT(*) FROM app.many";
+
+fn sql_write_request(server: &Server, apply: bool, sql: &str, extra: serde_json::Value) -> serde_json::Value {
+    let operation = if apply { "native-sql-write-apply" } else { "native-sql-write-review" };
+    let mut request = serde_json::json!({"operation": operation, "source": server.source(), "sql": sql, "native_sql_write": {"environment": "development"}});
+    request["source"]["read_only"] = (!apply).into();
+    for (key, value) in extra.as_object().unwrap() {
+        if key == "source" {
+            for (key, value) in value.as_object().unwrap() {
+                request["source"][key] = value.clone();
+            }
+        } else {
+            request[key] = value.clone();
+        }
+    }
+    request
+}
+
+fn sql_writes_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(SQL_WRITE_FIXTURE);
+    server.sql(SQL_WRITE_RESET);
+    let none = serde_json::json!({});
+    let reviews = [
+        ("UPDATE app.items SET name = 'z', note = NULL WHERE id = 1", none.clone()),
+        ("UPDATE `app`.`items` SET `name` = 'z' WHERE note IS NULL AND flag IS NOT NULL;", none.clone()),
+        ("UPDATE app.items SET idx = 5 WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET id = 5 WHERE id = 1", none.clone()),
+        ("DELETE FROM app.items WHERE flag IS NULL", none.clone()),
+        ("DELETE FROM app.items WHERE id = 99", none.clone()),
+        (
+            "INSERT INTO app.items (id, name, flag, data, fixed, born, seen, doc, big, f, d) VALUES (9, 'n', TRUE, X'0aFF', x'0102', '2024-02-29', '2024-02-29 12:00:00.123', '{\"a\": [1]}', 18446744073709551615, 0.5, 1e300)",
+            none.clone(),
+        ),
+        ("INSERT INTO app.items (id, name) VALUES (1, 'dup')", none.clone()),
+        ("INSERT INTO app.items (name) VALUES ('nokey')", none.clone()),
+        ("INSERT INTO app.items (id) VALUES (9)", none.clone()),
+        ("UPDATE app.items SET name = 'way too long' WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET price = 1.234 WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET price = -9999.99 WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET data = X'0102030405' WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET fixed = X'01' WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET big = -1 WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET f = 0.1 WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET seen = '2024-01-01 00:00:00.1234' WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET born = '2024-02-30' WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET doc = '{bad' WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET flag = 'yes' WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET name = 'a\\b' WHERE id = 1", none.clone()),
+        ("UPDATE \"app\".items SET name = 'z' WHERE id = 1", none.clone()),
+        ("UPDATE app.items SET name = {{n}} WHERE id = {{id}}", none.clone()),
+        (
+            "UPDATE app.items SET name = {{n}} WHERE id = {{id}}",
+            serde_json::json!({"parameters": {"n": {"kind": "text", "text": "p"}, "id": {"kind": "integer", "text": "2"}}}),
+        ),
+        (
+            "UPDATE app.items SET name = {{n}} WHERE id = {{id}}",
+            serde_json::json!({"parameters": {"n": {"kind": "integer", "text": "5"}, "id": {"kind": "integer", "text": "2"}}}),
+        ),
+        ("UPDATE app.items SET name = {{n}} WHERE id = {{id}}", serde_json::json!({"parameters": {"n": {"kind": "text", "text": "p"}}})),
+        ("UPDATE app.items SET name = 'z' WHERE id = 1", serde_json::json!({"object": {"schema": "app", "name": "other", "kind": "table"}})),
+        ("UPDATE app.stamped SET v = 1 WHERE id = 1", none.clone()),
+        ("DELETE FROM app.stamped WHERE id = 1", none.clone()),
+        ("UPDATE app.watched SET v = 1 WHERE id = 1", none.clone()),
+        ("UPDATE app.old SET v = 1 WHERE id = 1", none.clone()),
+        ("UPDATE app.missing SET v = 1 WHERE id = 1", none.clone()),
+        ("DELETE FROM app.many WHERE v = 1", none.clone()),
+        ("INSERT INTO app.counted (id, v) VALUES (0, 5)", none.clone()),
+        ("INSERT INTO app.items (id, name) VALUES (9, 'n')", serde_json::json!({"source": {"user": "inserter"}})),
+        ("UPDATE app.items SET name = 'z' WHERE id = 1", serde_json::json!({"source": {"password": "wrong"}})),
+        ("UPDATE app.items SET name = 'z' WHERE id = 1", serde_json::json!({"native_sql_write": {"environment": "production"}})),
+    ];
+    for (sql, extra) in &reviews {
+        let request = sql_write_request(&server, false, sql, extra.clone());
+        let Some(answer) = same_reply("native-sql-write-review", request) else { return };
+        eprintln!("review {sql}: {answer}");
+    }
+    let applies = [
+        ("UPDATE app.items SET name = 'z', note = NULL WHERE id = 1", none.clone()),
+        ("DELETE FROM app.items WHERE flag IS NULL", none.clone()),
+        (
+            "INSERT INTO app.items (id, name, flag, data, fixed, born, seen, doc, big, f, d) VALUES (9, 'n', TRUE, X'0aFF', x'0102', '2024-02-29', '2024-02-29 12:00:00.123', '{\"a\": [1]}', 18446744073709551615, 0.5, 1e300)",
+            none.clone(),
+        ),
+        ("INSERT INTO app.counted (id, v) VALUES (0, 5)", none.clone()),
+        (
+            "UPDATE app.items SET name = {{n}} WHERE id = {{id}}",
+            serde_json::json!({"parameters": {"n": {"kind": "text", "text": "p"}, "id": {"kind": "integer", "text": "2"}}}),
+        ),
+    ];
+    for (sql, extra) in &applies {
+        server.sql(SQL_WRITE_RESET);
+        let review = same_reply("native-sql-write-review", sql_write_request(&server, false, sql, extra.clone())).unwrap();
+        let digest = review["native_sql_write"]["digest"].clone();
+        assert!(digest.is_string(), "{sql}: {review}");
+        let mut extra = extra.clone();
+        extra["native_sql_write"] = serde_json::json!({"environment": "development", "digest": digest});
+        let request = sql_write_request(&server, true, sql, extra.clone());
+        let Some(answer) = compare_write(&server, "native-sql-write-apply", &request, SQL_WRITE_RESET, SQL_WRITE_DUMP) else { return };
+        eprintln!("apply {sql}: {answer}");
+        extra["native_sql_write"]["digest"] = "0".repeat(64).into();
+        let stale = sql_write_request(&server, true, sql, extra);
+        let answer = compare_write(&server, "native-sql-write-apply", &stale, SQL_WRITE_RESET, SQL_WRITE_DUMP).unwrap();
+        assert_eq!(answer["native_sql_write_issue"]["code"], "conflict", "{sql}");
+    }
+}
+
+#[test]
+fn mysql_sql_writes_match_the_go_driver() {
+    sql_writes_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_sql_writes_match_the_go_driver() {
+    sql_writes_match(Flavor::MariaDb);
 }
