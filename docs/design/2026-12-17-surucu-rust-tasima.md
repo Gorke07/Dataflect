@@ -364,6 +364,15 @@ biçimler:
   bilinmeyen ve yetkisiz kullanıcı, olmayan ve yetkisiz veritabanı, yanlış ad, kapalı port, yanlış ve geçersiz CA,
   sistem kökleri, `REQUIRE X509` ile sertifikasız ve sertifikalı giriş), `sha256_password` ve `client_ed25519`
   kullanıcıları ve TLS'siz sunucular Go ile aynı. Oturum saat dilimi ve SSH atlama sunucusu hâlâ Go'da.
+- **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
+  `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
+  **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin
+  `sql_mode` (`NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES`) ve `#`/`-- ` yorumlarıyla MySQL kolu, `mysqlServerFlavor`,
+  `formatValue`'nun MySQL tipleri. (2) `objects`, `open-object`, `lookup-object`, `search-objects`, `sql-catalog`.
+  (3) şema adları ve anlık görüntüleri, `relation-structure`, `object-relationships`, `diagnose-query`,
+  `session-activity`. (4) `native-query-script`, veri anlık görüntüsü, tarama ve yoklama, dışa aktarma. (5) yazma
+  işlemleri (`check-row-edits`, `plan`/`apply`, SQL yazma, göç, içe aktarma, aktarım). (6) yedek ve geri yükleme
+  (`mysqldump`/`mariadb-dump`). Her dilimde hem MySQL 8.4 hem MariaDB 11.8 Go ile karşılaştırılacak.
 - **Ayar denetiminin sırası:** Go bağlantı ayarlarını (SSH, ana makine, TLS) bağlantı havuzunu açarken, işlemin kendi
   denetiminden önce yapıyor; Rust'ta `postgres::settings` aynı sırayı izliyor.
 - **Bulunan fark: veri anlık görüntüsünün düzen özeti** Go'nun kimlik bilgileri çıkarılmış `source` yapısını tüm
