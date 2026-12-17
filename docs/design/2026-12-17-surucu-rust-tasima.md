@@ -150,6 +150,17 @@ korunuyor.
      de Go'daki gibi nesnenin hâlâ listede aynı türle göründüğünü önce denetliyor (`requireVisibleCatalogObject`).
      Canlı testte kimlik ve üretilmiş sütun, dışlama kısıtı, kısmi ifade indeksi, uzun varsayılan, materialized view,
      250 kısıtlı tablo, 1080 eşlemeli tablo, yetkisiz kullanıcı ve yanlış tür Go ile bayt bayt aynı.
+   - **Oturum etkinliği** (`postgres.rs`). `session-activity` ve `native-postgres-session-activity`: aynı kullanıcının
+     aynı veritabanındaki diğer oturumları, ikincisi engelleyen oturumlarla; 100 satır. Canlı testte kilit bekleyen
+     oturum ve engelleyicisi Go ile aynı (oturum yaşı iki çalıştırma arasında ilerlediği için yalnızca var ya da yok
+     olarak karşılaştırılıyor).
+   - **Sorgu tanısı** (`diagnosis.rs`, `parameters.rs`). `diagnose-query`: düzenleyicideki ifade salt okunur bir
+     işlemde yalnızca hazırlanıyor (Parse ve Describe), hiç çalıştırılmıyor. `{{ad}}` parametreleri `$N` ile
+     değiştiriliyor ve konumlar düzenleyicinin UTF-8 bayt konumuna geri çevriliyor. Kapanmamış yorum, dolar tırnağı ya
+     da tırnak `syntax`, diğer retler `unsupported`. Go bu isteği katı çözüyor (tekrarlanan anahtar ve `null` yok); Rust
+     aynı denetimi yapıp uymayan isteği Go'ya bırakıyor. Canlı testte 33 ifade iki kullanıcıyla, bağlantı hataları ve
+     katı çözme durumları Go ile bayt bayt aynı. Not: iki sürücü de bağlanırken `standard_conforming_strings=on`
+     istediği için Go'daki "unsupported" dalına pratikte hiç düşülmüyor.
    - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
      olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
      kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı
@@ -184,7 +195,8 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur) |
 | `native-data-snapshot` | P M | P (salt okunur) |
 | `relation-structure`, `object-relationships` | P M S | P (salt okunur) |
-| `diagnose-query`, `native-query-script` | P M S | — |
+| `diagnose-query` | P M S | P (salt okunur) |
+| `native-query-script` | P M S | — |
 | `native-data-scan`, `native-data-probe`, `native-data-transfer` | P M | — |
 | `check-row-edits`, `plan`, `apply` | P M | — |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | — |
@@ -193,7 +205,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-export-csv`, `native-export-jsonl` | P M S | — |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | — |
 | `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |
-| `session-activity` (M), `native-postgres-session-activity` (P) | P M | — |
+| `session-activity` (M), `native-postgres-session-activity` (P) | P M | P (salt okunur) |
 | `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | — |
 | `--check-database-recovery-tools` | — | — |
 

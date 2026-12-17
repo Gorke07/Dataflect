@@ -265,3 +265,45 @@ pub const RELATIONSHIPS: &str = r###"SELECT n.nspname,c.relname,'table',f.oid::t
 		AND has_schema_privilege(pn.oid,'USAGE') AND has_table_privilege(p.oid,'SELECT')
 		AND ((n.nspname=$1 AND c.relname=$2) OR (pn.nspname=$1 AND p.relname=$2))
 	ORDER BY n.nspname,c.relname,f.conname,f.oid,k.pos"###;
+
+/// The client sessions of the same login in the same database (`session-activity`), with the limit.
+pub const SESSION_ACTIVITY: &str = r###"SELECT
+    a.pid AS "Session ID", a.state AS "State",
+    CASE WHEN a.state_change IS NOT NULL THEN
+      GREATEST(0, floor(EXTRACT(EPOCH FROM (pg_catalog.statement_timestamp() - a.state_change))))::bigint
+    END AS "State age (s)",
+    CASE WHEN a.wait_event IS NOT NULL THEN a.wait_event_type || ': ' || a.wait_event END AS "Wait / stage"
+  FROM pg_catalog.pg_stat_activity AS a
+  WHERE a.datid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+    AND a.usesysid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = SESSION_USER)
+    AND a.pid <> pg_catalog.pg_backend_pid()
+    AND a.backend_type = 'client backend'
+  ORDER BY CASE
+      WHEN a.state = 'active' THEN 0
+      WHEN a.state IN ('idle in transaction', 'idle in transaction (aborted)') THEN 1
+      ELSE 2
+    END, a.state_change ASC NULLS LAST, a.pid LIMIT 101"###;
+
+/// `native-postgres-session-activity`: the sessions with the ones blocking each, with the limit.
+pub const SESSION_ACTIVITY_BLOCKERS: &str = r###"SELECT
+    a.pid AS "Session ID", a.state AS "State",
+    CASE WHEN a.state_change IS NOT NULL THEN
+      GREATEST(0, floor(EXTRACT(EPOCH FROM (pg_catalog.statement_timestamp() - a.state_change))))::bigint
+    END AS "State age (s)",
+    CASE WHEN a.wait_event IS NOT NULL THEN a.wait_event_type || ': ' || a.wait_event END AS "Wait / stage", CASE WHEN a.wait_event_type = 'Lock' THEN (
+    SELECT pg_catalog.string_agg(b.pid::text, ', ' ORDER BY b.pid)
+    FROM (SELECT DISTINCT pg_catalog.unnest(pg_catalog.pg_blocking_pids(a.pid)) AS pid) AS locks
+    JOIN pg_catalog.pg_stat_activity AS b ON b.pid = locks.pid
+    WHERE b.datid = a.datid AND b.usesysid = a.usesysid
+      AND b.backend_type = 'client backend'
+  ) END AS "Blocking sessions"
+  FROM pg_catalog.pg_stat_activity AS a
+  WHERE a.datid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+    AND a.usesysid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = SESSION_USER)
+    AND a.pid <> pg_catalog.pg_backend_pid()
+    AND a.backend_type = 'client backend'
+  ORDER BY CASE
+      WHEN a.state = 'active' THEN 0
+      WHEN a.state IN ('idle in transaction', 'idle in transaction (aborted)') THEN 1
+      ELSE 2
+    END, a.state_change ASC NULLS LAST, a.pid LIMIT 101"###;

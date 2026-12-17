@@ -26,6 +26,9 @@ pub fn answered_here(operation: &str) -> bool {
             | "sql-catalog"
             | "relation-structure"
             | "object-relationships"
+            | "session-activity"
+            | "native-postgres-session-activity"
+            | "diagnose-query"
     )
 }
 
@@ -52,6 +55,10 @@ impl Request {
     /// which the request must repeat.
     pub fn parse(operation: &str, input: &[u8]) -> Option<Self> {
         let request: Self = serde_json::from_slice(input).ok()?;
+        // A diagnosis request is decoded strictly in Go (`decodeSQLDiagnosis`): no repeated keys and no nulls.
+        if operation == "diagnose-query" && !strict::object(input) {
+            return None;
+        }
         (request.operation == operation && request.covered()).then_some(request)
     }
 
@@ -89,6 +96,17 @@ impl Request {
             "relation-structure" | "object-relationships" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
             }
+            "diagnose-query" => {
+                self.native_postgres()
+                    && self.sql.is_some()
+                    && self.object.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.object_search.is_none()
+            }
+            "session-activity" | "native-postgres-session-activity" => {
+                self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none()
+            }
             "sql-catalog" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none(),
             "open-object" => self.native_postgres() && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
@@ -110,6 +128,8 @@ impl Request {
 /// of the Go reply is omitted there too.
 #[derive(Debug, Default, Serialize)]
 pub struct Reply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sql_diagnosis: Option<crate::diagnosis::Diagnosis>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ssh_issue: Option<crate::ssh::SshIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,6 +195,16 @@ pub async fn run(request: &Request) -> Reply {
             Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
+        "diagnose-query" => match crate::diagnosis::diagnose(&request.source, request.sql.as_deref().unwrap_or_default()).await {
+            Ok(diagnosis) => Reply { sql_diagnosis: Some(diagnosis), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "session-activity" | "native-postgres-session-activity" => {
+            match crate::postgres::session_activity(&request.source, request.operation == "native-postgres-session-activity").await {
+                Ok(grid) => Reply { grid: Some(grid), ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
         "relation-structure" => match crate::structure::relation_structure(&request.source, &request.object.clone().unwrap_or_default()).await {
             Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),
@@ -228,6 +258,106 @@ pub async fn run(request: &Request) -> Reply {
             }
         }
         _ => Reply::read_issue(Issue::Failed),
+    }
+}
+
+/// Go's strict request objects (`decodeUniqueJSONObject` with `decodeRestoreValue`): each key once and no null
+/// value, in the request and in its connection.
+mod strict {
+    use std::collections::HashSet;
+    use std::fmt;
+
+    use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+
+    /// Whether `input` is such an object.
+    pub fn object(input: &[u8]) -> bool {
+        let mut deserializer = serde_json::Deserializer::from_slice(input);
+        deserializer.deserialize_map(Strict { nested: true }).is_ok() && deserializer.end().is_ok()
+    }
+
+    struct Strict {
+        nested: bool,
+    }
+
+    impl<'de> Visitor<'de> for Strict {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut seen = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key.clone()) {
+                    return Err(de::Error::custom("repeated key"));
+                }
+                if self.nested && key == "source" {
+                    map.next_value_seed(Seed)?;
+                } else {
+                    map.next_value_seed(NotNull)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// The connection object.
+    struct Seed;
+
+    impl<'de> de::DeserializeSeed<'de> for Seed {
+        type Value = ();
+
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            deserializer.deserialize_map(Strict { nested: false })
+        }
+    }
+
+    /// Any value but null.
+    struct NotNull;
+
+    impl<'de> de::DeserializeSeed<'de> for NotNull {
+        type Value = ();
+
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            match deserializer.deserialize_option(Present)? {
+                true => Ok(()),
+                false => Err(de::Error::custom("null")),
+            }
+        }
+    }
+
+    struct Present;
+
+    impl<'de> Visitor<'de> for Present {
+        type Value = bool;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("a value")
+        }
+
+        fn visit_none<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<bool, D::Error> {
+            IgnoredAny::deserialize(deserializer)?;
+            Ok(true)
+        }
+    }
+
+    use serde::Deserialize;
+
+    #[cfg(test)]
+    #[test]
+    fn go_strict_objects() {
+        assert!(object(br#"{"operation":"x","source":{"engine":"postgres","port":1},"sql":"SELECT 1"}"#));
+        assert!(!object(br#"{"operation":"x","sql":"a","sql":"b"}"#));
+        assert!(!object(br#"{"operation":"x","sql":null}"#));
+        assert!(!object(br#"{"operation":"x","source":{"engine":"a","engine":"b"}}"#));
+        assert!(!object(br#"{"operation":"x","source":{"password":null}}"#));
+        assert!(!object(br#"{"operation":"x","source":null}"#));
+        assert!(!object(br#"{"operation":"x"} {}"#));
     }
 }
 

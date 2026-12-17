@@ -1332,3 +1332,186 @@ fn relation_structures_and_relationships_match_the_go_driver() {
     let object = serde_json::json!({"schema": "shop", "name": "orders", "kind": "table"});
     compare_delegated(&cluster, "relation-structure", serde_json::json!({"object": object, "sql": "x"}));
 }
+
+/// The client backends of `postgres` in `app` other than the asking one, as the activity views count them.
+fn client_sessions(cluster: &Cluster) -> usize {
+    let output = Command::new(cluster.bin.join("psql"))
+        .env("PGPASSWORD", "secret")
+        .args(["-X", "-A", "-t", "-h"])
+        .arg(cluster.dir.path())
+        .args(["-p", &cluster.port.to_string(), "-U", "postgres", "-d", "app", "-c"])
+        .arg(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND usename = 'postgres' \
+             AND backend_type = 'client backend' AND pid <> pg_backend_pid()",
+        )
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().parse().unwrap()
+}
+
+#[test]
+fn session_activity_matches_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(go) = common::go_driver() else { return };
+    cluster.psql_in("app", "CREATE TABLE t (id int)");
+    let psql = |sql: &str| {
+        Command::new(cluster.bin.join("psql"))
+            .env("PGPASSWORD", "secret")
+            .args(["-X", "-q", "-h"])
+            .arg(cluster.dir.path())
+            .args(["-p", &cluster.port.to_string(), "-U", "postgres", "-d", "app", "-c", sql])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut holder = psql("BEGIN; LOCK TABLE t; SELECT pg_sleep(60)");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut waiter = psql("SELECT * FROM t");
+    let mut sleeper = psql("SELECT pg_sleep(60)");
+    // Wait until the three sessions are there and the second waits on the lock.
+    for _ in 0..100 {
+        if client_sessions(&cluster) == 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Session ages tick between the two runs, so the age column is compared as present or not.
+    let masked = |stdout: &str| {
+        let body = stdout.split_once('\n').unwrap().1;
+        let mut reply: serde_json::Value = serde_json::from_str(body).unwrap();
+        if let Some(rows) = reply["grid"]["rows"].as_array_mut() {
+            for row in rows {
+                row[2] = serde_json::Value::Bool(!row[2].is_null());
+            }
+        }
+        reply
+    };
+    for operation in ["native-postgres-session-activity", "session-activity"] {
+        let request = serde_json::json!({"operation": operation, "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+            "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        }})
+        .to_string();
+        let args = ["--native-protocol=32", operation];
+        let want = common::run_timed(&go, &args, request.as_bytes(), false, None, &[]).0;
+        // The Go driver's own session must be gone before the Rust driver looks.
+        for _ in 0..100 {
+            if client_sessions(&cluster) == 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, &[]).0;
+        assert_eq!(have.code, want.code);
+        assert_eq!(masked(&have.stdout), masked(&want.stdout), "{}", want.stdout);
+        if operation == "native-postgres-session-activity" {
+            assert!(want.stdout.contains("Lock: relation") && want.stdout.contains("Blocking sessions"), "{}", want.stdout);
+        }
+    }
+    for child in [&mut holder, &mut waiter, &mut sleeper] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // A failure is a native read issue in both.
+    let object = serde_json::json!({"source": {"port": 1}});
+    compare(&cluster, "postgres", "app", "native-postgres-session-activity", object).unwrap();
+}
+
+#[test]
+fn query_diagnoses_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in [
+        "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+        "CREATE TABLE public.orders (id int, \"Ünlü\" text)",
+        "CREATE ROLE oldstrings LOGIN PASSWORD 'secret'",
+        "ALTER ROLE oldstrings SET standard_conforming_strings = off",
+        "CREATE SCHEMA closed",
+        "CREATE TABLE closed.secret (id int)",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let run = |user: &str, sql: &str| compare(&cluster, user, "app", "diagnose-query", serde_json::json!({"sql": sql})).unwrap();
+    assert!(run("postgres", "SELECT id FROM orders").contains("\"kind\":\"valid\""));
+    assert!(run("postgres", "SELECT nope FROM orders").contains("\"kind\":\"unknown_column\",\"position\":7"));
+    // Positions are UTF-8 byte offsets in the editor's text, `{{name}}` included.
+    let named = "SELECT * FROM orders WHERE id = {{id}} AND nope = {{name_with_length}}";
+    let reply = run("postgres", named);
+    assert!(reply.contains(&format!("\"position\":{}", named.find("nope").unwrap())), "{reply}");
+    assert!(run("postgres", "SELECT 'é' AS a, nope FROM orders").contains("\"position\":18"));
+    assert!(run("postgres", "SELECT * FROM orders WHERE {{x}} IS NULL").contains("indeterminate_parameter"));
+    assert!(run("postgres", "SELECT 'open").contains("\"kind\":\"syntax\"}"));
+    assert!(run("postgres", "DELETE FROM orders").contains("unsupported"));
+    let long = format!("SELECT {}", "x".repeat(128 * 1024));
+    for sql in [
+        "SELECT \"Ünlü\", nope FROM orders",
+        "SELECT 'é' AS a, nope FROM orders",
+        "SELECT * FROM missing",
+        "SELECT * FROM orders WHERE id = {{id}} AND nope = {{name_with_length}}",
+        "SELECT {{a}}, {{b}}, missing_col FROM orders",
+        "SELECT * FROM orders WHERE {{x}} IS NULL",
+        "SELECT * FROM orders WHERE id = {{id}}",
+        "SELECT * FROM orders WHERE id = {{id}} AND {{id}} > 0",
+        "SELECT {{only}}",
+        "SELECT * FORM orders",
+        "SELECT (",
+        "SELECT 1 /* open",
+        "SELECT 'open",
+        "SELECT $q$ open",
+        "SELECT E'open",
+        "SELECT {{a}}, 'open",
+        "SELECT {{a}}, $1",
+        "SELECT {{1a}}",
+        "SELECT $1",
+        "DELETE FROM orders",
+        "SHOW search_path",
+        "VALUES (1)",
+        "SELECT 1; SELECT 2",
+        "SELECT * FROM orders FOR SHARE",
+        "SELECT pg_sleep(1) INTO x",
+        "WITH w AS (SELECT 1) SELECT * FROM w",
+        "SELECT nosuchfunction(1)",
+        "SELECT 1/0",
+        "   ",
+        "",
+        long.as_str(),
+        "SELECT '\u{0}'",
+        "SELECT * FROM closed.secret",
+    ] {
+        run("postgres", sql);
+        run("reader", sql);
+    }
+    // Both drivers ask for standard_conforming_strings at startup, so a role that turns it off is still diagnosed.
+    assert!(run("oldstrings", "SELECT nope FROM orders").contains("unknown_column"));
+    // Failures before and after connecting, and text checked before the connection settings are.
+    for (source, sql) in [
+        (serde_json::json!({"port": 1}), "SELECT 1"),
+        (serde_json::json!({"password": "wrong"}), "SELECT 1"),
+        (serde_json::json!({"host": "", "port": 1}), "SELECT 'open"),
+        (serde_json::json!({"host": "", "port": 1}), "SELECT 1"),
+        (serde_json::json!({"ca_certificate_pem": "nope"}), "SELECT 1"),
+    ] {
+        compare(&cluster, "postgres", "app", "diagnose-query", serde_json::json!({"source": source, "sql": sql})).unwrap();
+    }
+    // Requests the Go driver decodes strictly, or with other fields, go to the Go build.
+    let source = serde_json::json!({
+        "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+        "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+    });
+    let go = common::go_driver().unwrap();
+    let args = ["--native-protocol=32", "diagnose-query"];
+    for request in [
+        format!(r#"{{"operation":"diagnose-query","source":{source},"sql":"SELECT 1","sql":"SELECT 2"}}"#),
+        format!(r#"{{"operation":"diagnose-query","source":{source},"sql":null}}"#),
+        format!(r#"{{"operation":"diagnose-query","source":{source}}}"#),
+        format!(r#"{{"operation":"diagnose-query","source":{source},"sql":"SELECT 1","object":{{"schema":"a","name":"b","kind":"table"}}}}"#),
+        format!(
+            r#"{{"operation":"diagnose-query","source":{},"sql":"SELECT 1"}}"#,
+            source.to_string().replacen("\"engine\"", "\"password\":null,\"engine\"", 1)
+        ),
+    ] {
+        let want = common::run_timed(&go, &args, request.as_bytes(), false, None, &[]).0;
+        let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), false, None, &[]).0;
+        assert_eq!(have, want, "{request}");
+    }
+}

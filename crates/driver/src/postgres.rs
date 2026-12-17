@@ -399,6 +399,25 @@ async fn preview(source: &Source, sql: &str, plan: bool) -> Result<Preview, Issu
     .await
 }
 
+/// The sessions a session activity view lists (`sessionActivityLimit`).
+const SESSION_ACTIVITY_LIMIT: usize = 100;
+
+/// `session-activity` and `native-postgres-session-activity` (`readSessionActivity`): the other client sessions of the
+/// same login in the same database, the second with the sessions blocking each.
+pub async fn session_activity(source: &Source, blockers: bool) -> Result<Grid, Issue> {
+    settings(source)?;
+    with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        let client = &session.client;
+        client.batch_execute("BEGIN READ ONLY").await.map_err(session_issue)?;
+        let statement = if blockers { crate::catalog_sql::SESSION_ACTIVITY_BLOCKERS } else { crate::catalog_sql::SESSION_ACTIVITY };
+        let grid = collect_grid(client, statement, &[], SESSION_ACTIVITY_LIMIT, None).await?;
+        // The Go driver rolls back in a deferred call and ignores its result.
+        let _ = client.batch_execute("ROLLBACK").await;
+        Ok(grid)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

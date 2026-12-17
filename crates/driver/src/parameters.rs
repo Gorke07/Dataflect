@@ -1,0 +1,165 @@
+//! `{{name}}` SQL parameters of a PostgreSQL workspace query (`query_parameters.go`): where they are in the text and
+//! the statement with `$N` markers in their place.
+
+use crate::sql_check::{Rejection, dollar_quote_delimiter, escape_string_end, find, keyword_char, nested_comment_end, quoted_end};
+
+/// Distinct names a query may use (`maxQueryParameterNames`).
+const MAX_NAMES: usize = 24;
+/// The longest name (`maxQueryParameterNameBytes`).
+const MAX_NAME_BYTES: usize = 64;
+/// Occurrences a query may use (`maxQueryParameterOccurrences`).
+const MAX_OCCURRENCES: usize = 128;
+
+/// One `{{name}}` in the statement, by byte range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    pub start: usize,
+    pub end: usize,
+    pub name: String,
+}
+
+/// `sqlIdentifierByte`.
+fn identifier_byte(byte: u8) -> bool {
+    keyword_char(byte) || byte == b'$'
+}
+
+/// `queryParameterLetter`.
+fn letter(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+/// The parameter sites of a PostgreSQL statement (`queryParameterSites`), skipping comments and quoted text. A
+/// statement that also uses `$N` cannot use `{{name}}`.
+pub fn sites(statement: &str) -> Result<Vec<Site>, Rejection> {
+    use Rejection::{Lexical, Other};
+    let text = statement.as_bytes();
+    let mut sites = Vec::new();
+    let mut native_bind = false;
+    let mut index = 0;
+    while index < text.len() {
+        let rest = &text[index..];
+        let char = rest[0];
+        if rest.starts_with(b"--") {
+            index = match rest.iter().position(|&byte| byte == b'\r' || byte == b'\n') {
+                Some(newline) => index + newline + 1,
+                None => text.len(),
+            };
+        } else if rest.starts_with(b"/*") {
+            index += nested_comment_end(rest).ok_or(Lexical)?;
+        } else if char == b'\'' || char == b'"' {
+            index = quoted_end(text, index, char, false).ok_or(Lexical)?;
+        } else if char == b'$' {
+            let delimiter = dollar_quote_delimiter(rest);
+            if delimiter == 0 {
+                native_bind = native_bind || rest.get(1).is_some_and(u8::is_ascii_digit);
+                index += 1;
+                continue;
+            }
+            let end = find(&rest[delimiter..], &rest[..delimiter]).ok_or(Lexical)?;
+            index += delimiter * 2 + end;
+        } else if rest.starts_with(b"{{") {
+            if sites.len() == MAX_OCCURRENCES {
+                return Err(Other);
+            }
+            let site = site(statement, index).ok_or(Other)?;
+            index = site.end;
+            sites.push(site);
+        } else if keyword_char(char) && !char.is_ascii_digit() {
+            let start = index;
+            index += 1;
+            while index < text.len() && identifier_byte(text[index]) {
+                index += 1;
+            }
+            if index == start + 1 && (char == b'e' || char == b'E') && text.get(index) == Some(&b'\'') {
+                index = escape_string_end(text, index).ok_or(Lexical)?;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    if native_bind && !sites.is_empty() {
+        return Err(Other);
+    }
+    Ok(sites)
+}
+
+/// `readQueryParameterSite`: the `{{name}}` at `start`, standing apart from adjacent words.
+fn site(statement: &str, start: usize) -> Option<Site> {
+    let text = statement.as_bytes();
+    let name_start = start + 2;
+    let mut end = name_start;
+    while end < text.len() && end - name_start < MAX_NAME_BYTES {
+        let char = text[end];
+        if !letter(char) && (end == name_start || !char.is_ascii_digit()) {
+            break;
+        }
+        end += 1;
+    }
+    if end == name_start || !text[end..].starts_with(b"}}") {
+        return None;
+    }
+    if start > 0 && identifier_byte(text[start - 1]) || end + 2 < text.len() && identifier_byte(text[end + 2]) {
+        return None;
+    }
+    Some(Site { start, end: end + 2, name: statement[name_start..end].to_owned() })
+}
+
+/// `$N` for the parameter at `index` (`postgresParameterMarker`).
+pub fn marker(index: usize) -> String {
+    format!("${}", index + 1)
+}
+
+/// The statement with each site replaced by its `$N` marker and no value bound (`bindQueryParameterSites` without
+/// values): at most 24 distinct names.
+pub fn discover(statement: &str, sites: &[Site]) -> Result<String, Rejection> {
+    let mut names: Vec<&str> = Vec::new();
+    for site in sites {
+        if !names.contains(&site.name.as_str()) {
+            if names.len() == MAX_NAMES {
+                return Err(Rejection::Other);
+            }
+            names.push(&site.name);
+        }
+    }
+    let mut sql = String::with_capacity(statement.len());
+    let mut previous = 0;
+    for (index, site) in sites.iter().enumerate() {
+        sql.push_str(&statement[previous..site.start]);
+        sql.push_str(&marker(index));
+        previous = site.end;
+    }
+    sql.push_str(&statement[previous..]);
+    Ok(sql)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_parameter_sites() {
+        let found = sites("SELECT {{a}}, '{{b}}', \"{{c}}\", $$ {{d}} $$, /* {{e}} */ {{a}} -- {{f}}\n, {{g_1}}").unwrap();
+        let names: Vec<&str> = found.iter().map(|site| site.name.as_str()).collect();
+        assert_eq!(names, ["a", "a", "g_1"]);
+        assert_eq!(discover("SELECT {{a}}, {{b}}, {{a}}", &sites("SELECT {{a}}, {{b}}, {{a}}").unwrap()).unwrap(), "SELECT $1, $2, $3");
+        assert_eq!(sites("SELECT E'{{x}}\\'' , {{y}}").unwrap().len(), 1);
+        for (text, rejection) in [
+            ("SELECT {{a}} /* open", Rejection::Lexical),
+            ("SELECT {{a}}, 'open", Rejection::Lexical),
+            ("SELECT {{a}}, $q$ open", Rejection::Lexical),
+            ("SELECT {{a}}, $1", Rejection::Other),
+            ("SELECT {{1a}}", Rejection::Other),
+            ("SELECT x{{a}}", Rejection::Other),
+            ("SELECT {{a}}y", Rejection::Other),
+            ("SELECT {{a b}}", Rejection::Other),
+        ] {
+            assert_eq!(sites(text), Err(rejection), "{text}");
+        }
+        assert_eq!(sites("SELECT $1").unwrap(), []);
+        let many: Vec<String> = (0..25).map(|index| format!("{{{{p{index}}}}}")).collect();
+        let statement = format!("SELECT {}", many.join(", "));
+        assert_eq!(discover(&statement, &sites(&statement).unwrap()), Err(Rejection::Other));
+        let statement = format!("SELECT {}", vec!["{{p}}"; 129].join(", "));
+        assert_eq!(sites(&statement), Err(Rejection::Other));
+    }
+}

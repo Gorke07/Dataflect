@@ -2,21 +2,41 @@
 //! explain purposes): a lexer that skips comments and quoted text and looks at the words.
 //!
 //! The check is a guard in front of a read-only transaction, not the security boundary. A native reply reports
-//! every rejection as `failed`, so only the decision matters, not the message.
+//! every rejection as `failed`, so only the decision matters, not the message; only a diagnosis tells text that
+//! does not lex apart from other rejections.
+
+/// Why a statement fails the check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    /// The text does not lex: a comment, dollar-quoted string or quoted text is not closed (`readSQLLexError`).
+    Lexical,
+    /// Any other reason.
+    Other,
+}
 
 /// Whether `statement` passes the workspace check for PostgreSQL.
 pub fn read_query_allowed(statement: &str) -> bool {
-    check(statement.as_bytes(), false).is_some()
+    check(statement.as_bytes(), false).is_ok()
 }
 
 /// Whether `statement` passes the check for a query plan (`explainQuery`): one SELECT or WITH query.
 pub fn explain_allowed(statement: &str) -> bool {
-    !statement.contains('\0') && check(statement.as_bytes(), true).is_some_and(|leading| leading == "SELECT" || leading == "WITH")
+    explain_check(statement).is_ok()
+}
+
+/// The check for a query plan, with the reason for a rejection.
+pub fn explain_check(statement: &str) -> Result<(), Rejection> {
+    if statement.contains('\0') {
+        return Err(Rejection::Other);
+    }
+    let leading = check(statement.as_bytes(), true)?;
+    if leading == "SELECT" || leading == "WITH" { Ok(()) } else { Err(Rejection::Other) }
 }
 
 /// The statement's leading word when it passes the check. `single` is Go's check for every purpose but the
 /// workspace: one statement, no writing words, and nothing but a word to start it.
-fn check(text: &[u8], single: bool) -> Option<String> {
+fn check(text: &[u8], single: bool) -> Result<String, Rejection> {
+    use Rejection::{Lexical, Other};
     let mut leading: Option<String> = None;
     let mut previous = String::new();
     let mut ended = false;
@@ -34,31 +54,33 @@ fn check(text: &[u8], single: bool) -> Option<String> {
         } else if rest.starts_with(b"/*") {
             // Executable comments belong to MySQL and MariaDB; they are refused everywhere.
             if rest.starts_with(b"/*!") || rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"/*M!") {
-                return None;
+                return Err(Other);
             }
-            index += nested_comment_end(rest)?;
+            index += nested_comment_end(rest).ok_or(Lexical)?;
         } else if ended {
-            return None;
+            return Err(Other);
         } else if char == b';' {
             if single && leading.is_none() {
-                return None;
+                return Err(Other);
             }
             ended = single;
             index += 1;
         } else if char == b'$' {
             if single && leading.is_none() {
-                return None;
+                return Err(Other);
             }
             let delimiter = dollar_quote_delimiter(rest);
             if delimiter == 0 {
                 index += 1;
                 continue;
             }
-            let end = find(&rest[delimiter..], &rest[..delimiter])?;
+            let end = find(&rest[delimiter..], &rest[..delimiter]).ok_or(Lexical)?;
             index += delimiter * 2 + end;
         } else if matches!(char, b'\'' | b'"' | b'`') {
-            leading.as_ref()?;
-            index = quoted_end(text, index, char, false)?;
+            if leading.is_none() {
+                return Err(Other);
+            }
+            index = quoted_end(text, index, char, false).ok_or(Lexical)?;
         } else if keyword_char(char) {
             let start = index;
             while index < text.len() && (keyword_char(text[index]) || text[index] == b'$') {
@@ -66,7 +88,7 @@ fn check(text: &[u8], single: bool) -> Option<String> {
             }
             let token = upper(&text[start..index]);
             if token == "INTO" {
-                return None;
+                return Err(Other);
             }
             let escape_string = token == "E" && text.get(index) == Some(&b'\'');
             if leading.is_none() {
@@ -74,23 +96,23 @@ fn check(text: &[u8], single: bool) -> Option<String> {
             }
             if single {
                 match token.as_str() {
-                    "INSERT" | "UPDATE" | "DELETE" | "MERGE" => return None,
-                    "SHARE" if previous == "FOR" => return None,
+                    "INSERT" | "UPDATE" | "DELETE" | "MERGE" => return Err(Other),
+                    "SHARE" if previous == "FOR" => return Err(Other),
                     _ => {}
                 }
                 previous = token;
             }
             if escape_string {
-                index = escape_string_end(text, index)?;
+                index = escape_string_end(text, index).ok_or(Lexical)?;
             }
         } else {
             if single && leading.is_none() {
-                return None;
+                return Err(Other);
             }
             index += 1;
         }
     }
-    leading.filter(|leading| matches!(leading.as_str(), "SELECT" | "WITH" | "SHOW" | "VALUES" | "EXPLAIN" | "TABLE"))
+    leading.filter(|leading| matches!(leading.as_str(), "SELECT" | "WITH" | "SHOW" | "VALUES" | "EXPLAIN" | "TABLE")).ok_or(Other)
 }
 
 /// Go's `strings.ToUpper` of a token; invalid UTF-8 stays as it is, as Go keeps such bytes.
@@ -99,16 +121,16 @@ fn upper(token: &[u8]) -> String {
 }
 
 /// `isKeywordChar`: ASCII letters, digits, `_` and any byte of a non-ASCII character.
-fn keyword_char(byte: u8) -> bool {
+pub(crate) fn keyword_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
 /// The length of a PostgreSQL block comment at the start of `text`, nested comments included.
-fn nested_comment_end(text: &[u8]) -> Option<usize> {
+pub(crate) fn nested_comment_end(text: &[u8]) -> Option<usize> {
     let mut depth = 1;
     let mut index = 2;
     while index + 1 < text.len() {
@@ -132,7 +154,7 @@ fn nested_comment_end(text: &[u8]) -> Option<usize> {
 }
 
 /// The length of the dollar-quote delimiter at the start of `text` (`$$` or `$tag$`), or 0 when there is none.
-fn dollar_quote_delimiter(text: &[u8]) -> usize {
+pub(crate) fn dollar_quote_delimiter(text: &[u8]) -> usize {
     if text.len() < 2 {
         return 0;
     }
@@ -154,7 +176,7 @@ fn dollar_quote_delimiter(text: &[u8]) -> usize {
 }
 
 /// The index after the quoted text that starts at `start`, where a doubled delimiter stands for itself.
-fn quoted_end(text: &[u8], start: usize, delimiter: u8, backslash_escapes: bool) -> Option<usize> {
+pub(crate) fn quoted_end(text: &[u8], start: usize, delimiter: u8, backslash_escapes: bool) -> Option<usize> {
     let mut index = start + 1;
     while index < text.len() {
         if backslash_escapes && text[index] == b'\\' {
@@ -173,7 +195,7 @@ fn quoted_end(text: &[u8], start: usize, delimiter: u8, backslash_escapes: bool)
 
 /// The end of an `E'...'` string, including the continuations PostgreSQL joins across a line break
 /// (`postgresEscapeStringEnd`).
-fn escape_string_end(text: &[u8], mut start: usize) -> Option<usize> {
+pub(crate) fn escape_string_end(text: &[u8], mut start: usize) -> Option<usize> {
     loop {
         let end = quoted_end(text, start, b'\'', true)?;
         let mut newline = false;
