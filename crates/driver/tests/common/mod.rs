@@ -297,3 +297,47 @@ impl Drop for Bastion {
         let _ = self.sshd.wait();
     }
 }
+
+/// The banner every native invocation writes first.
+pub const BANNER: &str = "dataflect-database-driver native-protocol=32\n";
+
+/// Go answered some request shapes the app never sends (extra or missing fields it ignored, older paging, a
+/// writable SQL Server profile). The Rust driver refuses those as Go refuses a request it cannot read: the issue of
+/// the operation's family, the general refusal, or for an export a failure without frames.
+pub fn refusal(operation: &str) -> Outcome {
+    let line = match operation {
+        "native-export-csv" | "native-export-jsonl" => {
+            return Outcome { stdout: BANNER.into(), code: Some(1), raw: BANNER.as_bytes().to_vec() };
+        }
+        "native-sqlserver-row-review" | "native-sqlserver-row-apply" => r#"{"native_sqlserver_edit_issue":{"code":"invalid_request"}}"#,
+        "native-query-script" => r#"{"query_script_issue":{"code":"invalid_request"}}"#,
+        "native-sql-write-review" | "native-sql-write-apply" => r#"{"native_sql_write_issue":{"code":"invalid_request"}}"#,
+        "native-migration-review" | "native-migration-apply" => r#"{"native_migration_issue":{"code":"invalid_request"}}"#,
+        "native-import-inspect" | "native-import-preview" | "native-import-apply" => r#"{"native_import_issue":{"code":"invalid_request"}}"#,
+        "native-data-transfer" => r#"{"native_data_transfer_issue":{"code":"invalid_request"}}"#,
+        "native-data-snapshot" | "native-data-scan" | "native-data-probe" => r#"{"native_data_issue":{"code":"invalid_request"}}"#,
+        _ => r#"{"error":"Invalid database request."}"#,
+    };
+    let stdout = format!("{BANNER}{line}\n");
+    Outcome { raw: stdout.as_bytes().to_vec(), stdout, code: Some(0) }
+}
+
+/// Whether Go's reply to a shape the Rust driver does not take was itself a refusal.
+pub fn refused(want: &Outcome) -> bool {
+    let reply = want.stdout.strip_prefix(BANNER).unwrap_or(&want.stdout);
+    (want.code == Some(1) && reply.is_empty())
+        || reply.contains(r#""error":"Invalid database request.""#)
+        || reply.contains(r#"{"code":"invalid_request"}"#)
+        || reply.contains(r#"{"code":"invalid_parameters"}"#)
+}
+
+/// For a request the Rust driver used to hand to Go (`answer_here` false): when Go refused it too, nothing more to
+/// check here (the caller compares both replies); otherwise the Rust driver must give its refusal. True when the
+/// caller should still compare the replies.
+pub fn compare_left_to_go(have: &Outcome, want: &Outcome, operation: &str, answer_here: bool, request: &str) -> bool {
+    if answer_here || refused(want) {
+        return true;
+    }
+    assert_eq!(*have, refusal(operation), "{request}: a shape the app never sends is refused");
+    false
+}

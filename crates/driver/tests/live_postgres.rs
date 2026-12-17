@@ -501,6 +501,9 @@ fn compare_in(
     let args = ["--native-protocol=32", operation];
     let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
     let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), answer_here, None, env).0;
+    if !common::compare_left_to_go(&have, &want, operation, answer_here, &request) {
+        return Some(have.stdout);
+    }
     assert_eq!(have.code, want.code, "{request}");
     assert_eq!(without_elapsed(&have.stdout), without_elapsed(&want.stdout), "{request}");
     Some(want.stdout)
@@ -1385,7 +1388,9 @@ fn query_diagnoses_match_the_go_driver() {
     ] {
         let want = common::run_timed(&go, &args, request.as_bytes(), false, None, &[]).0;
         let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), false, None, &[]).0;
-        assert_eq!(have, want, "{request}");
+        if common::compare_left_to_go(&have, &want, "diagnose-query", false, &request) {
+            assert_eq!(have, want, "{request}");
+        }
     }
 }
 
@@ -1845,6 +1850,9 @@ fn compare_export(cluster: &Cluster, user: &str, operation: &str, fields: serde_
     let args = ["--native-protocol=32", operation];
     let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
     let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), answer_here, None, env).0;
+    if !common::compare_left_to_go(&have, &want, operation, answer_here, &request) {
+        return None;
+    }
     assert_eq!(have.code, want.code, "{request}");
     assert_eq!(have.raw.is_empty(), want.raw.is_empty(), "{request}");
     let (want, have) = (deframe(&want.raw), deframe(&have.raw));
@@ -2083,6 +2091,9 @@ fn compare_staged(cluster: &Cluster, operation: &str, fields: serde_json::Value,
     cluster.reset_app();
     let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), answer_here, None, &env).0;
     let rust_state = cluster.dump_app();
+    if !common::compare_left_to_go(&have, &want, operation, answer_here, &request) {
+        return Some(have.stdout);
+    }
     assert_eq!(have.code, want.code, "{request}");
     assert_eq!(have.stdout, want.stdout, "{request}");
     assert!(rust_state == go_state, "{request}: the end states differ");

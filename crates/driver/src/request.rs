@@ -520,6 +520,23 @@ pub struct Reply {
     error: Option<String>,
 }
 
+/// Whether Go refuses a SQL write's parameters while decoding (`errInvalidNativeSQLWriteParameters`): a strict
+/// request whose `parameters` is not an object of 1 to 24 well-named values, each only a string `kind` and `text`.
+fn sql_write_parameters_refused(input: &[u8]) -> bool {
+    if !strict_deep(input) {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(request)) = serde_json::from_slice::<serde_json::Value>(input) else { return false };
+    let Some(parameters) = request.get("parameters") else { return false };
+    let serde_json::Value::Object(values) = parameters else { return true };
+    if !crate::parameters::valid_script_names(values.keys()) {
+        return true;
+    }
+    !values
+        .values()
+        .all(|value| value.as_object().is_some_and(|fields| fields.iter().all(|(key, field)| (key == "kind" || key == "text") && field.is_string())))
+}
+
 impl Reply {
     /// `databasePolicyDeniedResponse`.
     pub(crate) fn policy_denied() -> Self {
@@ -543,6 +560,34 @@ impl Reply {
     /// The reply to a request the driver cannot use, outside the families with their own issue.
     pub(crate) fn invalid() -> Self {
         Self { error: Some("Invalid database request.".into()), ..Self::default() }
+    }
+
+    /// Go's reply to a request it cannot read (`runDriverWithStderr`): the issue of the operation's family, or the
+    /// general refusal.
+    pub(crate) fn refusal(operation: &str, input: &[u8]) -> Self {
+        match operation {
+            crate::sqlserver_edit::REVIEW | crate::sqlserver_edit::APPLY => Self::sqlserver_edit_issue("invalid_request"),
+            "native-query-script" => Self { query_script_issue: Some(crate::script::ScriptIssue::new("invalid_request", 0)), ..Self::default() },
+            "native-sql-write-review" | "native-sql-write-apply" => Self {
+                native_sql_write_issue: Some(if sql_write_parameters_refused(input) {
+                    crate::sql_write::Stop::InvalidParameters
+                } else {
+                    crate::sql_write::Stop::InvalidRequest
+                }),
+                ..Self::default()
+            },
+            "native-migration-review" | "native-migration-apply" => {
+                Self { native_migration_issue: Some(crate::migration::Stop::InvalidRequest), ..Self::default() }
+            }
+            "native-import-inspect" | "native-import-preview" | "native-import-apply" => {
+                Self { native_import_issue: Some(crate::import::ImportIssue::new("invalid_request")), ..Self::default() }
+            }
+            "native-data-transfer" => Self { native_data_transfer_issue: Some(crate::transfer::Stop::Issue("invalid_request")), ..Self::default() },
+            "native-data-snapshot" | "native-data-scan" | "native-data-probe" => {
+                Self { native_data_issue: Some(crate::data::DataIssue::InvalidRequest), ..Self::default() }
+            }
+            _ => Self::invalid(),
+        }
     }
 
     pub fn read_issue(issue: Issue) -> Self {

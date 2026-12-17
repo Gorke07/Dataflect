@@ -15,7 +15,6 @@ mod catalog_sql;
 mod changes;
 mod data;
 mod data_scan;
-mod delegate;
 mod diagnosis;
 mod export;
 mod go_text;
@@ -94,9 +93,20 @@ fn main() -> ExitCode {
     if first.is_some_and(|first| first.starts_with("--check-database-recovery-tools")) {
         return recovery::tools_diagnostic(&args);
     }
+    // A native invocation is the flag and one operation name; anything else that starts with the prefix fails.
     let operation = match (first, args.get(1).and_then(|arg| arg.to_str())) {
-        (Some(flag), Some(operation)) if args.len() == 2 && flag == native_protocol_flag() => operation,
-        _ => return delegate::exec(&args),
+        (Some(flag), Some(operation)) if args.len() == 2 && flag == native_protocol_flag() && native_operation_name(operation) => operation,
+        _ if first.is_some_and(|first| first.starts_with(NATIVE_PROTOCOL_PREFIX)) || args.iter().any(|arg| arg.to_str().is_none()) => {
+            return ExitCode::FAILURE;
+        }
+        // The app always uses the native protocol. The Go build's older invocations are not kept: they are refused
+        // as Go refuses a request it cannot read.
+        _ => {
+            let first = first.unwrap_or_default();
+            let export = first == "native-export-csv" || first == "native-export-jsonl";
+            let recovery = [recovery::BACKUP, recovery::RESTORE, recovery::MYSQL_BACKUP, recovery::MYSQL_RESTORE].contains(&first);
+            return if export || recovery { ExitCode::FAILURE } else { reply_line(&request::Reply::refusal(first, b"")) };
+        }
     };
     // PostgreSQL backups and restores read their own input after the banner.
     if [recovery::BACKUP, recovery::RESTORE, recovery::MYSQL_BACKUP, recovery::MYSQL_RESTORE].contains(&operation) {
@@ -107,7 +117,13 @@ fn main() -> ExitCode {
         return sqlserver_edit(operation);
     }
     if !request::answered_here(operation) {
-        return delegate::exec(&args);
+        // Go reads the request after the banner and refuses an operation it does not know.
+        if write_stdout(native_protocol_banner().as_bytes()) != ExitCode::SUCCESS {
+            return ExitCode::FAILURE;
+        }
+        let mut input = Vec::new();
+        let _ = std::io::stdin().lock().take(REQUEST_LIMIT as u64 + 1).read_to_end(&mut input);
+        return reply_line(&request::Reply::refusal(operation, &input));
     }
     // On Windows the app can hand over a cancellation event for queries, plans and exports, opened before the banner.
     let export = operation == "native-export-csv" || operation == "native-export-jsonl";
@@ -135,7 +151,7 @@ fn main() -> ExitCode {
         None => return reply_line(&request::Reply::read_issue(issue::Issue::Cancelled)),
     };
     if input.len() > limit {
-        return delegate::after_banner(&args, &input, banner.as_bytes());
+        return refuse(operation, &input, export);
     }
     let parsed = Request::parse(operation, &input);
     // An export under the event reads only SQL Server (`errSQLServerRequest`): it fails with its status.
@@ -153,8 +169,23 @@ fn main() -> ExitCode {
     }
     match parsed {
         Some(request) => answer(&request),
-        None => delegate::after_banner(&args, &input, banner.as_bytes()),
+        None => refuse(operation, &input, export),
     }
+}
+
+/// A request this driver does not answer: an export fails with its status, any other request gets Go's refusal.
+/// Requests the app sends are all answered; the refusals cover malformed and older shapes.
+fn refuse(operation: &str, input: &[u8], export: bool) -> ExitCode {
+    if export { ExitCode::FAILURE } else { reply_line(&request::Reply::refusal(operation, input)) }
+}
+
+/// `nativeOperationName`: a restore flag, or a lowercase name of letters, digits and hyphens.
+fn native_operation_name(operation: &str) -> bool {
+    if operation == recovery::RESTORE || operation == recovery::MYSQL_RESTORE {
+        return true;
+    }
+    let bytes = operation.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_lowercase) && bytes[1..].iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
 fn reply_line(reply: &request::Reply) -> ExitCode {

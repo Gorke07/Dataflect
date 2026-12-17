@@ -233,7 +233,34 @@ pub(crate) fn local_offset(micros: i64) -> Result<i64, ()> {
         }
         Ok(tm.tm_gmtoff)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // The local time of the instant under the system's zone rules, minus the instant: Go's `time.Local` reads
+        // the same zone from the system. Compiled, not run.
+        use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows::Win32::System::Time::{
+            DYNAMIC_TIME_ZONE_INFORMATION, FileTimeToSystemTime, GetDynamicTimeZoneInformation, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+        };
+        // 100-nanosecond intervals since 1601-01-01 UTC.
+        const EPOCH_2000: i64 = 125_911_584_000_000_000;
+        let seconds = micros.div_euclid(1_000_000);
+        let ticks = seconds.checked_mul(10_000_000).and_then(|ticks| ticks.checked_add(EPOCH_2000)).filter(|ticks| *ticks >= 0).ok_or(())?;
+        let utc_file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        let (mut utc, mut local, mut local_file) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+        // SAFETY: every pointer names a local the call fills or reads.
+        unsafe {
+            if GetDynamicTimeZoneInformation(&mut zone) == u32::MAX {
+                return Err(());
+            }
+            FileTimeToSystemTime(&utc_file, &mut utc).map_err(|_| ())?;
+            SystemTimeToTzSpecificLocalTimeEx(Some(&zone), &utc, &mut local).map_err(|_| ())?;
+            SystemTimeToFileTime(&local, &mut local_file).map_err(|_| ())?;
+        }
+        let local_ticks = (i64::from(local_file.dwHighDateTime) << 32) | i64::from(local_file.dwLowDateTime);
+        Ok((local_ticks - ticks) / 10_000_000)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = micros;
         Err(())

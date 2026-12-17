@@ -109,7 +109,7 @@ fn is_zero(number: &usize) -> bool {
 }
 
 impl ImportIssue {
-    fn new(code: &'static str) -> Self {
+    pub(crate) fn new(code: &'static str) -> Self {
         Self { code, row: 0, field: 0 }
     }
 

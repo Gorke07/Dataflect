@@ -60,7 +60,7 @@ fn is_zero(statement: &usize) -> bool {
 }
 
 impl ScriptIssue {
-    fn new(code: &'static str, statement: usize) -> Self {
+    pub(crate) fn new(code: &'static str, statement: usize) -> Self {
         Self { code, statement }
     }
 

@@ -207,6 +207,9 @@ fn compare(operation: &str, body: &[u8], answer_here: bool) -> Option<String> {
     let args = ["--native-protocol=32", operation];
     let want = run(&go, &args, body, false);
     let have = run(&rust_driver(), &args, body, answer_here);
+    if !common::compare_left_to_go(&have, &want, operation, answer_here, &String::from_utf8_lossy(body)) {
+        return Some(have.stdout);
+    }
     assert_eq!(
         (stable(&have.stdout), have.code),
         (stable(&want.stdout), want.code),
