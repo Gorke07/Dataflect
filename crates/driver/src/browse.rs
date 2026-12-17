@@ -21,19 +21,9 @@ const TERM_LIMIT: usize = 256;
 /// The longest column name a browse request may name (`sqlIdentifierLimit`).
 const IDENTIFIER_LIMIT: usize = 512;
 
-/// Relations a user can read: tables, partitioned tables, views, materialized views and foreign tables outside the
-/// system schemas (`postgresVisible` in `catalog.go`).
-const VISIBLE: &str = "c.relkind IN ('r','p','v','m','f') AND left(n.nspname, 3) <> 'pg_'
-	AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')";
-
 /// The object list as a relation (`objectListSource`).
-fn object_list_source() -> String {
-    format!(
-        "SELECT n.nspname AS object_schema, c.relname AS object_name,
-			CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'f' THEN 'foreign table' ELSE 'table' END AS object_kind
-			FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-			WHERE {VISIBLE}"
-    )
+fn object_list_source() -> &'static str {
+    crate::catalog_sql::OBJECT_LIST_SOURCE
 }
 
 /// A catalog object (`object`).

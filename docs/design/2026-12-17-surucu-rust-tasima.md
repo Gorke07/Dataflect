@@ -115,6 +115,17 @@ korunuyor.
      sözdizimi, yetki, sıfıra bölme, önizleme dolduktan sonraki satır hatası, yazma ve `INTO` reddi, NUL baytlı SQL.
      Hepsinde yanıt (geçen süre hariç) Go ile bayt bayt aynı. SIGTERM ile iptalde iki sürücü de sunucuya iptal
      isteği gönderiyor; bu sunucu günlüğünden denetleniyor.
+   - **Şema adları ve şema anlık görüntüsü** (`schema.rs`). `native-schema-names` ve `native-schema-snapshot` de
+     Rust'ta: sütunlar, yabancı anahtarlar, SHA-256 ile özetlenen tanımlar (nesne, kısıt, indeks, tetikleyici),
+     görünmeyen tabloya giden yabancı anahtarlar için `limitations`, migration kanıtları (`migration_append`,
+     `migration_indexes`, `migration_relation_names`) ve 2 MiB / 25 000 kayıt sınırları. SQL metinleri Go
+     sabitlerinden üretildi (`catalog_sql.rs`); kanıt özetleri Go'nun JSON kodlamasıyla aynı baytlar üzerinden
+     hesaplanıyor. Canlı testte iki kullanıcıyla altı ad alanının anlık görüntüsü, eksik ya da kullanılamayan ad
+     alanları ve 1000'den fazla tablo Go ile bayt bayt aynı.
+   - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
+     olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
+     kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı
+     ve iptal metinleri ise genel.
    - **Bilinçli fark: istemci kodlaması.** tokio-postgres `client_encoding=UTF8` istiyor, pgx hiçbir şey istemiyor.
      UTF-8 olmayan (ör. LATIN1) bir veritabanında Go ASCII dışı metni `�` olarak gösterirken Rust doğru gösteriyor.
      Test bu farkı sabitliyor. Bu fark ileride özet (digest) karşılaştıran işlemlerde de dikkate alınmalı: inceleme
@@ -126,6 +137,30 @@ korunuyor.
    kipini destekleyip desteklemediği önce denenecek.
 7. SSH atlama sunucusu (`ssh_bastion.go`). OpenSSH alt süreci kullanıyor, bu yüzden Rust'a geçişi doğrudan.
 8. Go derlemesinin, `driver/` klasörünün ve `build-driver.sh`'ın silinmesi.
+
+## TimescaleDB (taşımadan sonra)
+
+Dataflect büyük veri için; TimescaleDB desteği istendi. Go sürücüsü TimescaleDB'yi tanımıyor. Taşıma sırasında
+Go ile birebir aynılık hedeflendiği için TimescaleDB davranışı, PostgreSQL okuma adımı Rust'a geçtikten sonra yalnızca
+Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
+
+- **İç şemalar listeyi dolduruyor.** `_timescaledb_internal` (chunk tabloları), `_timescaledb_catalog`,
+  `_timescaledb_config`, `_timescaledb_functions` ve `timescaledb_information` sıradan şemalar gibi görünüyor.
+  Binlerce chunk, 1000 nesnelik listeyi hemen dolduruyor. Uzantı varsa iç şemalar ayrı tutulmalı, chunk'lar
+  hypertable'ın altında gösterilmeli.
+- **Hypertable görünümü.** Zaman boyutu ve aralığı, chunk sayısı ve boyutları, sıkıştırma durumu ve oranı, retention
+  ve sıkıştırma politikaları, arka plan işleri (`timescaledb_information.*`).
+- **Continuous aggregate'ler** görünüm gibi değil, kendi türüyle listelenmeli; yenileme politikası ve gerçek zamanlı
+  toplama durumu gösterilmeli.
+- **Tablo açma.** Hypertable açılırken varsayılan sıralama zaman sütununa göre azalan olmalı (en yeni veri önce),
+  sayfa sorgusu chunk budamasından yararlanmalı. `OFFSET` ile derin sayfalama büyük tablolarda yavaş; zaman
+  aralığına göre (keyset) sayfalama gerekiyor.
+- **Sorgu editörü.** `time_bucket`, `first`/`last` ve hyperfunction'lar için tamamlama; plan görünümünde hariç tutulan
+  chunk'ların gösterilmesi.
+- **Şema anlık görüntüsü ve migration.** Chunk'lar ve iç nesneler karşılaştırmanın dışında kalmalı; hypertable
+  ayarları (chunk aralığı, sıkıştırma ayarları) şemanın parçası sayılmalı.
+- **Test.** `timescale/tap` Homebrew deposundaki `timescaledb` uzantısı geçici kümeye yüklenip canlı testler
+  bununla koşulacak.
 
 ## Kitaplıklar
 

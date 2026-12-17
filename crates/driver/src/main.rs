@@ -10,11 +10,13 @@
 //! before: see [`delegate`].
 
 mod browse;
+mod catalog_sql;
 mod delegate;
 mod issue;
 mod json;
 mod postgres;
 mod request;
+mod schema;
 mod source;
 mod sql_check;
 mod tls;

@@ -79,7 +79,7 @@ impl Limits {
         }
     }
 
-    async fn run<T>(&mut self, work: impl Future<Output = Result<T, Issue>>) -> Result<T, Issue> {
+    async fn run<T, E: From<Issue>>(&mut self, work: impl Future<Output = Result<T, E>>) -> Result<T, E> {
         #[cfg(unix)]
         let terminate = async {
             match self.terminate.as_mut() {
@@ -92,9 +92,20 @@ impl Limits {
         #[cfg(not(unix))]
         let terminate = std::future::pending::<()>();
         tokio::select! {
-            result = tokio::time::timeout_at(self.deadline.into(), work) => result.unwrap_or(Err(Issue::Timeout)),
-            () = terminate => Err(Issue::Cancelled),
+            result = tokio::time::timeout_at(self.deadline.into(), work) => result.unwrap_or_else(|_| Err(Issue::Timeout.into())),
+            () = terminate => Err(Issue::Cancelled.into()),
         }
+    }
+}
+
+/// An operation's error: an [`Issue`], or a type that can hold one and tells when the limits stopped the work.
+pub(crate) trait Failure: From<Issue> {
+    fn interrupted(&self) -> bool;
+}
+
+impl Failure for Issue {
+    fn interrupted(&self) -> bool {
+        matches!(self, Issue::Timeout | Issue::Cancelled)
     }
 }
 
@@ -153,11 +164,11 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
 
 /// Connect, run `work` on the session within the limits, and close the session. When the limits stop the work,
 /// the server is asked to cancel it first.
-pub(crate) async fn with_session<T>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&Session) -> Result<T, Issue>) -> Result<T, Issue> {
+pub(crate) async fn with_session<T, E: Failure>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&Session) -> Result<T, E>) -> Result<T, E> {
     let mut limits = Limits::new(budget);
-    let session = limits.run(connect(source, budget)).await?;
+    let session = limits.run(async { connect(source, budget).await.map_err(E::from) }).await?;
     let result = limits.run(work(&session)).await;
-    if matches!(result, Err(Issue::Timeout | Issue::Cancelled)) {
+    if result.as_ref().is_err_and(Failure::interrupted) {
         session.cancel().await;
     }
     session.close().await;

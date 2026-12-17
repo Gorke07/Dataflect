@@ -665,3 +665,78 @@ fn opened_objects_match_the_go_driver() {
     compare_delegated(&cluster, "open-object", serde_json::json!({"object": null}));
     compare_delegated(&cluster, "open-object", serde_json::json!({}));
 }
+
+const SCHEMA_FIXTURE: &[&str] = &[
+    "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+    "CREATE SCHEMA shop",
+    "CREATE SCHEMA \"Ödeme <&> Şema\"",
+    "CREATE SCHEMA locked",
+    "GRANT USAGE ON SCHEMA shop TO reader",
+    "CREATE TYPE shop.mood AS ENUM ('sad', 'happy')",
+    "CREATE SEQUENCE shop.counter",
+    "CREATE TABLE shop.customers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, email text NOT NULL UNIQUE, \
+     name text COLLATE \"C\", score int NOT NULL DEFAULT 0, debt int NOT NULL DEFAULT -5, big bigint NOT NULL DEFAULT 3000000000, \
+     total numeric(12,2), seen timestamptz, mood shop.mood, upper_name text GENERATED ALWAYS AS (upper(name)) STORED, \
+     n int DEFAULT nextval('shop.counter'), CHECK (score >= 0))",
+    "COMMENT ON TABLE shop.customers IS 'People <who> buy & pay'",
+    "COMMENT ON COLUMN shop.customers.email IS 'contact'",
+    "CREATE INDEX customers_seen ON shop.customers (seen)",
+    "CREATE INDEX customers_lower ON shop.customers (lower(email))",
+    "CREATE INDEX customers_partial ON shop.customers (score) WHERE score > 10",
+    "CREATE INDEX customers_two ON shop.customers (name, total)",
+    "CREATE TABLE shop.orders (tenant int, id int, customer bigint REFERENCES shop.customers ON DELETE CASCADE, \
+     placed date NOT NULL, amount float8, note varchar(20), flags bool, data jsonb, PRIMARY KEY (tenant, id))",
+    "CREATE TABLE shop.lines (tenant int, order_id int, line int, sku uuid, qty smallint NOT NULL DEFAULT 1, \
+     PRIMARY KEY (tenant, order_id, line), FOREIGN KEY (tenant, order_id) REFERENCES shop.orders MATCH FULL ON UPDATE RESTRICT)",
+    "CREATE TABLE locked.audit (id int PRIMARY KEY)",
+    "CREATE TABLE shop.refers_locked (id int PRIMARY KEY, audit int REFERENCES locked.audit)",
+    "CREATE FUNCTION shop.touch() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$",
+    "CREATE TRIGGER orders_touch BEFORE UPDATE ON shop.orders FOR EACH ROW EXECUTE FUNCTION shop.touch()",
+    "CREATE VIEW shop.big_orders AS SELECT * FROM shop.orders WHERE amount > 100",
+    "CREATE MATERIALIZED VIEW shop.totals AS SELECT customer, sum(amount) FROM shop.orders GROUP BY customer",
+    "CREATE TABLE shop.events (at timestamptz NOT NULL, kind text) PARTITION BY RANGE (at)",
+    "CREATE TABLE shop.events_2024 PARTITION OF shop.events FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')",
+    "CREATE UNLOGGED TABLE shop.scratch (a int)",
+    "CREATE TABLE shop.nothing ()",
+    "CREATE TABLE shop.\"Mixed \"\"Case\" (\"Weird col\" int, x text DEFAULT 'a<b')",
+    "CREATE TABLE \"Ödeme <&> Şema\".\"Ürün\" (\"kimlik\" int PRIMARY KEY, \"ad\" text)",
+    "GRANT SELECT ON shop.customers, shop.orders, shop.refers_locked TO reader",
+];
+
+#[test]
+fn native_schema_snapshots_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in SCHEMA_FIXTURE {
+        cluster.psql_in("app", sql);
+    }
+    let names = |user: &str| compare(&cluster, user, "app", "native-schema-names", serde_json::json!({})).unwrap();
+    assert!(names("postgres").contains("\"schema_names\":[\"locked\",\"public\",\"shop\",\"Ödeme \\u003c\\u0026\\u003e Şema\"]"), "{}", names("postgres"));
+    assert!(names("reader").contains("\"schema_names\":[\"public\",\"shop\"]"), "{}", names("reader"));
+    let snapshot = |user: &str, schema: &str| compare(&cluster, user, "app", "native-schema-snapshot", serde_json::json!({"schema_name": schema})).unwrap();
+    for (user, schema) in
+        [("postgres", "shop"), ("postgres", "public"), ("postgres", "locked"), ("postgres", "Ödeme <&> Şema"), ("reader", "shop"), ("reader", "public")]
+    {
+        let stdout = snapshot(user, schema);
+        assert!(stdout.contains("\"snapshot\""), "{user} {schema}: {stdout}");
+    }
+    assert!(snapshot("postgres", "shop").contains("\"migration_append\""));
+    assert!(snapshot("postgres", "shop").contains("\"migration_indexes\""));
+    assert!(snapshot("reader", "shop").contains("\"scope_complete\":false"));
+    // The reader cannot see the referenced table, so that foreign key is left out and marked.
+    assert!(snapshot("reader", "shop").contains("\"limitations\":[\"foreign_keys\"]"));
+    // Namespaces that are missing, not usable or not namable.
+    for (user, schema) in [("postgres", "missing"), ("postgres", "SHOP"), ("reader", "locked"), ("postgres", "pg_catalog")] {
+        let stdout = snapshot(user, schema);
+        assert!(stdout.contains("\"error\":\"The selected namespace is no longer available with the same name.\""), "{stdout}");
+    }
+    for schema in [String::new(), "a\u{0}".into(), "x".repeat(513)] {
+        assert!(snapshot("postgres", &schema).contains("\"error\""));
+    }
+    // More than 1000 tables in one namespace.
+    cluster.psql_in("app", "CREATE SCHEMA many");
+    cluster.psql_in("app", "DO $$BEGIN FOR x IN 1..1001 LOOP EXECUTE format('CREATE TABLE many.t%s (a int)', x); END LOOP; END$$");
+    assert!(snapshot("postgres", "many").contains("supports up to 1000 visible tables"));
+    // Requests the Rust driver does not take still get the Go answer.
+    compare_delegated(&cluster, "native-schema-names", serde_json::json!({"schema_name": "shop"}));
+    compare_delegated(&cluster, "native-schema-snapshot", serde_json::json!({}));
+}

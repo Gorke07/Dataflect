@@ -11,7 +11,7 @@ use crate::source::Source;
 /// Operations with at least one case answered here. For any other operation the process is replaced by the Go build
 /// before stdin is read.
 pub fn answered_here(operation: &str) -> bool {
-    matches!(operation, "verify-profile" | "query" | "objects" | "open-object")
+    matches!(operation, "verify-profile" | "query" | "objects" | "open-object" | "native-schema-names" | "native-schema-snapshot")
 }
 
 /// A request answered here: the operation and its connection.
@@ -26,6 +26,8 @@ pub struct Request {
     object: Option<crate::browse::Object>,
     #[serde(default)]
     browse: Option<crate::browse::Browse>,
+    #[serde(default)]
+    schema_name: Option<String>,
 }
 
 impl Request {
@@ -39,13 +41,27 @@ impl Request {
     fn covered(&self) -> bool {
         match self.operation.as_str() {
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
-            "verify-profile" | "objects" => self.native_postgres() && self.sql.is_none() && self.object.is_none() && self.browse.is_none(),
+            "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
+            "native-schema-snapshot" => {
+                self.native_postgres() && self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_some()
+            }
             // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
             // placeholders, which ask for parameter values first.
-            "query" => self.native_postgres() && self.object.is_none() && self.browse.is_none() && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{")),
-            "open-object" => self.native_postgres() && self.sql.is_none() && self.object.is_some(),
+            "query" => {
+                self.native_postgres()
+                    && self.object.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{"))
+            }
+            "open-object" => self.native_postgres() && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
         }
+    }
+
+    /// No operation fields besides the connection.
+    fn no_fields(&self) -> bool {
+        self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_none()
     }
 
     /// The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
@@ -56,8 +72,12 @@ impl Request {
 
 /// One JSON reply line, with Go's field order. Only the fields of the cases answered here exist; every other field
 /// of the Go reply is omitted there too.
-#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize)]
 pub struct Reply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema_names: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<crate::schema::Snapshot>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     objects: Vec<crate::browse::Object>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -70,6 +90,8 @@ pub struct Reply {
     native_read_issue: Option<Issue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     query_elapsed_ms: Option<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 impl Reply {
@@ -99,6 +121,14 @@ pub async fn run(request: &Request) -> Reply {
                 Err(issue) => Reply::read_issue(issue),
             }
         }
+        "native-schema-names" => match crate::schema::schema_names(&request.source).await {
+            Ok(names) => Reply { schema_names: Some(names), ..Reply::default() },
+            Err(error) => Reply { error: Some(error.text(&request.source.password)), ..Reply::default() },
+        },
+        "native-schema-snapshot" => match crate::schema::schema_snapshot(&request.source, request.schema_name.as_deref().unwrap_or_default()).await {
+            Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
+            Err(error) => Reply { error: Some(error.text(&request.source.password)), ..Reply::default() },
+        },
         _ => Reply::read_issue(Issue::Failed),
     }
 }
@@ -153,6 +183,11 @@ mod tests {
         assert!(parse("query", r#","sql":"SELECT 1","browse":{}"#).is_none());
         assert!(parse("query", r#","sql":"SELECT 1""#).is_some());
         assert!(parse("query", r#","sql":"SELECT {{a}}""#).is_none());
+        assert!(parse("native-schema-names", "").is_some());
+        assert!(parse("native-schema-names", r#","schema_name":"s""#).is_none());
+        assert!(parse("native-schema-snapshot", r#","schema_name":"s""#).is_some());
+        assert!(parse("native-schema-snapshot", "").is_none());
+        assert!(parse("query", r#","sql":"SELECT 1","schema_name":"s""#).is_none());
     }
 
     #[test]
