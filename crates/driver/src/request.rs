@@ -357,7 +357,12 @@ impl Request {
                     && self.browse.is_none()
                     && self.schema_name.is_none()
             }
-            "open-object" => (self.native_postgres() || self.native_mysql()) && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
+            "open-object" => {
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
+                    && self.sql.is_none()
+                    && self.schema_name.is_none()
+                    && self.object.is_some()
+            }
             _ => false,
         }
     }
@@ -719,6 +724,8 @@ pub async fn run(request: &Request) -> Reply {
             let object = request.object.clone().unwrap_or_default();
             match if request.source.engine == "mysql" {
                 crate::mysql::open_object(&request.source, &object, request.browse.as_ref()).await
+            } else if request.source.engine == "sqlserver" {
+                crate::sqlserver::open_object(&request.source, &object, request.browse.as_ref()).await
             } else {
                 crate::browse::open_object(&request.source, &object, request.browse.as_ref()).await
             } {

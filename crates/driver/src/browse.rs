@@ -39,28 +39,28 @@ pub struct Object {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Browse {
-    filters: Vec<BrowseFilter>,
-    sorts: Vec<BrowseSort>,
-    page: i64,
-    search: String,
+    pub(crate) filters: Vec<BrowseFilter>,
+    pub(crate) sorts: Vec<BrowseSort>,
+    pub(crate) page: i64,
+    pub(crate) search: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BrowseFilter {
+pub(crate) struct BrowseFilter {
     #[serde(default)]
-    column: String,
+    pub(crate) column: String,
     #[serde(default)]
-    value: String,
+    pub(crate) value: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BrowseSort {
+pub(crate) struct BrowseSort {
     #[serde(default)]
-    column: String,
+    pub(crate) column: String,
     #[serde(default)]
-    descending: bool,
+    pub(crate) descending: bool,
 }
 
 /// An identifier quoted for PostgreSQL (`quote`).

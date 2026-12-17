@@ -249,9 +249,11 @@ pub(crate) fn valid_identifier(name: &str) -> bool {
 fn scan_text(value: tds::Value) -> Result<String, Failure> {
     match value {
         tds::Value::Text(text) => Ok(text),
+        tds::Value::Chars(bytes) | tds::Value::Bytes(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         tds::Value::Int(number) => Ok(number.to_string()),
         tds::Value::Bool(flag) => Ok(flag.to_string()),
-        _ => Err(Failure::Issue(Issue::Failed)),
+        tds::Value::Time(time) => Ok(time.rfc3339()),
+        tds::Value::Float(_) | tds::Value::Null => Err(Failure::Issue(Issue::Failed)),
     }
 }
 
@@ -385,6 +387,278 @@ pub(crate) async fn sql_catalog(source: &Source, priority: &crate::browse::Objec
             catalog_rows.push((scan_text(schema)?, scan_text(name)?, scan_text(column)?, visible));
         }
         Ok(crate::sql_catalog::collect(catalog_rows))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Grids (`collectGridWithBudget`, `formatValue`).
+
+/// A cell as `formatValue` prints the value go-mssqldb gave for a column of `database_type`.
+pub(crate) fn cell(value: &tds::Value, database_type: &str) -> crate::values::Value {
+    let text = |text: String| crate::values::Value { kind: "text", text };
+    match value {
+        tds::Value::Null => crate::values::Value { kind: "null", text: String::new() },
+        tds::Value::Bytes(bytes) => match database_type.to_uppercase().as_str() {
+            "BYTEA" | "BINARY" | "VARBINARY" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB" | "TINYBLOB" | "BIT" => crate::values::binary_preview(bytes),
+            _ => crate::values::bounded_text(bytes),
+        },
+        tds::Value::Text(value) => crate::values::bounded_text(value.as_bytes()),
+        tds::Value::Chars(bytes) => crate::values::bounded_text(bytes),
+        tds::Value::Time(time) => text(time.rfc3339()),
+        tds::Value::Bool(flag) => text(flag.to_string()),
+        tds::Value::Float(number) => text(crate::values::format_float(*number)),
+        tds::Value::Int(number) => text(number.to_string()),
+    }
+}
+
+/// A grid of a statement's first result: at most 32 columns and `limit` rows (`readEngineGrid`).
+async fn read_grid(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_>)], limit: usize) -> Result<crate::postgres::Grid, Failure> {
+    conn.query(sql, arguments).await?;
+    let mut columns: Option<std::sync::Arc<Vec<tds::Column>>> = None;
+    let mut grid = crate::postgres::Grid { columns: Vec::new(), rows: Vec::new(), more_rows: false, hidden_columns: 0 };
+    let mut types = Vec::new();
+    let mut visible = 0;
+    let mut finished = false;
+    while let Some(token) = conn.next().await? {
+        match token {
+            Token::Columns(found) if columns.is_none() => {
+                visible = found.len().min(crate::postgres::COLUMN_LIMIT);
+                grid.columns = found.iter().take(visible).map(|column| column.name.clone()).collect();
+                grid.hidden_columns = found.len() - visible;
+                types = found.iter().map(|column| column.info.database_type_name()).collect();
+                columns = Some(found);
+            }
+            Token::Row(row) if !finished && columns.is_some() => {
+                if grid.rows.len() == limit {
+                    grid.more_rows = true;
+                    // The rest of the reply is still read: an error in it fails the read, as closing the rows does.
+                    finished = true;
+                    continue;
+                }
+                grid.rows.push(row.iter().take(visible).zip(&types).map(|(value, database_type)| cell(value, database_type)).collect());
+            }
+            Token::Done { more: false, .. } if columns.is_some() => finished = true,
+            _ => {}
+        }
+    }
+    match columns {
+        Some(found) if !found.is_empty() => Ok(grid),
+        _ => Err(Issue::Failed.into()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Opening a relation (`sqlServerBrowse`).
+
+/// A column of an opened relation (`sqlServerColumn`).
+#[derive(Debug, Clone)]
+pub(crate) struct ColumnInfo {
+    pub name: String,
+    pub type_id: i64,
+    pub precision: i64,
+    pub scale: i64,
+    pub key: i64,
+    pub readable: bool,
+}
+
+/// The two binary kinds go-mssqldb previews as bytes, and the rowversion (`sqlServerBinary`).
+pub(crate) fn binary(type_id: i64) -> bool {
+    matches!(type_id, 34 | 165 | 173 | 189)
+}
+
+/// `sqlServerIdentifier`.
+pub(crate) fn quote(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
+}
+
+/// `sqlServerProjectionAs`: a projection of the column that a grid can show, named `output`; empty for a type it
+/// cannot.
+pub(crate) fn projection_as(column: &ColumnInfo, output: &str) -> String {
+    let name = quote(&column.name);
+    let alias = format!(" AS {}", quote(output));
+    match column.type_id {
+        35 | 99 | 167 | 175 | 231 | 239 => format!("SUBSTRING({name},1,193){alias}"),
+        34 | 165 | 173 => format!("CONVERT(varbinary(65),SUBSTRING({name},1,65)){alias}"),
+        189 => format!("CONVERT(binary(8),{name}){alias}"),
+        36 => format!("CONVERT(char(36),{name}){alias}"),
+        40 | 41 | 42 | 43 | 48 | 52 | 56 | 58 | 59 | 60 | 61 | 62 | 104 | 106 | 108 | 122 | 127 => {
+            if output != column.name {
+                format!("{name}{alias}")
+            } else {
+                name
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// `sqlServerBrowseColumns`: the relation's columns with their type, precision, scale, primary key position and
+/// whether the user may read them.
+pub(crate) async fn browse_columns(conn: &mut Conn, object: &crate::browse::Object) -> Result<Vec<ColumnInfo>, Failure> {
+    let sql = format!(
+        "SELECT TOP (4097) c.name,c.system_type_id,c.precision,c.scale,COALESCE(k.key_ordinal,0),
+		CAST(CASE WHEN {} THEN 1 ELSE 0 END AS bit){RELATION_JOIN} JOIN sys.columns AS c ON c.object_id=o.object_id
+		LEFT JOIN sys.indexes AS i ON i.object_id=o.object_id AND i.is_primary_key=1 AND i.is_disabled=0 AND i.is_hypothetical=0
+		LEFT JOIN sys.index_columns AS k ON k.object_id=i.object_id AND k.index_id=i.index_id
+		  AND k.column_id=c.column_id AND k.key_ordinal>0{USER_RELATIONS} AND CONVERT(varbinary(256),s.name)=CONVERT(varbinary(256),@schema)
+	AND CONVERT(varbinary(256),o.name)=CONVERT(varbinary(256),@name)
+	AND o.type=@kind ORDER BY c.column_id",
+        readable_stored_column()
+    );
+    let kind = if object.kind == "view" { "V" } else { "U" };
+    let arguments = [("schema", tds::Param::Text(&object.schema)), ("name", tds::Param::Text(&object.name)), ("kind", tds::Param::Text(kind))];
+    let (found, _) = rows(conn, &sql, &arguments, usize::MAX).await?;
+    let mut columns = Vec::with_capacity(found.len());
+    for row in found {
+        if columns.len() == 4096 {
+            return Err(Issue::Failed.into());
+        }
+        let [name, type_id, precision, scale, key, readable] = <[tds::Value; 6]>::try_from(row).map_err(|_| Issue::Failed)?;
+        let number = |value: tds::Value| match value {
+            tds::Value::Int(number) => Ok(number),
+            _ => Err(Failure::Issue(Issue::Failed)),
+        };
+        let tds::Value::Bool(readable) = readable else { return Err(Issue::Failed.into()) };
+        columns.push(ColumnInfo {
+            name: scan_text(name)?,
+            type_id: number(type_id)?,
+            precision: number(precision)?,
+            scale: number(scale)?,
+            key: number(key)?,
+            readable,
+        });
+    }
+    Ok(columns)
+}
+
+/// The page statement of an opened relation (`sqlServerPageQuery`): its statement, arguments, hidden columns and
+/// whether a primary key orders it.
+#[allow(clippy::type_complexity)]
+fn page_query<'a>(
+    object: &crate::browse::Object,
+    columns: &'a [ColumnInfo],
+    browse: Option<&'a crate::browse::Browse>,
+) -> Result<(String, Vec<(String, tds::Param<'a>)>, usize, bool), Failure> {
+    let mut known: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    let mut keys: std::collections::BTreeMap<i64, &str> = std::collections::BTreeMap::new();
+    let (mut selection, mut predicates, mut order, mut searchable) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut arguments: Vec<(String, tds::Param<'a>)> = Vec::new();
+    let mut hidden = 0;
+    for column in columns {
+        let projection = if column.readable && valid_identifier(&column.name) { projection_as(column, &column.name) } else { String::new() };
+        if column.key > 0 {
+            keys.insert(column.key, if projection.is_empty() { "" } else { column.name.as_str() });
+        }
+        if projection.is_empty() {
+            if column.readable {
+                hidden += 1;
+            }
+            continue;
+        }
+        known.insert(&column.name, column.type_id);
+        if !binary(column.type_id) {
+            searchable.push(column.name.as_str());
+        }
+        if selection.len() == crate::postgres::COLUMN_LIMIT {
+            hidden += 1;
+            continue;
+        }
+        selection.push(projection);
+    }
+    if selection.is_empty() {
+        return Err(Issue::Failed.into());
+    }
+    let mut keyed = !keys.is_empty();
+    for ordinal in 1..=keys.len() as i64 {
+        if keys.get(&ordinal).is_none_or(|name| name.is_empty()) {
+            keyed = false;
+            break;
+        }
+    }
+    let page = browse.map_or(0, |browse| browse.page);
+    if !keyed && page != 0 {
+        return Err(Issue::Failed.into());
+    }
+    for (index, filter) in browse.map(|browse| browse.filters.as_slice()).unwrap_or_default().iter().enumerate() {
+        let valid = known.get(filter.column.as_str()).is_some_and(|type_id| !binary(*type_id));
+        if !valid || filter.value.is_empty() || filter.value.len() > 256 || filter.value.contains('\0') {
+            return Err(Issue::Failed.into());
+        }
+        let name = format!("term{index}");
+        predicates.push(format!("CHARINDEX(@{name},CONVERT(nvarchar(max),{}) COLLATE Latin1_General_100_CI_AS_SC)>0", quote(&filter.column)));
+        arguments.push((name, tds::Param::Text(&filter.value)));
+    }
+    let search = browse.map_or("", |browse| browse.search.as_str());
+    if !search.is_empty() {
+        if search.len() > 256 || search.contains('\0') || searchable.is_empty() {
+            return Err(Issue::Failed.into());
+        }
+        let matches: Vec<String> = searchable
+            .iter()
+            .map(|name| format!("CHARINDEX(@row_search,CONVERT(nvarchar(max),[cy_src].{}) COLLATE Latin1_General_100_CI_AS_SC)>0", quote(name)))
+            .collect();
+        predicates.push(format!("({})", matches.join(" OR ")));
+        arguments.push(("row_search".into(), tds::Param::Text(search)));
+    }
+    let mut sorted: Vec<&str> = Vec::new();
+    for sort in browse.map(|browse| browse.sorts.as_slice()).unwrap_or_default() {
+        let type_id = known.get(sort.column.as_str());
+        if type_id.is_none_or(|type_id| matches!(type_id, 34 | 35 | 99)) || sorted.contains(&sort.column.as_str()) {
+            return Err(Issue::Failed.into());
+        }
+        sorted.push(&sort.column);
+        order.push(format!("[cy_src].{}{}", quote(&sort.column), if sort.descending { " DESC" } else { " ASC" }));
+    }
+    if keyed {
+        for name in keys.values() {
+            if !sorted.contains(name) {
+                order.push(format!("[cy_src].{} ASC", quote(name)));
+            }
+        }
+    }
+    let mut statement = String::from("SELECT ");
+    if !keyed {
+        statement.push_str(&format!("TOP ({}) ", crate::browse::PAGE_SIZE + 1));
+    }
+    statement.push_str(&format!("{} FROM {}.{} AS [cy_src]", selection.join(","), quote(&object.schema), quote(&object.name)));
+    if !predicates.is_empty() {
+        statement.push_str(&format!(" WHERE {}", predicates.join(" AND ")));
+    }
+    if !order.is_empty() {
+        statement.push_str(&format!(" ORDER BY {}", order.join(",")));
+    }
+    if keyed {
+        statement.push_str(&format!(" OFFSET @row_offset ROWS FETCH NEXT {} ROWS ONLY", crate::browse::PAGE_SIZE + 1));
+        arguments.push(("row_offset".into(), tds::Param::Int(page * crate::browse::PAGE_SIZE as i64)));
+    }
+    Ok((statement, arguments, hidden, keyed))
+}
+
+/// `open-object` (`sqlServerBrowse`): a page of a table or view, filtered, searched and sorted as asked.
+pub(crate) async fn open_object(
+    source: &Source,
+    object: &crate::browse::Object,
+    browse: Option<&crate::browse::Browse>,
+) -> Result<crate::postgres::Grid, Issue> {
+    with_session(source, "open-object", async |session, _| {
+        if let Some(browse) = browse
+            && (!(0..=1_000_000).contains(&browse.page) || browse.filters.len() > 5 || browse.sorts.len() > 5)
+        {
+            return Err(Issue::Failed.into());
+        }
+        if !valid_identifier(&object.schema) || !valid_identifier(&object.name) || object.kind != "table" && object.kind != "view" {
+            return Err(Issue::Failed.into());
+        }
+        let columns = browse_columns(&mut session.conn, object).await?;
+        let (statement, arguments, hidden, keyed) = page_query(object, &columns, browse)?;
+        let arguments: Vec<(&str, tds::Param<'_>)> = arguments.iter().map(|(name, value)| (name.as_str(), *value)).collect();
+        let mut grid = read_grid(&mut session.conn, &statement, &arguments, crate::browse::PAGE_SIZE).await?;
+        if !keyed && grid.more_rows {
+            return Err(Issue::Failed.into());
+        }
+        grid.hidden_columns += hidden;
+        Ok(grid)
     })
     .await
 }

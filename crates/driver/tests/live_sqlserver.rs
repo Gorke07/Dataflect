@@ -27,6 +27,11 @@ fn image() -> String {
 
 /// A docker command's output, or `None` when it failed or outlived `limit`: the CLI has hung on a wedged engine.
 fn docker_output(args: &[&str], limit: Duration) -> Option<String> {
+    docker_run(args, limit).and_then(|(success, text)| success.then_some(text))
+}
+
+/// Whether a docker command succeeded and its output, or `None` when it could not run or outlived `limit`.
+fn docker_run(args: &[&str], limit: Duration) -> Option<(bool, String)> {
     let mut child = Command::new(docker()).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
@@ -38,7 +43,7 @@ fn docker_output(args: &[&str], limit: Duration) -> Option<String> {
     loop {
         if let Some(status) = child.try_wait().ok()? {
             let text = reader.join().ok()?;
-            return status.success().then_some(text);
+            return Some((status.success(), text));
         }
         if started.elapsed() > limit {
             let _ = child.kill();
@@ -142,7 +147,10 @@ impl Server {
     }
 
     fn exec(&self, database: &str, batch: &str) {
-        assert!(self.sql(database, batch).is_some(), "{batch}");
+        let args =
+            ["exec", &self.name, "/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-S", "localhost", "-U", "sa", "-P", SA_PASSWORD, "-d", database, "-Q", batch];
+        let outcome = docker_run(&args, Duration::from_secs(120));
+        assert!(matches!(outcome, Some((true, _))), "{outcome:?}");
     }
 
     fn ca(&self, name: &str) -> String {
@@ -279,6 +287,67 @@ DENY SELECT ON dbo.partial (hidden_code) TO app;
 CREATE TABLE dbo.history_items (id int PRIMARY KEY, valid_from datetime2 GENERATED ALWAYS AS ROW START, valid_to datetime2 GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (valid_from, valid_to)) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.history_items_old));
 ";
 
+const BROWSE_FIXTURE: &str = "
+CREATE TABLE dbo.kinds (
+    id int PRIMARY KEY,
+    c_bigint bigint, c_int int, c_smallint smallint, c_tinyint tinyint, c_bit bit,
+    c_decimal decimal(38,10), c_numeric numeric(5,0), c_money money, c_smallmoney smallmoney, c_float float, c_real real,
+    c_date date, c_time time(7), c_time0 time(0), c_datetime datetime, c_smalldatetime smalldatetime,
+    c_datetime2 datetime2(7), c_datetime2_3 datetime2(3), c_dto datetimeoffset(7), c_dto0 datetimeoffset(0),
+    c_char char(10), c_varchar varchar(300), c_text text, c_nchar nchar(5), c_nvarchar nvarchar(300), c_ntext ntext,
+    c_varcharmax varchar(max), c_nvarcharmax nvarchar(max),
+    c_binary binary(4), c_varbinary varbinary(100), c_image image, c_varbinarymax varbinary(max),
+    c_rowversion rowversion, c_guid uniqueidentifier, c_xml xml, c_variant sql_variant
+);
+INSERT INTO dbo.kinds (id, c_bigint, c_int, c_smallint, c_tinyint, c_bit, c_decimal, c_numeric, c_money, c_smallmoney, c_float, c_real,
+    c_date, c_time, c_time0, c_datetime, c_smalldatetime, c_datetime2, c_datetime2_3, c_dto, c_dto0,
+    c_char, c_varchar, c_text, c_nchar, c_nvarchar, c_ntext, c_varcharmax, c_nvarcharmax,
+    c_binary, c_varbinary, c_image, c_varbinarymax, c_guid, c_xml, c_variant)
+VALUES
+(1, 42, -7, 300, 255, 1, 1234.5600000000, 99999, 12.34, -0.5, 1234567.5, 1.1,
+    '2024-02-29', '13:45:56.1234567', '23:59:59', '2024-02-29 13:45:56.997', '2024-02-29 13:46', '2024-02-29 13:45:56.1234567', '2024-02-29 13:45:56.123', '2024-02-29 13:45:56.1234567 +03:00', '2024-02-29 13:45:56 -05:30',
+    'abc', 'café', 'long text', N'ğüş', N'Merhaba dünya', N'ntext değer', 'max', N'max ğ',
+    0x01020304, 0xDEADBEEF, 0x0A0B, 0x00, '6F9619FF-8B86-D011-B42D-00C04FC964FF', N'<a>b</a>', CAST(5 AS int)),
+(2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+(3, -9223372036854775808, -2147483648, -32768, 0, 0, -9999999999999999999999999999.9999999999, -1, -922337203685477.5808, -214748.3648, 1e300, 1.4e-45,
+    '0001-01-01', '00:00:00', '00:00:00', '1753-01-01 00:00:00.003', '1900-01-01 00:00', '0001-01-01 00:00:00', '9999-12-31 23:59:59.999', '9999-12-31 23:59:59.9999999 +14:00', '0001-01-01 00:00:00 -14:00',
+    '', REPLICATE('x', 300), '', N'', REPLICATE(N'ğ', 150), N'', REPLICATE(CAST('y' AS varchar(max)), 9000), REPLICATE(CAST(N'ü' AS nvarchar(max)), 5000),
+    0x00000000, CONVERT(varbinary(100), REPLICATE(CHAR(171), 100)), 0x, CONVERT(varbinary(max), REPLICATE(CAST(CHAR(205) AS varchar(max)), 9000)), '00000000-0000-0000-0000-000000000000', N'', CAST(N'x' AS sql_variant)),
+(4, 9223372036854775807, 2147483647, 32767, 128, 1, 0.0000000001, 0, 922337203685477.5807, 214748.3647, -2.5e-300, -3.4e38,
+    '9999-12-31', '23:59:59.9999999', '12:00:00', '9999-12-31 23:59:59.997', '2079-06-06 23:59', '2000-01-01 00:00:00.0000001', '2000-01-01 00:00:00.5', '2000-01-01 00:00:00 +00:00', '2000-06-15 12:00:00 +05:45',
+    'a	b', CONCAT('line', CHAR(10), 'two'), 'x', N'a', CONCAT(N'zero', NCHAR(0), N'after'), N'y', 'z', N'z',
+    0xFFFFFFFF, 0x, 0x00FF, 0x, NEWID(), N'<r/>', CAST(1.5 AS decimal(5,2)));
+UPDATE dbo.kinds SET c_guid = '11111111-2222-3333-4444-555555555555' WHERE id = 4;
+
+CREATE TABLE dbo.code_pages (
+    id int PRIMARY KEY,
+    latin varchar(60) COLLATE Latin1_General_CI_AS, turkish varchar(60) COLLATE Turkish_CI_AS,
+    japanese varchar(60) COLLATE Japanese_CI_AS, chinese varchar(60) COLLATE Chinese_PRC_CI_AS,
+    korean varchar(60) COLLATE Korean_Wansung_CI_AS, taiwan varchar(60) COLLATE Chinese_Taiwan_Stroke_CI_AS,
+    thai varchar(60) COLLATE Thai_CI_AS, cyrillic varchar(60) COLLATE Cyrillic_General_CI_AS,
+    greek varchar(60) COLLATE Greek_CI_AS, hebrew varchar(60) COLLATE Hebrew_CI_AS, arabic varchar(60) COLLATE Arabic_CI_AS,
+    baltic varchar(60) COLLATE Lithuanian_CI_AS, vietnamese varchar(60) COLLATE Vietnamese_CI_AS,
+    czech varchar(60) COLLATE Czech_CI_AS, cp437 varchar(60) COLLATE SQL_Latin1_General_CP437_CI_AS,
+    cp850 varchar(60) COLLATE SQL_Latin1_General_CP850_CI_AS, polish varchar(60) COLLATE SQL_Polish_CP1250_CI_AS,
+    utf8 varchar(60) COLLATE Latin1_General_100_CI_AS_SC_UTF8, chars char(8) COLLATE Japanese_CI_AS, notes text COLLATE Greek_CI_AS
+);
+INSERT INTO dbo.code_pages VALUES (1, N'café €', N'ğüşıöçĞÜŞİÖÇ', N'日本語ﾃｷｽﾄ', N'中文测试', N'한국어', N'中文測試', N'ภาษาไทย', N'Привет',
+    N'Ελληνικά', N'שלום', N'مرحبا', N'ąčęėįšųūž', N'Tiếng Việt', N'Příliš', N'çüé░▒', N'çüéÆø', N'Zażółć', N'çüé日本', N'日本', N'Ελλάδα');
+
+CREATE TABLE dbo.keyless (n int, label nvarchar(10));
+INSERT INTO dbo.keyless SELECT TOP (60) ROW_NUMBER() OVER (ORDER BY (SELECT 1)), N'row' FROM sys.all_objects;
+CREATE TABLE dbo.paged (n int PRIMARY KEY, label nvarchar(10), grp int);
+INSERT INTO dbo.paged SELECT TOP (120) ROW_NUMBER() OVER (ORDER BY (SELECT 1)), CONCAT(N'row ', ROW_NUMBER() OVER (ORDER BY (SELECT 1))), ROW_NUMBER() OVER (ORDER BY (SELECT 1)) % 7 FROM sys.all_objects;
+CREATE TABLE dbo.composite (a int NOT NULL, b nvarchar(5) NOT NULL, v int, CONSTRAINT pk_composite PRIMARY KEY (b, a));
+INSERT INTO dbo.composite VALUES (2, N'x', 1), (1, N'y', 2), (1, N'x', 3);
+CREATE TABLE dbo.hidden_key (k int PRIMARY KEY, v int);
+INSERT INTO dbo.hidden_key VALUES (1, 10), (2, 20);
+DENY SELECT ON dbo.hidden_key (k) TO app;
+";
+
 const WIDE_FIXTURE: &str = "
 CREATE USER app FOR LOGIN app;
 ALTER ROLE db_datareader ADD MEMBER app;
@@ -305,10 +374,81 @@ fn sqlserver_reads_match_the_go_driver() {
     }
     server.exec("master", FIXTURE);
     server.exec("app", APP_FIXTURE);
+    server.exec("app", BROWSE_FIXTURE);
     server.exec("wide", WIDE_FIXTURE);
     server.exec("odd", ODD_FIXTURE);
     connections_match(&server);
     catalogs_match(&server);
+    browsing_matches(&server);
+}
+
+fn browsing_matches(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let open = |object: serde_json::Value, browse: Option<serde_json::Value>| {
+        let body = request("open-object", port, &ca, |value| {
+            value["object"] = object.clone();
+            if let Some(browse) = &browse {
+                value["browse"] = browse.clone();
+            }
+        });
+        compare("open-object", &body, true).unwrap()
+    };
+    let table = |name: &str| serde_json::json!({"schema": "dbo", "name": name, "kind": "table"});
+    let kinds = open(table("kinds"), None);
+    assert!(kinds.contains("2024-02-29T13:45:56.1234567+03:00") && kinds.contains("\"hidden_columns\":"), "{kinds}");
+    let pages = open(table("code_pages"), None);
+    assert!(pages.contains("日本語") && pages.contains("Привет"), "{pages}");
+    open(serde_json::json!({"schema": "dbo", "name": "item_names", "kind": "view"}), None);
+    for name in ["keyless", "composite", "hidden_key", "items", "partial", "secret"] {
+        open(table(name), None);
+    }
+    open(serde_json::json!({"schema": "şema", "name": "Ürün", "kind": "table"}), None);
+    open(serde_json::json!({"schema": "Sales Data", "name": "Order] Lines", "kind": "table"}), None);
+    for page in [0, 1, 2, 3] {
+        open(table("paged"), Some(serde_json::json!({"page": page})));
+    }
+    let settings = [
+        serde_json::json!({"sorts": [{"column": "label", "descending": true}]}),
+        serde_json::json!({"sorts": [{"column": "grp"}, {"column": "label", "descending": true}], "page": 1}),
+        serde_json::json!({"filters": [{"column": "label", "value": "row 1"}]}),
+        serde_json::json!({"filters": [{"column": "grp", "value": "3"}, {"column": "label", "value": "1"}]}),
+        serde_json::json!({"search": "ROW 11"}),
+        serde_json::json!({"search": "nothing"}),
+        serde_json::json!({"filters": [{"column": "missing", "value": "1"}]}),
+        serde_json::json!({"filters": [{"column": "label", "value": ""}]}),
+        serde_json::json!({"filters": [{"column": "label", "value": "x".repeat(257)}]}),
+        serde_json::json!({"sorts": [{"column": "label"}, {"column": "label"}]}),
+        serde_json::json!({"sorts": [{"column": "missing"}]}),
+        serde_json::json!({"page": -1}),
+        serde_json::json!({"page": 1000001}),
+        serde_json::json!({"filters": [{"column": "n", "value": "1"}, {"column": "n", "value": "1"}, {"column": "n", "value": "1"}, {"column": "n", "value": "1"}, {"column": "n", "value": "1"}, {"column": "n", "value": "1"}]}),
+        serde_json::json!({"search": "x".repeat(257)}),
+    ];
+    for browse in &settings {
+        open(table("paged"), Some(browse.clone()));
+    }
+    for browse in [
+        serde_json::json!({"sorts": [{"column": "c_text"}]}),
+        serde_json::json!({"sorts": [{"column": "c_ntext"}]}),
+        serde_json::json!({"sorts": [{"column": "c_dto", "descending": true}]}),
+        serde_json::json!({"filters": [{"column": "c_varbinary", "value": "de"}]}),
+        serde_json::json!({"filters": [{"column": "c_nvarchar", "value": "DÜNYA"}]}),
+        serde_json::json!({"search": "café"}),
+    ] {
+        open(table("kinds"), Some(browse));
+    }
+    open(table("keyless"), Some(serde_json::json!({"filters": [{"column": "n", "value": "5"}]})));
+    open(table("keyless"), Some(serde_json::json!({"page": 1})));
+    // Objects that cannot be opened.
+    for object in [
+        serde_json::json!({"schema": "dbo", "name": "kinds", "kind": "view"}),
+        serde_json::json!({"schema": "dbo", "name": "kinds", "kind": ""}),
+        serde_json::json!({"schema": "dbo", "name": "missing", "kind": "table"}),
+        serde_json::json!({"schema": "dbo", "name": "x".repeat(129), "kind": "table"}),
+    ] {
+        open(object, None);
+    }
 }
 
 /// Sets the request's database.

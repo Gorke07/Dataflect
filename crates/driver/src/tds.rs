@@ -202,7 +202,57 @@ pub(crate) struct TypeInfo {
     pub precision: u8,
     pub scale: u8,
     pub collation: Option<[u8; 5]>,
+    /// The type name of a CLR type.
+    udt: String,
     kind: Kind,
+}
+
+impl TypeInfo {
+    /// The column's type as go-mssqldb names it (`makeGoLangTypeName`); empty for the types it has no name for.
+    pub(crate) fn database_type_name(&self) -> String {
+        let sized = |four: &str, eight: &str| if self.size == 4 { four.to_owned() } else { eight.to_owned() };
+        match self.id {
+            ty::INT1 => "TINYINT".into(),
+            ty::INT2 => "SMALLINT".into(),
+            ty::INT4 => "INT".into(),
+            ty::INT8 => "BIGINT".into(),
+            ty::FLT4 => "REAL".into(),
+            ty::INTN => match self.size {
+                1 => "TINYINT".into(),
+                2 => "SMALLINT".into(),
+                4 => "INT".into(),
+                _ => "BIGINT".into(),
+            },
+            ty::FLT8 => "FLOAT".into(),
+            ty::FLTN => sized("REAL", "FLOAT"),
+            ty::BIGVARBIN => "VARBINARY".into(),
+            ty::VARCHAR | ty::BIGVARCHAR => "VARCHAR".into(),
+            ty::NVARCHAR => "NVARCHAR".into(),
+            ty::BIT | ty::BITN => "BIT".into(),
+            ty::DECIMALN | ty::NUMERICN => "DECIMAL".into(),
+            ty::MONEY4 => "SMALLMONEY".into(),
+            ty::MONEY => "MONEY".into(),
+            ty::MONEYN => sized("SMALLMONEY", "MONEY"),
+            ty::DATETIM4 => "SMALLDATETIME".into(),
+            ty::DATETIME => "DATETIME".into(),
+            ty::DATETIMEN => sized("SMALLDATETIME", "DATETIME"),
+            ty::DATETIME2N => "DATETIME2".into(),
+            ty::DATEN => "DATE".into(),
+            ty::TIMEN => "TIME".into(),
+            ty::DATETIMEOFFSETN => "DATETIMEOFFSET".into(),
+            ty::BIGCHAR => "CHAR".into(),
+            ty::NCHAR => "NCHAR".into(),
+            ty::GUID => "UNIQUEIDENTIFIER".into(),
+            ty::XML => "XML".into(),
+            ty::TEXT => "TEXT".into(),
+            ty::NTEXT => "NTEXT".into(),
+            ty::IMAGE => "IMAGE".into(),
+            ty::VARIANT => "SQL_VARIANT".into(),
+            ty::BIGBINARY => "BINARY".into(),
+            ty::UDT => self.udt.to_uppercase(),
+            _ => String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,8 +312,8 @@ pub(crate) mod ty {
     pub const VARIANT: u8 = 0x62;
 }
 
-/// A value as go-mssqldb hands it to database/sql: integers widened to `int64`, floats to `float64`, text decoded,
-/// and the types whose decoding is not needed yet kept as their wire bytes with their type.
+/// A value as go-mssqldb hands it to database/sql: integers as `int64`, floats as `float64`, decimals and money as
+/// the bytes of their decimal text, unique identifiers and binary data as bytes, date and time types as `time.Time`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Value {
     Null,
@@ -271,15 +321,10 @@ pub(crate) enum Value {
     Int(i64),
     Float(f64),
     Text(String),
+    /// A Go string from single-byte text whose collation has no code page: its bytes as they came, perhaps not UTF-8.
+    Chars(Vec<u8>),
     Bytes(Vec<u8>),
-    /// A value of `type_id` in its wire form, for the caller to decode.
-    Raw {
-        type_id: u8,
-        scale: u8,
-        precision: u8,
-        collation: Option<[u8; 5]>,
-        bytes: Vec<u8>,
-    },
+    Time(Time),
 }
 
 impl Value {
@@ -288,6 +333,46 @@ impl Value {
             Self::Text(text) => Some(text),
             _ => None,
         }
+    }
+}
+
+/// A `time.Time`: the wall clock in seconds since 1970-01-01 and nanoseconds, in a zone `offset` seconds east of
+/// UTC. go-mssqldb reads every type without an offset in UTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Time {
+    pub seconds: i64,
+    pub nanos: u32,
+    pub offset: i32,
+}
+
+/// Days from 0001-01-01 to 1970-01-01, and from 1900-01-01 to 1970-01-01.
+const DAYS_FROM_YEAR_ONE: i64 = 719_162;
+const DAYS_FROM_1900: i64 = 25_567;
+
+impl Time {
+    fn new(days_since_1970: i64, seconds: i64, nanos: u32, offset: i32) -> Self {
+        Self { seconds: days_since_1970 * 86_400 + seconds, nanos, offset }
+    }
+
+    /// Go's `Format(time.RFC3339Nano)`.
+    pub(crate) fn rfc3339(&self) -> String {
+        let days = self.seconds.div_euclid(86_400);
+        let time = self.seconds.rem_euclid(86_400);
+        let (year, month, day) = crate::values::civil_from_days(i128::from(days));
+        let mut text = if year < 0 { format!("-{:04}", -year) } else { format!("{year:04}") };
+        text.push_str(&format!("-{month:02}-{day:02}T{:02}:{:02}:{:02}", time / 3600, time % 3600 / 60, time % 60));
+        if self.nanos != 0 {
+            let digits = format!("{:09}", self.nanos);
+            text.push('.');
+            text.push_str(digits.trim_end_matches('0'));
+        }
+        if self.offset == 0 {
+            text.push('Z');
+        } else {
+            let minutes = self.offset.abs() / 60;
+            text.push_str(&format!("{}{:02}:{:02}", if self.offset < 0 { '-' } else { '+' }, minutes / 60, minutes % 60));
+        }
+        text
     }
 }
 
@@ -888,7 +973,7 @@ impl Conn {
 
     /// TYPE_INFO (`readTypeInfo`, `readVarLen`).
     async fn type_info(&mut self, id: u8) -> Result<TypeInfo, Error> {
-        let mut info = TypeInfo { id, size: 0, precision: 0, scale: 0, collation: None, kind: Kind::Fixed };
+        let mut info = TypeInfo { id, size: 0, precision: 0, scale: 0, collation: None, udt: String::new(), kind: Kind::Fixed };
         match id {
             ty::NULL => info.size = 0,
             ty::INT1 | ty::BIT => info.size = 1,
@@ -949,7 +1034,7 @@ impl Conn {
                 info.size = u32::from(self.u16().await?);
                 self.b_varchar().await?;
                 self.b_varchar().await?;
-                self.b_varchar().await?;
+                info.udt = self.b_varchar().await?;
                 self.us_varchar().await?;
                 info.kind = Kind::Plp;
             }
@@ -982,57 +1067,29 @@ impl Conn {
 
     /// A value of the column's type, as go-mssqldb's readers consume it.
     async fn value(&mut self, info: &TypeInfo) -> Result<Value, Error> {
-        let raw = |bytes: Vec<u8>| Value::Raw { type_id: info.id, scale: info.scale, precision: info.precision, collation: info.collation, bytes };
-        match info.kind {
+        let bytes = match info.kind {
             Kind::Fixed => {
-                let bytes = self.take(info.size as usize).await?;
-                Ok(match info.id {
-                    ty::NULL => Value::Null,
-                    _ => fixed(info.id, bytes).unwrap_or_else(raw),
-                })
+                if info.id == ty::NULL {
+                    return Ok(Value::Null);
+                }
+                self.take(info.size as usize).await?
             }
             Kind::ByteLength => {
                 let length = usize::from(self.byte().await?);
                 if length == 0 {
                     return Ok(Value::Null);
                 }
-                if length > info.size as usize && info.id != ty::DATEN || info.id == ty::DATEN && length != 3 {
+                if length > info.size as usize {
                     return Err(Error::Protocol);
                 }
-                let bytes = self.take(length).await?;
-                Ok(match info.id {
-                    ty::INTN => match bytes.len() {
-                        1 => Value::Int(i64::from(bytes[0])),
-                        2 => Value::Int(i64::from(i16::from_le_bytes([bytes[0], bytes[1]]))),
-                        4 => Value::Int(i64::from(i32::from_le_bytes(bytes[..4].try_into().map_err(|_| Error::Protocol)?))),
-                        8 => Value::Int(i64::from_le_bytes(bytes[..8].try_into().map_err(|_| Error::Protocol)?)),
-                        _ => return Err(Error::Protocol),
-                    },
-                    ty::BITN => match bytes.as_slice() {
-                        [bit] => Value::Bool(*bit != 0),
-                        _ => return Err(Error::Protocol),
-                    },
-                    ty::FLTN => match bytes.len() {
-                        4 => Value::Float(f64::from(f32::from_le_bytes(bytes[..4].try_into().map_err(|_| Error::Protocol)?))),
-                        8 => Value::Float(f64::from_le_bytes(bytes[..8].try_into().map_err(|_| Error::Protocol)?)),
-                        _ => return Err(Error::Protocol),
-                    },
-                    ty::BINARY | ty::VARBINARY => Value::Bytes(bytes),
-                    _ => raw(bytes),
-                })
+                self.take(length).await?
             }
             Kind::ShortLength => {
                 let length = self.u16().await?;
                 if length == 0xFFFF {
                     return Ok(Value::Null);
                 }
-                let bytes = self.take(usize::from(length)).await?;
-                Ok(match info.id {
-                    ty::NVARCHAR | ty::NCHAR => Value::Text(nchar(&bytes)?),
-                    ty::BIGVARBIN | ty::BIGBINARY => Value::Bytes(bytes),
-                    ty::BIGVARCHAR | ty::BIGCHAR if bytes.is_ascii() => Value::Text(String::from_utf8(bytes).map_err(|_| Error::Protocol)?),
-                    _ => raw(bytes),
-                })
+                self.take(usize::from(length)).await?
             }
             Kind::Plp => {
                 let total = self.u64().await?;
@@ -1050,11 +1107,7 @@ impl Conn {
                     }
                     bytes.extend(self.take(chunk as usize).await?);
                 }
-                Ok(match info.id {
-                    ty::NVARCHAR | ty::NCHAR | ty::XML => Value::Text(nchar(&bytes)?),
-                    ty::BIGVARBIN | ty::BIGBINARY | ty::UDT => Value::Bytes(bytes),
-                    _ => raw(bytes),
-                })
+                bytes
             }
             Kind::LongLength => {
                 let pointer = self.byte().await?;
@@ -1066,12 +1119,7 @@ impl Conn {
                 if length == -1 {
                     return Ok(Value::Null);
                 }
-                let bytes = self.take(usize::try_from(length).map_err(|_| Error::Protocol)?).await?;
-                Ok(match info.id {
-                    ty::NTEXT => Value::Text(nchar(&bytes)?),
-                    ty::IMAGE => Value::Bytes(bytes),
-                    _ => raw(bytes),
-                })
+                self.take(usize::try_from(length).map_err(|_| Error::Protocol)?).await?
             }
             Kind::Variant => {
                 let length = self.i32().await?;
@@ -1079,27 +1127,132 @@ impl Conn {
                     return Ok(Value::Null);
                 }
                 let bytes = self.take(usize::try_from(length).map_err(|_| Error::Protocol)?).await?;
-                variant(&bytes)
+                return variant(&bytes);
             }
-        }
+        };
+        decode(info.id, info.scale, info.precision, info.collation, bytes)
     }
 }
 
-fn fixed(id: u8, bytes: Vec<u8>) -> Result<Value, Vec<u8>> {
+/// A value of a type from its bytes (go-mssqldb's `read*Type` decoders).
+fn decode(id: u8, scale: u8, precision: u8, collation: Option<[u8; 5]>, bytes: Vec<u8>) -> Result<Value, Error> {
+    let _ = precision;
+    let le = |bytes: &[u8]| -> u64 { bytes.iter().rev().fold(0u64, |value, byte| (value << 8) | u64::from(*byte)) };
     Ok(match id {
-        ty::INT1 => Value::Int(i64::from(bytes[0])),
-        ty::BIT => Value::Bool(bytes[0] != 0),
-        ty::INT2 => Value::Int(i64::from(i16::from_le_bytes([bytes[0], bytes[1]]))),
-        ty::INT4 => Value::Int(i64::from(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))),
-        ty::FLT4 => Value::Float(f64::from(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))),
-        ty::FLT8 => Value::Float(f64::from_le_bytes(bytes[..8].try_into().map_err(|_| bytes.clone())?)),
-        ty::INT8 => Value::Int(i64::from_le_bytes(bytes[..8].try_into().map_err(|_| bytes.clone())?)),
-        _ => return Err(bytes),
+        ty::INT1 | ty::INT2 | ty::INT4 | ty::INT8 | ty::INTN => match bytes.len() {
+            1 => Value::Int(i64::from(bytes[0])),
+            2 => Value::Int(i64::from(i16::from_le_bytes([bytes[0], bytes[1]]))),
+            4 => Value::Int(i64::from(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))),
+            8 => Value::Int(le(&bytes) as i64),
+            _ => return Err(Error::Protocol),
+        },
+        ty::BIT | ty::BITN => match bytes.as_slice() {
+            [bit] => Value::Bool(*bit != 0),
+            _ => return Err(Error::Protocol),
+        },
+        ty::FLT4 | ty::FLT8 | ty::FLTN => match bytes.len() {
+            4 => Value::Float(f64::from(f32::from_bits(le(&bytes) as u32))),
+            8 => Value::Float(f64::from_bits(le(&bytes))),
+            _ => return Err(Error::Protocol),
+        },
+        ty::MONEY | ty::MONEY4 | ty::MONEYN => match bytes.len() {
+            // The high half first, then the low half.
+            8 => Value::Bytes(scale_digits(&(((le(&bytes[..4]) << 32) | le(&bytes[4..])) as i64).to_string(), 4).into_bytes()),
+            4 => Value::Bytes(scale_digits(&(le(&bytes) as u32 as i32).to_string(), 4).into_bytes()),
+            _ => return Err(Error::Protocol),
+        },
+        ty::DATETIM4 | ty::DATETIME | ty::DATETIMEN => match bytes.len() {
+            4 => {
+                let days = le(&bytes[..2]) as i64;
+                let minutes = le(&bytes[2..]) as i64;
+                Value::Time(Time::new(days - DAYS_FROM_1900, minutes * 60, 0, 0))
+            }
+            8 => {
+                let days = i64::from(le(&bytes[..4]) as u32 as i32);
+                let ticks = le(&bytes[4..]);
+                // `threeHundredthsOfASecondToNanos`: whole milliseconds, rounded.
+                let millis = ((ticks % 300) as f64 / 0.3 + 0.5).trunc() as u32;
+                Value::Time(Time::new(days - DAYS_FROM_1900, (ticks / 300) as i64, millis * 1_000_000, 0))
+            }
+            _ => return Err(Error::Protocol),
+        },
+        ty::DATEN => {
+            if bytes.len() != 3 {
+                return Err(Error::Protocol);
+            }
+            Value::Time(Time::new(le(&bytes) as i64 - DAYS_FROM_YEAR_ONE, 0, 0, 0))
+        }
+        ty::TIMEN => {
+            let (seconds, nanos) = time_of_day(scale, &bytes);
+            Value::Time(Time::new(-DAYS_FROM_YEAR_ONE, seconds, nanos, 0))
+        }
+        ty::DATETIME2N => {
+            let split = bytes.len().checked_sub(3).ok_or(Error::Protocol)?;
+            let (seconds, nanos) = time_of_day(scale, &bytes[..split]);
+            Value::Time(Time::new(le(&bytes[split..]) as i64 - DAYS_FROM_YEAR_ONE, seconds, nanos, 0))
+        }
+        ty::DATETIMEOFFSETN => {
+            let split = bytes.len().checked_sub(5).ok_or(Error::Protocol)?;
+            let (seconds, nanos) = time_of_day(scale, &bytes[..split]);
+            let days = le(&bytes[split..split + 3]) as i64;
+            let offset = i64::from(i16::from_le_bytes([bytes[split + 3], bytes[split + 4]]));
+            Value::Time(Time::new(days - DAYS_FROM_YEAR_ONE, seconds + offset * 60, nanos, (offset * 60) as i32))
+        }
+        ty::GUID => {
+            let mut guid = bytes;
+            guid.resize(16, 0);
+            Value::Bytes(guid)
+        }
+        ty::DECIMAL | ty::NUMERIC | ty::DECIMALN | ty::NUMERICN => {
+            let (sign, words) = bytes.split_first().ok_or(Error::Protocol)?;
+            let mut magnitude = 0u128;
+            for (index, word) in words.as_chunks::<4>().0.iter().enumerate().take(4) {
+                magnitude |= u128::from(u32::from_le_bytes(*word)) << (32 * index);
+            }
+            let digits = if *sign == 0 && magnitude != 0 { format!("-{magnitude}") } else { magnitude.to_string() };
+            Value::Bytes(scale_digits(&digits, scale).into_bytes())
+        }
+        ty::CHAR | ty::VARCHAR | ty::BIGVARCHAR | ty::BIGCHAR | ty::TEXT => chars(collation.unwrap_or_default(), bytes),
+        ty::BINARY | ty::VARBINARY | ty::BIGVARBIN | ty::BIGBINARY | ty::IMAGE | ty::UDT => Value::Bytes(bytes),
+        ty::NVARCHAR | ty::NCHAR | ty::NTEXT | ty::XML => Value::Text(nchar(&bytes)?),
+        _ => return Err(Error::Protocol),
     })
 }
 
-/// A SQL_VARIANT value (`readVariantTypeWithEncoding`): its base type, its properties, then the value. The integer,
-/// float and text bases are decoded; the others keep their wire bytes, with the properties go-mssqldb reads.
+/// `decodeTimeInt`: seconds and nanoseconds from a time in units of 10^-scale seconds.
+fn time_of_day(scale: u8, bytes: &[u8]) -> (i64, u32) {
+    let mut units = bytes.iter().rev().fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
+    for _ in 0..7u8.saturating_sub(scale) {
+        units = units.wrapping_mul(10);
+    }
+    let nanos = units.wrapping_mul(100);
+    ((nanos / 1_000_000_000) as i64, (nanos % 1_000_000_000) as u32)
+}
+
+/// `decimal.ScaleBytes`: integer digits with a point `scale` digits from the right, padded with zeros.
+fn scale_digits(digits: &str, scale: u8) -> String {
+    let (sign, digits) = match digits.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", digits),
+    };
+    let scale = usize::from(scale);
+    let mut out = String::from(sign);
+    if digits.len() <= scale {
+        out.push('0');
+    } else {
+        out.push_str(&digits[..digits.len() - scale]);
+    }
+    if scale > 0 {
+        out.push('.');
+        for _ in digits.len()..scale {
+            out.push('0');
+        }
+        out.push_str(&digits[digits.len().saturating_sub(scale)..]);
+    }
+    out
+}
+
+/// A SQL_VARIANT value (`readVariantTypeWithEncoding`): its base type, its properties, then the value.
 fn variant(bytes: &[u8]) -> Result<Value, Error> {
     let [base, properties, rest @ ..] = bytes else {
         return Err(Error::Protocol);
@@ -1109,53 +1262,163 @@ fn variant(bytes: &[u8]) -> Result<Value, Error> {
         return Err(Error::Protocol);
     }
     let (props, data) = rest.split_at(properties);
-    let raw = |scale: u8, precision: u8, collation: Option<[u8; 5]>| Value::Raw { type_id: *base, scale, precision, collation, bytes: data.to_vec() };
-    let exact = |size: usize| if data.len() == size { Ok(()) } else { Err(Error::Protocol) };
-    Ok(match *base {
-        ty::BIT => {
-            exact(1)?;
-            Value::Bool(data[0] != 0)
-        }
-        ty::INT1 => {
-            exact(1)?;
-            Value::Int(i64::from(data[0]))
-        }
-        ty::INT2 => {
-            exact(2)?;
-            Value::Int(i64::from(i16::from_le_bytes([data[0], data[1]])))
-        }
-        ty::INT4 => {
-            exact(4)?;
-            Value::Int(i64::from(i32::from_le_bytes([data[0], data[1], data[2], data[3]])))
-        }
-        ty::INT8 => {
-            exact(8)?;
-            Value::Int(i64::from_le_bytes(data.try_into().map_err(|_| Error::Protocol)?))
-        }
-        ty::FLT4 => {
-            exact(4)?;
-            Value::Float(f64::from(f32::from_le_bytes([data[0], data[1], data[2], data[3]])))
-        }
-        ty::FLT8 => {
-            exact(8)?;
-            Value::Float(f64::from_le_bytes(data.try_into().map_err(|_| Error::Protocol)?))
-        }
-        ty::GUID | ty::DATETIME | ty::DATETIM4 | ty::MONEY4 | ty::MONEY | ty::DATEN => raw(0, 0, None),
-        ty::TIMEN | ty::DATETIME2N | ty::DATETIMEOFFSETN => raw(*props.first().ok_or(Error::Protocol)?, 0, None),
-        ty::BIGVARBIN | ty::BIGBINARY => Value::Bytes(data.to_vec()),
+    let data = data.to_vec();
+    match *base {
+        ty::TIMEN | ty::DATETIME2N | ty::DATETIMEOFFSETN => decode(*base, *props.first().ok_or(Error::Protocol)?, 0, None, data),
         ty::DECIMALN | ty::NUMERICN => {
             let [precision, scale, ..] = props else {
                 return Err(Error::Protocol);
             };
-            raw(*scale, *precision, None)
+            decode(*base, *scale, *precision, None, data)
         }
         ty::BIGVARCHAR | ty::BIGCHAR => {
             let collation: [u8; 5] = props.get(..5).ok_or(Error::Protocol)?.try_into().map_err(|_| Error::Protocol)?;
-            raw(0, 0, Some(collation))
+            decode(*base, 0, 0, Some(collation), data)
         }
-        ty::NVARCHAR | ty::NCHAR => Value::Text(nchar(data)?),
-        _ => return Err(Error::Protocol),
+        ty::GUID
+        | ty::BIT
+        | ty::INT1
+        | ty::INT2
+        | ty::INT4
+        | ty::INT8
+        | ty::DATETIME
+        | ty::DATETIM4
+        | ty::FLT4
+        | ty::FLT8
+        | ty::MONEY4
+        | ty::MONEY
+        | ty::DATEN => {
+            // A fixed type read with a size of its own would leave the stream out of step.
+            let size = match *base {
+                ty::BIT | ty::INT1 => 1,
+                ty::INT2 => 2,
+                ty::DATEN => 3,
+                ty::INT4 | ty::DATETIM4 | ty::FLT4 | ty::MONEY4 => 4,
+                ty::GUID => 16,
+                _ => 8,
+            };
+            if data.len() != size {
+                return Err(Error::Protocol);
+            }
+            decode(*base, 0, 0, None, data)
+        }
+        ty::BIGVARBIN | ty::BIGBINARY | ty::NVARCHAR | ty::NCHAR => decode(*base, 0, 0, None, data),
+        _ => Err(Error::Protocol),
+    }
+}
+
+/// The code page tables of go-mssqldb (`internal/cp`), made by `scripts/tds-codepages.py`.
+static CODE_PAGES: &[u8] = include_bytes!("tds_codepages.bin");
+
+/// The code page of a collation (`collation2charset`), or `None` for the locales go-mssqldb passes through as bytes.
+fn code_page(collation: [u8; 5]) -> Option<u16> {
+    let sort = collation[4];
+    let page = match sort {
+        30..=34 => 437,
+        40 | 41 | 42 | 44 | 49 | 55..=61 => 850,
+        50..=54 | 71..=75 | 183..=186 | 210..=217 => 1252,
+        80..=96 => 1250,
+        104..=108 => 1251,
+        112 | 113 | 114 | 121 | 124 => 1253,
+        128..=130 => 1254,
+        136..=138 => 1255,
+        144..=146 => 1256,
+        152..=160 => 1257,
+        192 | 193 | 200 => 932,
+        194 | 195 | 201 => 949,
+        196 | 197 | 202 => 950,
+        198 | 199 | 203 => 936,
+        204..=206 => 874,
+        _ => 0,
+    };
+    if page != 0 {
+        return Some(page);
+    }
+    let lcid = u32::from_le_bytes([collation[0], collation[1], collation[2], collation[3]]) & 0x000F_FFFF;
+    Some(match lcid {
+        0x001e | 0x041e => 874,
+        0x0411 | 0x10411 | 0x40411 => 932,
+        0x0804 | 0x1004 | 0x20804 => 936,
+        0x0012 | 0x0412 => 949,
+        0x0404 | 0x1404 | 0x0c04 | 0x7c04 | 0x30404 | 0x21404 => 950,
+        0x041c | 0x041a | 0x0405 | 0x040e | 0x104e | 0x0415 | 0x0418 | 0x041b | 0x0424 | 0x1040e | 0x0442 | 0x081A | 0x141A => 1250,
+        0x0423 | 0x0402 | 0x042f | 0x0419 | 0x0c1a | 0x0422 | 0x043f | 0x0444 | 0x082c | 0x046D | 0x0485 | 0x201A => 1251,
+        0x0408 => 1253,
+        0x041f | 0x042c | 0x0443 => 1254,
+        0x040d => 1255,
+        0x0401 | 0x0801 | 0xc01 | 0x1001 | 0x1401 | 0x1801 | 0x1c01 | 0x2001 | 0x2401 | 0x2801 | 0x2c01 | 0x3001 | 0x3401 | 0x3801 | 0x3c01 | 0x4001
+        | 0x0429 | 0x0420 | 0x0480 | 0x048C => 1256,
+        0x0425 | 0x0426 | 0x0427 | 0x0827 => 1257,
+        0x042a => 1258,
+        0x0439 | 0x045a | 0x0465 | 0x043A | 0x0445 | 0x044D | 0x0451 | 0x0453 | 0x0454 | 0x0461 | 0x0463 | 0x0481 => return None,
+        _ => 1252,
     })
+}
+
+/// A code page's single-byte runes and its double-byte pairs, from [`CODE_PAGES`].
+fn page_tables(number: u16) -> Option<(&'static [u8], &'static [u8])> {
+    let data = CODE_PAGES;
+    let count = usize::from(u16::from_le_bytes([data[6], data[7]]));
+    let mut offset = 8;
+    for _ in 0..count {
+        let page = u16::from_le_bytes([data[offset], data[offset + 1]]);
+        let single = &data[offset + 2..offset + 2 + 1024];
+        let pairs = u32::from_le_bytes(data[offset + 1026..offset + 1030].try_into().ok()?) as usize;
+        let double = &data[offset + 1030..offset + 1030 + pairs * 6];
+        if page == number {
+            return Some((single, double));
+        }
+        offset += 1030 + pairs * 6;
+    }
+    None
+}
+
+/// Single-byte text as go-mssqldb decodes it (`CharsetToUTF8`).
+fn chars(collation: [u8; 5], bytes: Vec<u8>) -> Value {
+    let Some(page) = code_page(collation) else {
+        return match String::from_utf8(bytes) {
+            Ok(text) => Value::Text(text),
+            Err(error) => Value::Chars(error.into_bytes()),
+        };
+    };
+    if bytes.is_ascii() {
+        return Value::Text(String::from_utf8(bytes).unwrap_or_default());
+    }
+    let Some((single, double)) = page_tables(page) else {
+        return Value::Chars(bytes);
+    };
+    let rune_of = |byte: u8| i32::from_le_bytes(single[usize::from(byte) * 4..usize::from(byte) * 4 + 4].try_into().unwrap_or([0; 4]));
+    let pair = |code: u16| -> Option<u32> {
+        let (mut low, mut high) = (0, double.len() / 6);
+        while low < high {
+            let middle = (low + high) / 2;
+            let entry = &double[middle * 6..middle * 6 + 6];
+            let key = u16::from_le_bytes([entry[0], entry[1]]);
+            match key.cmp(&code) {
+                std::cmp::Ordering::Equal => return Some(u32::from_le_bytes([entry[2], entry[3], entry[4], entry[5]])),
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+            }
+        }
+        None
+    };
+    let mut text = String::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let mut rune = rune_of(bytes[index]) as u32;
+        if rune_of(bytes[index]) == -1 {
+            if index + 1 == bytes.len() {
+                rune = 0xFFFD;
+            } else {
+                let code = u16::from(bytes[index + 1]) | (u16::from(bytes[index]) << 8);
+                index += 1;
+                rune = pair(code).unwrap_or(0xFFFD);
+            }
+        }
+        text.push(char::from_u32(rune).unwrap_or('\u{FFFD}'));
+        index += 1;
+    }
+    Value::Text(text)
 }
 
 /// NCHAR text: UTF-16LE of an even length, unpaired surrogates replaced (`decodeUcs2`).
