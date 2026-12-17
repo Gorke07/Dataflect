@@ -101,6 +101,8 @@ impl Limits {
         tokio::select! {
             result = tokio::time::timeout_at(self.deadline.into(), work) => result.unwrap_or_else(|_| Err(Issue::Timeout.into())),
             () = terminate => Err(Issue::Cancelled.into()),
+            // The Windows cancellation event stops the work as SIGTERM does.
+            () = crate::cancel_event::cancelled() => Err(Issue::Cancelled.into()),
         }
     }
 }

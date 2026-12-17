@@ -381,6 +381,11 @@ impl Request {
 
     /// No operation fields besides the connection.
     /// The format of an export request.
+    /// Whether the request reads SQL Server through a read-only connection.
+    pub fn sqlserver_read_only(&self) -> bool {
+        self.source.engine == "sqlserver" && self.source.read_only
+    }
+
     pub fn export_format(&self) -> Option<crate::export::Format> {
         match self.operation.as_str() {
             "native-export-csv" => Some(crate::export::Format::Csv),
@@ -528,6 +533,11 @@ impl Reply {
             change_outcome_unknown: code == "commit_unconfirmed",
             ..Self::default()
         }
+    }
+
+    /// The reply to a request the driver cannot use, outside the families with their own issue.
+    pub(crate) fn invalid() -> Self {
+        Self { error: Some("Invalid database request.".into()), ..Self::default() }
     }
 
     pub fn read_issue(issue: Issue) -> Self {

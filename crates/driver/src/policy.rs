@@ -204,19 +204,31 @@ pub(crate) fn unsafe_character(char: char) -> bool {
 }
 
 /// The machine policy's path (`currentMachineDatabasePolicy`).
-fn machine_path() -> Option<&'static str> {
+fn machine_path() -> Option<String> {
     if cfg!(target_os = "macos") {
-        Some("/Library/Application Support/Dataflect/database-policy.json")
+        Some("/Library/Application Support/Dataflect/database-policy.json".into())
     } else if cfg!(target_os = "linux") {
-        Some("/etc/dataflect/database-policy.json")
+        Some("/etc/dataflect/database-policy.json".into())
     } else {
-        None
+        windows_machine_path()
     }
+}
+
+/// `windowsSystemDatabasePolicy`: `Dataflect\database-policy.json` in ProgramData.
+#[cfg(windows)]
+fn windows_machine_path() -> Option<String> {
+    let directory = crate::win::known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramData).filter(|path| path.is_absolute())?;
+    directory.join("Dataflect").join("database-policy.json").into_os_string().into_string().ok()
+}
+
+#[cfg(not(windows))]
+fn windows_machine_path() -> Option<String> {
+    None
 }
 
 /// `currentDatabasePolicy`: the machine policy, narrowed by the supplemental one when it is configured.
 pub fn current() -> Result<Policy, Denied> {
-    let base = machine_path().ok_or(Denied).and_then(read_machine);
+    let base = machine_path().ok_or(Denied).and_then(|path| read_machine(&path));
     match std::env::var_os(SUPPLEMENTAL_ENV) {
         Some(path) => add_supplemental(base, &path),
         None => base,
@@ -231,7 +243,7 @@ fn sqlserver_machine() -> Result<Policy, Denied> {
     if let Some(path) = std::env::var_os("DATAFLECT_TEST_MACHINE_POLICY") {
         return read_file(std::path::Path::new(&path));
     }
-    machine_path().ok_or(Denied).and_then(read_machine)
+    machine_path().ok_or(Denied).and_then(|path| read_machine(&path))
 }
 
 #[cfg(all(feature = "test-machine-policy", not(debug_assertions)))]
@@ -444,12 +456,162 @@ mod files {
 #[cfg(unix)]
 use files::{read_file, read_machine};
 
-#[cfg(not(unix))]
+/// The policy files on Windows (`database_policy_windows.go`). Compiled, not run.
+#[cfg(windows)]
+mod files {
+    use std::fs::File;
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+
+    use windows::Win32::Foundation::HANDLE;
+
+    use super::{Denied, LIMIT, Policy, decode};
+    use crate::win;
+
+    /// `openDatabasePolicyFile`.
+    fn open_file(path: &Path) -> Result<File, Denied> {
+        let handle =
+            win::create(path, win::GENERIC_READ, win::SHARE_READ | win::SHARE_WRITE | win::SHARE_DELETE, win::OPEN_EXISTING, false).map_err(|_| Denied)?;
+        let info = win::information(handle.0).ok_or(Denied)?;
+        if info.dwFileAttributes & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(Denied);
+        }
+        Ok(handle.into_file())
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Scope {
+        DriveRoot,
+        Parent,
+        Directory,
+        File,
+    }
+
+    /// `openMachinePolicyWindowsObject`: `Ok(None)` when it does not exist.
+    fn open_object(path: &Path, scope: Scope) -> Result<Option<win::Handle>, Denied> {
+        let directory = scope != Scope::File;
+        let access = match scope {
+            Scope::File => win::GENERIC_READ,
+            Scope::DriveRoot => win::FILE_READ_ATTRIBUTES,
+            // Listing access makes the directory handle take part in delete-sharing checks.
+            Scope::Parent | Scope::Directory => win::FILE_LIST_DIRECTORY | win::FILE_READ_ATTRIBUTES | win::READ_CONTROL,
+        };
+        // Parent handles are held without delete sharing while the descendant is opened.
+        let handle = match win::create(path, access, win::SHARE_READ | win::SHARE_WRITE, win::OPEN_EXISTING, directory) {
+            Ok(handle) => handle,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(1168) => return Ok(None),
+            Err(_) => return Err(Denied),
+        };
+        let info = win::information(handle.0).ok_or(Denied)?;
+        if !win::plain(&info, directory, false) || scope != Scope::DriveRoot && !trusted(handle.0, scope == Scope::Parent) {
+            return Err(Denied);
+        }
+        Ok(Some(handle))
+    }
+
+    /// `trustedMachinePolicyWindowsACL`: owned by an administrator, and no one else may remove or replace it.
+    fn trusted(handle: HANDLE, parent_only: bool) -> bool {
+        // Mirror the installer: ProgramData can allow unrelated child creation but cannot grant users rights that
+        // remove or replace Dataflect.
+        let forbidden = if parent_only { 0x500d_0040 } else { 0x500d_0040 | 0x116 };
+        win::Descriptor::of(handle).is_some_and(|descriptor| descriptor.trusted(&win::administrator, forbidden, false))
+    }
+
+    /// `openMachineDatabasePolicyFile`: from the drive root down, each directory trusted and held open. A missing
+    /// Dataflect directory or file means there is no machine policy.
+    fn open_machine(path: &Path) -> Result<Option<File>, Denied> {
+        if !win::fixed_drive_of(path) {
+            return Err(Denied);
+        }
+        let directory = win::parent(path);
+        let mut ancestors: Vec<PathBuf> = Vec::new();
+        let mut current = win::parent(&directory);
+        loop {
+            ancestors.push(current.clone());
+            let next = win::parent(&current);
+            if next == current {
+                break;
+            }
+            current = next;
+        }
+        let mut held = Vec::new();
+        for (index, ancestor) in ancestors.iter().enumerate().rev() {
+            let scope = if index == ancestors.len() - 1 { Scope::DriveRoot } else { Scope::Parent };
+            held.push(open_object(ancestor, scope)?.ok_or(Denied)?);
+        }
+        let Some(dataflect) = open_object(&directory, Scope::Directory)? else { return Ok(None) };
+        held.push(dataflect);
+        let file = open_object(path, Scope::File)?;
+        drop(held);
+        Ok(file.map(win::Handle::into_file))
+    }
+
+    fn modified(metadata: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+        metadata.modified().ok()
+    }
+
+    /// `readOpenedDatabasePolicy`.
+    fn read_opened(path: &Path, mut file: File, opened: &std::fs::Metadata) -> Result<Policy, Denied> {
+        let mut data = Vec::new();
+        (&mut file).take(LIMIT as u64 + 1).read_to_end(&mut data).map_err(|_| Denied)?;
+        let after = file.metadata().map_err(|_| Denied)?;
+        if after.len() != opened.len() || data.len() as u64 != after.len() || modified(&after) != modified(opened) || modified(opened).is_none() {
+            return Err(Denied);
+        }
+        let policy = decode(&data)?;
+        let current = open_file(path)?;
+        let reached = current.metadata().map_err(|_| Denied)?;
+        let same = win::identity(&file).is_some() && win::identity(&file) == win::identity(&current);
+        if !reached.is_file() || !same || opened.len() != reached.len() || modified(opened) != modified(&reached) {
+            return Err(Denied);
+        }
+        Ok(policy)
+    }
+
+    /// `readMachineDatabasePolicyFile`.
+    pub fn read_machine(path: &str) -> Result<Policy, Denied> {
+        let path = Path::new(path);
+        if !path.is_absolute() {
+            return Err(Denied);
+        }
+        let path: PathBuf = path.components().collect();
+        let Some(file) = open_machine(&path)? else { return Ok(Policy::default()) };
+        let opened = file.metadata().map_err(|_| Denied)?;
+        if !opened.is_file() || opened.len() > LIMIT as u64 {
+            return Err(Denied);
+        }
+        read_opened(&path, file, &opened)
+    }
+
+    /// `readDatabasePolicyFile` for a required file.
+    pub fn read_file(path: &Path) -> Result<Policy, Denied> {
+        if !path.is_absolute() {
+            return Err(Denied);
+        }
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| Denied)?;
+        if !metadata.is_file() || metadata.len() > LIMIT as u64 {
+            return Err(Denied);
+        }
+        // `os.SameFile` with the link's own metadata: the path, opened without following it, names the file.
+        let named = open_file(path)?;
+        let file = open_file(path)?;
+        let opened = file.metadata().map_err(|_| Denied)?;
+        if !opened.is_file() || win::identity(&named).is_none() || win::identity(&named) != win::identity(&file) {
+            return Err(Denied);
+        }
+        read_opened(path, file, &opened)
+    }
+}
+
+#[cfg(windows)]
+use files::{read_file, read_machine};
+
+#[cfg(not(any(unix, windows)))]
 fn read_machine(_: &str) -> Result<Policy, Denied> {
     Err(Denied)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn read_file(_: &std::path::Path) -> Result<Policy, Denied> {
     Err(Denied)
 }

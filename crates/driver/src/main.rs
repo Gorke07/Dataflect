@@ -10,6 +10,7 @@
 //! before: see [`delegate`].
 
 mod browse;
+mod cancel_event;
 mod catalog_sql;
 mod changes;
 mod data;
@@ -55,6 +56,8 @@ mod tds;
 mod tls;
 mod transfer;
 mod values;
+#[cfg(windows)]
+mod win;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -69,7 +72,6 @@ const NATIVE_PROTOCOL_PREFIX: &str = "--native-protocol";
 /// The largest request an operation answered here reads, as the Go driver's default.
 const REQUEST_LIMIT: usize = 512 * 1024;
 /// Windows: the named event the app signals to cancel a recovery read.
-const RECOVERY_CANCEL_EVENT_ENV: &str = "DATAFLECT_DATABASE_RECOVERY_CANCEL_EVENT";
 
 fn capabilities_reply() -> String {
     format!("{{\"component\":\"dataflect-database-driver\",\"native_protocol\":{NATIVE_PROTOCOL_VERSION}}}\n")
@@ -100,10 +102,6 @@ fn main() -> ExitCode {
         (Some(flag), Some(operation)) if args.len() == 2 && flag == native_protocol_flag() => operation,
         _ => return delegate::exec(&args),
     };
-    // On Windows the app can hand over a cancellation event that the Go build negotiates before the request.
-    if std::env::var_os(RECOVERY_CANCEL_EVENT_ENV).is_some() {
-        return delegate::exec(&args);
-    }
     // PostgreSQL backups and restores read their own input after the banner.
     #[cfg(unix)]
     if [recovery::BACKUP, recovery::RESTORE, recovery::MYSQL_BACKUP, recovery::MYSQL_RESTORE].contains(&operation) {
@@ -116,25 +114,54 @@ fn main() -> ExitCode {
     if !request::answered_here(operation) {
         return delegate::exec(&args);
     }
+    // On Windows the app can hand over a cancellation event for queries, plans and exports, opened before the banner.
+    let export = operation == "native-export-csv" || operation == "native-export-jsonl";
+    if (operation == "query" || operation == "explain" || export) && cancel_event::negotiate().is_err() {
+        return ExitCode::FAILURE;
+    }
     // The app reads the banner before it writes the request.
     let banner = native_protocol_banner();
     if write_stdout(banner.as_bytes()) != ExitCode::SUCCESS {
         return ExitCode::FAILURE;
     }
-    let mut input = Vec::new();
+    if cancel_event::negotiated() && write_stdout(cancel_event::ACKNOWLEDGEMENT.as_bytes()) != ExitCode::SUCCESS {
+        return ExitCode::FAILURE;
+    }
     let limit = match operation {
         "native-import-inspect" | "native-import-preview" | "native-import-apply" => import::REQUEST_LIMIT,
         "native-data-transfer" => transfer::REQUEST_LIMIT,
         _ => REQUEST_LIMIT,
     };
-    let read = std::io::stdin().lock().take(limit as u64 + 1).read_to_end(&mut input);
-    if read.is_err() || input.len() > limit {
+    let input = match cancel_event::read_input(limit) {
+        Some(Ok(input)) => input,
+        Some(Err(_)) => Vec::new(),
+        // A cancelled export ends with its status; any other request replies that it was cancelled.
+        None if export => return ExitCode::FAILURE,
+        None => return reply_line(&request::Reply::read_issue(issue::Issue::Cancelled)),
+    };
+    if input.len() > limit {
         return delegate::after_banner(&args, &input, banner.as_bytes());
     }
-    match Request::parse(operation, &input) {
+    let parsed = Request::parse(operation, &input);
+    if cancel_event::negotiated() && !export {
+        if cancel_event::is_cancelled() {
+            return reply_line(&request::Reply::read_issue(issue::Issue::Cancelled));
+        }
+        // The event is only for SQL Server's read-only queries: never run another query with it.
+        if !parsed.as_ref().is_some_and(|request| request.sqlserver_read_only()) {
+            return reply_line(&request::Reply::invalid());
+        }
+    }
+    match parsed {
         Some(request) => answer(&request),
         None => delegate::after_banner(&args, &input, banner.as_bytes()),
     }
+}
+
+fn reply_line(reply: &request::Reply) -> ExitCode {
+    let Ok(mut line) = json::go_encode(reply) else { return ExitCode::FAILURE };
+    line.push('\n');
+    write_stdout(line.as_bytes())
 }
 
 /// A SQL Server edit after the banner.
@@ -176,10 +203,12 @@ fn answer(request: &Request) -> ExitCode {
             Err(export::Exit::Failure) => ExitCode::FAILURE,
         };
     }
-    let reply = runtime.block_on(request::run(request));
-    let Ok(mut line) = json::go_encode(&reply) else { return ExitCode::FAILURE };
-    line.push('\n');
-    write_stdout(line.as_bytes())
+    let mut reply = runtime.block_on(request::run(request));
+    // `execute`'s error becomes the event's cancellation once it fired.
+    if cancel_event::is_cancelled() {
+        reply = request::Reply::read_issue(issue::Issue::Cancelled);
+    }
+    reply_line(&reply)
 }
 
 fn write_stdout(bytes: &[u8]) -> ExitCode {

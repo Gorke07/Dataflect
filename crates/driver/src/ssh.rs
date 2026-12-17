@@ -13,7 +13,30 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::source::Source;
 
-const EXECUTABLE: &str = "/usr/bin/ssh";
+/// `systemOpenSSH`: the system OpenSSH client and the environment it needs, if this platform has one.
+#[cfg(unix)]
+fn system_open_ssh() -> Option<(std::path::PathBuf, Vec<(&'static str, std::ffi::OsString)>)> {
+    (cfg!(target_os = "macos") || cfg!(target_os = "linux")).then(|| ("/usr/bin/ssh".into(), Vec::new()))
+}
+
+/// `systemOpenSSH` on Windows: `OpenSSH\ssh.exe` in the system directory. Compiled, not run.
+#[cfg(windows)]
+fn system_open_ssh() -> Option<(std::path::PathBuf, Vec<(&'static str, std::ffi::OsString)>)> {
+    use windows::Win32::UI::Shell::{FOLDERID_Profile, FOLDERID_ProgramData};
+    let system = crate::win::system_directory()?;
+    let root = crate::win::windows_directory()?;
+    let profile = crate::win::known_folder(&FOLDERID_Profile).filter(|path| path.is_absolute())?;
+    let mut environment = vec![("SystemRoot", root.into_os_string()), ("USERPROFILE", profile.into_os_string())];
+    if let Some(data) = crate::win::known_folder(&FOLDERID_ProgramData).filter(|path| path.is_absolute()) {
+        environment.push(("ProgramData", data.into_os_string()));
+    }
+    Some((system.join("OpenSSH").join("ssh.exe"), environment))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn system_open_ssh() -> Option<(std::path::PathBuf, Vec<(&'static str, std::ffi::OsString)>)> {
+    None
+}
 const CONFIG_ENV: &str = "DATAFLECT_SSH_CONFIG";
 
 /// The SSH issue of a reply (`sshIssue`).
@@ -63,13 +86,15 @@ pub(crate) fn valid_alias(alias: &str) -> bool {
         && alias.bytes().enumerate().all(|(index, byte)| byte.is_ascii_alphanumeric() || (index > 0 && matches!(byte, b'.' | b'_' | b'-')))
 }
 
-fn regular_file(path: &str) -> bool {
+fn regular_file(path: impl AsRef<std::path::Path>) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 /// A checked bastion for one database endpoint (`sshBastion`).
 #[derive(Debug, Clone)]
 pub struct Bastion {
+    executable: std::path::PathBuf,
+    environment: Vec<(&'static str, std::ffi::OsString)>,
     config: Option<String>,
     alias: String,
     endpoint: String,
@@ -85,9 +110,9 @@ impl Bastion {
         if source.local_plaintext == Some(true) {
             return Err(SshIssue::TlsRequired);
         }
-        if !regular_file(EXECUTABLE) {
+        let Some((executable, environment)) = system_open_ssh().filter(|(executable, _)| regular_file(executable)) else {
             return Err(SshIssue::ClientUnavailable);
-        }
+        };
         let config = std::env::var(CONFIG_ENV).ok().filter(|config| !config.is_empty());
         if let Some(config) = &config
             && (!std::path::Path::new(config).is_absolute() || !regular_file(config))
@@ -96,7 +121,7 @@ impl Bastion {
         }
         // `net.JoinHostPort`: an IPv6 address in brackets.
         let endpoint = if source.host.contains(':') { format!("[{}]:{}", source.host, source.port) } else { format!("{}:{}", source.host, source.port) };
-        Ok(Some(Self { config, alias: alias.to_owned(), endpoint }))
+        Ok(Some(Self { executable, environment, config, alias: alias.to_owned(), endpoint }))
     }
 
     /// The OpenSSH arguments (`sshBastion.arguments`).
@@ -143,18 +168,25 @@ impl Bastion {
     /// Start one forwarding (`sshBastion.dial`). Its stderr is dropped: aliases, host keys and OpenSSH errors never
     /// reach the reply.
     pub fn dial(&self) -> Result<Forward, SshIssue> {
-        let mut command = Command::new(EXECUTABLE);
+        let mut command = Command::new(&self.executable);
         command
             .args(self.arguments())
-            .current_dir("/usr/bin")
+            .current_dir(self.executable.parent().unwrap_or(std::path::Path::new("/")))
             .env_clear()
             .env("LC_ALL", "C")
+            .envs(self.environment.iter().map(|(name, value)| (*name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
         if let Some(agent) = std::env::var_os("SSH_AUTH_SOCK").filter(|agent| std::path::Path::new(agent).is_absolute()) {
             command.env("SSH_AUTH_SOCK", agent);
+        }
+        #[cfg(windows)]
+        {
+            // `startSSHProcess`: join the kill-on-close job before any child starts, and open no console window.
+            crate::win::contain_process_tree().map_err(|_| SshIssue::ClientUnavailable)?;
+            command.creation_flags(crate::win::CREATE_NO_WINDOW);
         }
         let mut child = command.spawn().map_err(|_| SshIssue::ClientUnavailable)?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err(SshIssue::ClientUnavailable) };
@@ -254,7 +286,13 @@ mod tests {
 
     #[test]
     fn arguments_end_with_the_forwarding() {
-        let bastion = Bastion { config: Some("/tmp/c".into()), alias: "jump".into(), endpoint: "[::1]:5432".into() };
+        let bastion = Bastion {
+            executable: "/usr/bin/ssh".into(),
+            environment: Vec::new(),
+            config: Some("/tmp/c".into()),
+            alias: "jump".into(),
+            endpoint: "[::1]:5432".into(),
+        };
         let args = bastion.arguments();
         assert_eq!(&args[args.len() - 6..], ["-F", "/tmp/c", "-W", "[::1]:5432", "--", "jump"]);
         assert!(args.contains(&"StrictHostKeyChecking=yes".to_owned()));
