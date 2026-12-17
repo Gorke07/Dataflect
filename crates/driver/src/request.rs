@@ -262,7 +262,11 @@ impl Request {
                     }
             }
             "native-data-snapshot" => {
-                self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
+                (self.native_postgres() || self.native_mysql())
+                    && self.sql.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.object.is_some()
             }
             "lookup-object" => {
                 (self.native_postgres() || self.native_mysql())

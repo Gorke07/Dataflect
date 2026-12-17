@@ -295,7 +295,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `open-object` | P M S | P, M (salt okunur) |
 | `query`, `explain` | P M S | P, M (salt okunur) |
 | `native-schema-names`, `native-schema-snapshot` | P M S | P, M (salt okunur) |
-| `native-data-snapshot` | P M | P (salt okunur) |
+| `native-data-snapshot` | P M | P, M (salt okunur) |
 | `relation-structure`, `object-relationships` | P M S | P, M (salt okunur) |
 | `diagnose-query` | P M S | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der) |
 | `native-query-script` | P M S | P, M (salt okunur) |
@@ -402,6 +402,10 @@ biçimler:
   `SHOW CREATE TABLE` doğrulaması (parmak izi `AUTO_INCREMENT=` olmadan), `SHOW INDEX` ile birincil anahtar sırası,
   sütun ekleme kanıtı (`mysqlAppendProof`) ve dizin kanıtı (`definitions` dahil) ile `STATISTICS` karşılaştırması
   Go ile aynı; `ANSI_QUOTES` ve `NO_BACKSLASH_ESCAPES` oturumları da denendi.
+- **MySQL `native-data-snapshot`: bitti.** InnoDB tablosu, görünürlük ve sütun doğrulaması, `SHOW INDEX` birincil
+  anahtarı, UTC oturumunda ikili protokolle okunan değerlerin parmak izleri (işaretsiz BIGINT, FLOAT'ın 32 bit
+  gösterimi, BIT ve ikili sütunlar), `CREATE_TIME` ve `AUTO_INCREMENT=` olmadan tanım ile düzen özeti; silme desteği
+  yalnızca MySQL'de ve InnoDB sözlüğünde gelen yabancı anahtar yoksa. Go ile aynı.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

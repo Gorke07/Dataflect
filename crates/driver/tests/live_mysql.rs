@@ -1008,3 +1008,77 @@ fn mysql_schema_snapshots_match_the_go_driver() {
 fn mariadb_schema_snapshots_match_the_go_driver() {
     schema_snapshots_match(Flavor::MariaDb);
 }
+
+fn data_snapshots_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(TYPES_FIXTURE);
+    server.sql(
+        "CREATE TABLE app.keyed (
+           id bigint unsigned PRIMARY KEY, tiny tinyint, flag tinyint(1), small smallint unsigned, f float, d double,
+           price decimal(12,4), name varchar(30), body text, raw varbinary(20), blobby blob, bits bit(10), born date,
+           seen datetime(3), stamp timestamp(6) NULL, span time(2), doc json, kind enum('a','b'), tags set('x','y'));
+         INSERT INTO app.keyed VALUES
+           (18446744073709551615, -128, 1, 65535, 3.14159, 2.718281828459045, -12.5000, 'é ünicode', REPEAT('t', 50), 0x00ff10, 0xdeadbeef, b'1010101010',
+            '2024-02-29', '2024-02-29 12:34:56.789', '2024-01-02 03:04:05.123456', '-12:34:56.78', '{\"a\": [1, 2]}', 'b', 'x,y'),
+           (1, NULL, NULL, NULL, 1e-7, 1e300, 0, '', NULL, '', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+           (2, 0, 0, 0, 100000, 1234567.5, 99999999.9999, 'x', 'y', 0x01, 0x02, b'0', '0001-01-01', '9999-12-31 23:59:59', NULL, '838:59:59', 'null', 'a', '');
+         CREATE TABLE app.composite (a int, b varchar(10), v int, PRIMARY KEY (b, a));
+         INSERT INTO app.composite VALUES (1, 'x', 1), (2, 'x', 2), (1, 'y', 3);
+         CREATE TABLE app.nokey (a int);
+         CREATE TABLE app.floatkey (f float PRIMARY KEY);
+         CREATE TABLE app.yearly (id int PRIMARY KEY, y year);
+         CREATE TABLE app.myisam (id int PRIMARY KEY) ENGINE=MyISAM;
+         CREATE TABLE app.parent (id int PRIMARY KEY);
+         CREATE TABLE app.child (id int PRIMARY KEY, p int, FOREIGN KEY (p) REFERENCES app.parent (id));
+         CREATE TABLE app.big (id int PRIMARY KEY, body longtext);
+         INSERT INTO app.big VALUES (1, REPEAT('x', 1048577));
+         CREATE VIEW app.v AS SELECT id FROM app.parent;
+         CREATE USER 'narrow'@'%' IDENTIFIED BY 'secret'; GRANT SELECT (a, b) ON app.composite TO 'narrow'@'%';
+         CREATE USER 'tabled'@'%' IDENTIFIED BY 'secret'; GRANT SELECT ON app.composite TO 'tabled'@'%';
+         CREATE USER 'wide'@'%' IDENTIFIED BY 'secret'; GRANT SELECT ON app.* TO 'wide'@'%'; GRANT PROCESS ON *.* TO 'wide'@'%';",
+    );
+    let object = |name: &str, kind: &str| serde_json::json!({"schema": "app", "name": name, "kind": kind});
+    let snapshot = |user: &str, item: serde_json::Value| {
+        let mut source = server.source();
+        source["user"] = user.into();
+        same_reply("native-data-snapshot", serde_json::json!({"operation": "native-data-snapshot", "source": source, "object": item}))
+    };
+    let Some(keyed) = snapshot("app", object("keyed", "table")) else { return };
+    assert_eq!(keyed["native_data_snapshot"]["rows"].as_array().map(Vec::len), Some(3), "{keyed}");
+    let types = snapshot("app", object("types", "table")).unwrap();
+    assert!(types["native_data_snapshot"].is_object() || types["native_data_issue"].is_object(), "{types}");
+    for (user, item) in [
+        ("app", object("composite", "table")),
+        ("app", object("nokey", "table")),
+        ("app", object("floatkey", "table")),
+        ("app", object("yearly", "table")),
+        ("app", object("myisam", "table")),
+        ("app", object("parent", "table")),
+        ("app", object("child", "table")),
+        ("app", object("big", "table")),
+        ("app", object("v", "table")),
+        ("app", object("v", "view")),
+        ("app", object("missing", "table")),
+        ("narrow", object("composite", "table")),
+        ("tabled", object("composite", "table")),
+    ] {
+        let answer = snapshot(user, item.clone()).unwrap();
+        assert!(answer["native_data_snapshot"].is_object() || answer["native_data_issue"].is_object(), "{user} {item}: {answer}");
+    }
+    // With the InnoDB dictionary readable, MySQL offers deletions unless another table references the rows.
+    let deletable = |name: &str| snapshot("wide", object(name, "table")).unwrap()["native_data_snapshot"]["deletion_supported"].clone();
+    let (composite, parent) = (deletable("composite"), deletable("parent"));
+    if flavor == Flavor::MySql {
+        assert_eq!((composite, parent), (serde_json::json!(true), serde_json::json!(false)));
+    }
+}
+
+#[test]
+fn mysql_data_snapshots_match_the_go_driver() {
+    data_snapshots_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_data_snapshots_match_the_go_driver() {
+    data_snapshots_match(Flavor::MariaDb);
+}

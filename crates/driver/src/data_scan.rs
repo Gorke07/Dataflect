@@ -366,7 +366,7 @@ pub async fn scan(source: &Source, object: &Object, input: &ScanInput) -> Result
         let client = &session.client;
         client.batch_execute("begin isolation level repeatable read read only").await.map_err(data::unavailable)?;
         let continuing = input.shape.is_some();
-        let (columns, primary) = match data::inventory(client, object).await.and_then(|(catalog, key)| data::data_columns(&catalog, &key)) {
+        let (columns, primary) = match data::inventory(client, object).await.and_then(|(catalog, key)| data::data_columns(&catalog, &key, false)) {
             Ok(inventory) => inventory,
             Err(DataIssue::UnsupportedKey | DataIssue::UnsupportedType | DataIssue::Limit) if continuing => return Err(DataIssue::Stale),
             Err(issue) => return Err(issue),
@@ -506,7 +506,7 @@ pub async fn probe(source: &Source, object: &Object, input: &ProbeInput) -> Resu
     postgres::with_session(source, data::BUDGET, async |session| {
         let client = &session.client;
         client.batch_execute("begin isolation level repeatable read read only").await.map_err(data::unavailable)?;
-        let (columns, primary) = match data::inventory(client, object).await.and_then(|(catalog, key)| data::data_columns(&catalog, &key)) {
+        let (columns, primary) = match data::inventory(client, object).await.and_then(|(catalog, key)| data::data_columns(&catalog, &key, false)) {
             Ok(inventory) => inventory,
             Err(DataIssue::UnsupportedKey | DataIssue::UnsupportedType) => return Err(DataIssue::Stale),
             Err(issue) => return Err(issue),

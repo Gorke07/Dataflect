@@ -16,13 +16,13 @@ use crate::values::{Value, binary_preview};
 /// The budget of a data snapshot (`operationTimeout`).
 pub(crate) const BUDGET: Duration = Duration::from_secs(30);
 pub(crate) const MAX_ROWS: usize = 10_000;
-const MAX_COLUMNS: usize = 128;
+pub(crate) const MAX_COLUMNS: usize = 128;
 /// The encoded reply limit (`nativeDataOutputLimit`).
-const OUTPUT_LIMIT: usize = 32 << 20;
+pub(crate) const OUTPUT_LIMIT: usize = 32 << 20;
 /// The largest value of one cell (`nativeDataMaxCellBytes`).
-const MAX_CELL_BYTES: usize = 1 << 20;
+pub(crate) const MAX_CELL_BYTES: usize = 1 << 20;
 /// The value bytes one snapshot may read (`nativeDataRawLimit`).
-const RAW_LIMIT: usize = 128 << 20;
+pub(crate) const RAW_LIMIT: usize = 128 << 20;
 const IDENTIFIER_LIMIT: usize = 512;
 
 /// A data snapshot failure (`nativeDataIssue`).
@@ -89,10 +89,10 @@ impl Failure for DataIssue {
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
     #[serde(skip_serializing_if = "String::is_empty")]
-    layout_revision: String,
-    columns: Vec<DataColumn>,
-    rows: Vec<DataRow>,
-    deletion_supported: bool,
+    pub(crate) layout_revision: String,
+    pub(crate) columns: Vec<DataColumn>,
+    pub(crate) rows: Vec<DataRow>,
+    pub(crate) deletion_supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,7 +107,7 @@ pub(crate) struct DataColumn {
 pub(crate) struct DataRow {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) revision: String,
-    key: Vec<String>,
+    pub(crate) key: Vec<String>,
     pub(crate) cells: Vec<Cell>,
 }
 
@@ -143,6 +143,17 @@ fn display(text: &str) -> Value {
 
 /// Go's `strconv.FormatFloat(n, 'g', -1, 64)`: the shortest digits, with an exponent below 1e-4 or from 1e6 on.
 pub(crate) fn format_g(number: f64) -> String {
+    let scientific = format!("{number:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if number == 0.0 || (-4..6).contains(&exponent) {
+        return format!("{number}");
+    }
+    format!("{mantissa}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs())
+}
+
+/// Go's `strconv.FormatFloat(float64(n), 'g', -1, 32)`: the shortest digits that read back as the same `f32`.
+pub(crate) fn format_g32(number: f32) -> String {
     let scientific = format!("{number:e}");
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
@@ -265,9 +276,33 @@ fn fingerprint(kind: &str, oid: u32, raw: Option<&[u8]>) -> Result<(Cell, usize)
     Ok((Cell { digest: digest(kind, identity.as_bytes()), display: display(&text) }, size))
 }
 
-/// `nativeDataKind` for PostgreSQL, from the type without modifiers.
-fn kind_of(comparison_type: &str) -> &'static str {
+/// [`fingerprint`] of a value as go-sql-driver's binary protocol hands it over (`nativeDataCellFingerprint`).
+pub(crate) fn fingerprint_value(kind: &str, value: &crate::mysql::Value) -> Result<(Cell, usize), DataIssue> {
+    use crate::mysql::Value;
+    let bad = DataIssue::UnsupportedType;
+    match (kind, value) {
+        (_, Value::Null) => fingerprint(kind, 0, None),
+        ("binary", Value::Bytes(bytes)) => fingerprint(kind, 17, Some(bytes)),
+        ("float", Value::Float32(number)) => float_cell(f64::from(*number), format_g32(*number)),
+        ("float", Value::Float64(number)) => float_cell(*number, format_g(*number)),
+        ("integer", Value::Int(number)) => fingerprint(kind, 0, Some(number.to_string().as_bytes())),
+        ("binary" | "float" | "boolean", _) | (_, Value::Int(_) | Value::Float32(_) | Value::Float64(_)) => Err(bad),
+        (_, Value::Bytes(bytes)) => fingerprint(kind, 0, Some(bytes)),
+    }
+}
+
+fn float_cell(number: f64, display: String) -> Result<(Cell, usize), DataIssue> {
+    if !number.is_finite() {
+        return Err(DataIssue::UnsupportedType);
+    }
+    let payload = number.to_bits().to_be_bytes();
+    Ok((Cell { digest: digest("float", &payload), display: Value { kind: "text", text: display } }, payload.len()))
+}
+
+/// `nativeDataKind`, from the type without modifiers; MySQL's BIT is binary.
+fn kind_of(comparison_type: &str, mysql: bool) -> &'static str {
     match comparison_type.to_uppercase().as_str() {
+        "BIT" if mysql => "binary",
         "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INTEGER" | "INT" | "BIGINT" => "integer",
         "REAL" | "FLOAT" | "DOUBLE" | "DOUBLE PRECISION" => "float",
         "BYTEA" | "BINARY" | "VARBINARY" | "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" => "binary",
@@ -298,14 +333,14 @@ pub(crate) fn qualified(object: &Object) -> String {
 
 /// A catalog column (`column` as `readNativeDataColumns` fills it).
 pub(crate) struct CatalogColumn {
-    name: String,
-    data_type: String,
-    comparison_type: String,
-    nullable: String,
+    pub(crate) name: String,
+    pub(crate) data_type: String,
+    pub(crate) comparison_type: String,
+    pub(crate) nullable: String,
 }
 
 /// `nativeDataColumns`: the snapshot columns and the position of each key column.
-pub(crate) fn data_columns(columns: &[CatalogColumn], key: &[String]) -> Result<(Vec<DataColumn>, Vec<usize>), DataIssue> {
+pub(crate) fn data_columns(columns: &[CatalogColumn], key: &[String], mysql: bool) -> Result<(Vec<DataColumn>, Vec<usize>), DataIssue> {
     if columns.len() > MAX_COLUMNS {
         return Err(DataIssue::Limit);
     }
@@ -328,7 +363,7 @@ pub(crate) fn data_columns(columns: &[CatalogColumn], key: &[String]) -> Result<
         {
             return Err(DataIssue::TargetUnavailable);
         }
-        let kind = kind_of(&column.comparison_type);
+        let kind = kind_of(&column.comparison_type, mysql);
         let ordinal = key.iter().position(|name| *name == column.name).map_or(0, |position| position + 1);
         if ordinal != 0 {
             if kind.is_empty() || kind == "float" || kind == "json" || !column.nullable.eq_ignore_ascii_case("no") {
@@ -367,7 +402,7 @@ pub(crate) fn select(object: &Object, columns: &[DataColumn]) -> String {
 }
 
 /// `nativeDataRowRevision`: the digest of name and digest pairs in name order.
-fn row_revision(columns: &[DataColumn], cells: &[Cell], order: &[usize]) -> String {
+pub(crate) fn row_revision(columns: &[DataColumn], cells: &[Cell], order: &[usize]) -> String {
     let mut payload = Vec::new();
     for &index in order {
         payload.extend_from_slice(columns[index].name.as_bytes());
@@ -589,9 +624,9 @@ fn is_zero(port: &u16) -> bool {
 /// Go's `sql.NullString`, which encodes as its fields.
 #[derive(Serialize)]
 #[allow(non_snake_case)]
-struct NullString {
-    String: String,
-    Valid: bool,
+pub(crate) struct NullString {
+    pub(crate) String: String,
+    pub(crate) Valid: bool,
 }
 
 /// `nativeDataLayout`: a digest of the connection, the relation's identity, its catalog shape and the columns, or
@@ -599,8 +634,11 @@ struct NullString {
 pub(crate) async fn layout(client: &Client, source: &Source, object: &Object, columns: &[DataColumn]) -> Option<String> {
     let (_, rows) = raw_rows(client, LAYOUT, &[&object.schema, &object.name]).await.ok()?;
     let row = rows.first()?;
-    let physical = text(row, 0);
-    let definition = text(row, 1)?;
+    layout_digest(source, object, text(row, 0), &text(row, 1)?, columns)
+}
+
+/// The digest of a relation's layout, from its physical identity and catalog shape.
+pub(crate) fn layout_digest(source: &Source, object: &Object, physical: Option<String>, definition: &str, columns: &[DataColumn]) -> Option<String> {
     if definition.len() > 1 << 20 {
         return None;
     }
@@ -617,7 +655,7 @@ pub(crate) async fn layout(client: &Client, source: &Source, object: &Object, co
         Source: LayoutSource::of(source, false),
         Object: object,
         Physical: NullString { Valid: physical.is_some(), String: physical.unwrap_or_default() },
-        Definition: &definition,
+        Definition: definition,
         Columns: columns,
     })
     .ok()?;
@@ -664,8 +702,8 @@ pub(crate) async fn mutating_delete_cascades(client: &Client, object: &Object) -
 }
 
 #[derive(Serialize)]
-struct DataReply<'a> {
-    native_data_snapshot: &'a Snapshot,
+pub(crate) struct DataReply<'a> {
+    pub(crate) native_data_snapshot: &'a Snapshot,
 }
 
 /// `native-data-snapshot` for a table of the connection.
@@ -673,11 +711,14 @@ pub async fn data_snapshot(source: &Source, object: &Object) -> Result<Snapshot,
     if object.kind != "table" || !valid_identifier(&object.schema) || !valid_identifier(&object.name) {
         return Err(DataIssue::InvalidRequest);
     }
+    if source.engine == "mysql" {
+        return crate::mysql_data::data_snapshot(source, object).await;
+    }
     postgres::with_session(source, BUDGET, async |session| {
         let client = &session.client;
         client.batch_execute("begin isolation level repeatable read read only").await.map_err(unavailable)?;
         let (catalog, key) = inventory(client, object).await?;
-        let (columns, primary) = data_columns(&catalog, &key)?;
+        let (columns, primary) = data_columns(&catalog, &key, false)?;
         let rows = collect_rows(client, object, &columns, &primary).await?;
         let mut snapshot = Snapshot { layout_revision: String::new(), columns, rows, deletion_supported: false };
         snapshot.layout_revision = layout(client, source, object, &snapshot.columns).await.unwrap_or_default();
@@ -781,22 +822,22 @@ mod tests {
         };
         let columns = || vec![column("id", "integer", "NO"), column("note", "text", "YES"), column("tenant", "integer", "NO")];
         let declared = vec!["tenant".to_owned(), "id".to_owned()];
-        let (shape, key) = data_columns(&columns(), &declared).unwrap();
+        let (shape, key) = data_columns(&columns(), &declared, false).unwrap();
         assert_eq!(key, [2, 0]);
         assert_eq!([shape[0].primary_key, shape[1].primary_key, shape[2].primary_key], [2, 0, 1]);
         for unavailable in [vec![], vec!["tenant", "missing"], vec!["tenant", "tenant"], vec!["tenant", "note"]] {
             let unavailable: Vec<String> = unavailable.into_iter().map(String::from).collect();
-            assert_eq!(data_columns(&columns(), &unavailable).unwrap_err(), DataIssue::UnsupportedKey, "{unavailable:?}");
+            assert_eq!(data_columns(&columns(), &unavailable, false).unwrap_err(), DataIssue::UnsupportedKey, "{unavailable:?}");
         }
         for kind in ["double precision", "json", "inet"] {
             let mut modified = columns();
             modified[0] = column("id", kind, "NO");
-            assert_eq!(data_columns(&modified, &declared).unwrap_err(), DataIssue::UnsupportedKey, "{kind}");
+            assert_eq!(data_columns(&modified, &declared, false).unwrap_err(), DataIssue::UnsupportedKey, "{kind}");
         }
         let mut odd = columns();
         odd[1] = column("note", "inet", "YES");
-        assert_eq!(data_columns(&odd, &declared).unwrap_err(), DataIssue::UnsupportedType);
+        assert_eq!(data_columns(&odd, &declared, false).unwrap_err(), DataIssue::UnsupportedType);
         let wide: Vec<CatalogColumn> = (0..=MAX_COLUMNS).map(|index| column(&format!("c{index}"), "integer", "NO")).collect();
-        assert_eq!(data_columns(&wide, &declared).unwrap_err(), DataIssue::Limit);
+        assert_eq!(data_columns(&wide, &declared, false).unwrap_err(), DataIssue::Limit);
     }
 }

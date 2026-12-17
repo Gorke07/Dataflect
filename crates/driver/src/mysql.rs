@@ -1874,8 +1874,18 @@ pub(crate) async fn with_conn_limits<T>(
     run_conn(source, budget, deadline, sigterm, async |conn: &mut Conn| work(conn).await.map_err(Issue::from)).await
 }
 
+/// An operation's error that a failed MySQL call converts into, and that says how a failed connection is reported.
+pub(crate) trait ConnFailure: crate::postgres::Failure + From<Error> {
+    fn connect_failed_mysql(error: Error) -> Self {
+        Self::from(error)
+    }
+}
+
+impl ConnFailure for Issue {}
+impl ConnFailure for crate::schema::SchemaError {}
+
 /// [`with_conn_limits`] for work with its own error type, such as the error texts of the schema operations.
-pub(crate) async fn run_conn<T, E: crate::postgres::Failure + From<Error>>(
+pub(crate) async fn run_conn<T, E: ConnFailure>(
     source: &Source,
     budget: Duration,
     deadline: std::time::Instant,
@@ -1887,7 +1897,7 @@ pub(crate) async fn run_conn<T, E: crate::postgres::Failure + From<Error>>(
     let mut conn: Option<Conn> = None;
     let result = limits
         .run(async {
-            conn = Some(Conn::connect(source, &settings, budget).await?);
+            conn = Some(Conn::connect(source, &settings, budget).await.map_err(E::connect_failed_mysql)?);
             work(conn.as_mut().ok_or(Error::Failed)?).await
         })
         .await;

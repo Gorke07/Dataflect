@@ -355,7 +355,7 @@ async fn read_source(input: &Input, keys: &HashSet<String>, keep: bool, limits: 
         let client = &session.client;
         client.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await.map_err(|_| issue("source_unavailable"))?;
         let (catalog, key) = data::inventory(client, object).await.map_err(&unavailable)?;
-        let (columns, primary) = data::data_columns(&catalog, &key).map_err(&unavailable)?;
+        let (columns, primary) = data::data_columns(&catalog, &key, false).map_err(&unavailable)?;
         let layout = data::layout(client, source, object, &columns).await.ok_or(issue("source_unavailable"))?;
         if layout != input.source_layout {
             return Err(issue("conflict"));
@@ -555,7 +555,7 @@ async fn on_target(
         crate::import::lock_target(client, object, !review).await.map_err(|denied| issue(if denied { "target_unavailable" } else { "unsupported_target" }))?;
     let unavailable = inventory_issue("target_unavailable");
     let (catalog, key) = data::inventory(client, object).await.map_err(&unavailable)?;
-    let (columns, primary) = data::data_columns(&catalog, &key).map_err(&unavailable)?;
+    let (columns, primary) = data::data_columns(&catalog, &key, false).map_err(&unavailable)?;
     let layout = data::layout(client, target, object, &columns).await.ok_or(issue("target_unavailable"))?;
     if layout != input.target_layout {
         return Err(issue("conflict"));
