@@ -290,7 +290,8 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 |---|---|---|
 | `verify-profile` | P M S | P (salt okunur), M (salt okunur, doğrudan TLS) |
 | `connection-diagnostics` | S | — |
-| `objects`, `lookup-object`, `search-objects`, `sql-catalog` | P M S | P (salt okunur) |
+| `objects`, `lookup-object`, `search-objects` | P M S | P, M (salt okunur) |
+| `sql-catalog` | P M S | P (salt okunur) |
 | `open-object` | P M S | P (salt okunur) |
 | `query`, `explain` | P M S | P, M (salt okunur) |
 | `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur) |
@@ -375,6 +376,10 @@ biçimler:
   ters tırnak, `--\x7f`, çalıştırılabilir yorum, `DELIMITER` ve yordamsal ifadelerin reddi) ve `{{ad}}`
   parametreleri (`?` işaretleri; değerler go-sql-driver gibi LONGLONG, DOUBLE, TINY, STRING ya da NULL olarak
   `COM_STMT_EXECUTE` içinde) de Go ile aynı. İmleçteki `explain` PostgreSQL'deki gibi Go'da.
+- **MySQL `objects`, `lookup-object`, `search-objects`: bitti.** Argümansız katalog sorgusu metin protokolüyle,
+  argümanlı olanlar database/sql gibi hazırlanıp ikili protokolle; `@@lower_case_table_names`'e göre geçerli
+  veritabanı, ikili ad karşılaştırması ve sıralaması, 1000 nesne ve 100'lük arama sayfası sınırı canlı testte Go
+  ile aynı.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

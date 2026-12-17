@@ -217,7 +217,8 @@ impl Request {
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
-            "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
+            "objects" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
+            "native-schema-names" => self.native_postgres() && self.no_fields(),
             "native-schema-snapshot" => {
                 self.native_postgres() && self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_some()
             }
@@ -260,14 +261,20 @@ impl Request {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
             }
             "lookup-object" => {
-                self.native_postgres()
+                (self.native_postgres() || self.native_mysql())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
                     && self.object_search.is_none()
                     && self.object.is_some()
             }
-            "search-objects" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none(),
+            "search-objects" => {
+                (self.native_postgres() || self.native_mysql())
+                    && self.sql.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.object.is_none()
+            }
             "relation-structure" | "object-relationships" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
             }
@@ -570,20 +577,32 @@ pub async fn run(request: &Request) -> Reply {
             Ok(catalog) => Reply { sql_catalog: Some(catalog), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
-        "objects" => match crate::browse::list_objects(&request.source).await {
+        "objects" => match if request.source.engine == "mysql" {
+            crate::mysql::list_objects(&request.source).await
+        } else {
+            crate::browse::list_objects(&request.source).await
+        } {
             Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
         "lookup-object" => {
             let object = request.object.clone().unwrap_or_default();
-            match crate::browse::lookup_object(&request.source, &object).await {
+            match if request.source.engine == "mysql" {
+                crate::mysql::lookup_object(&request.source, &object).await
+            } else {
+                crate::browse::lookup_object(&request.source, &object).await
+            } {
                 Ok(objects) => Reply { objects, ..Reply::default() },
                 Err(issue) => Reply::read_issue(issue),
             }
         }
         "search-objects" => {
             let search = request.object_search.clone().unwrap_or_default();
-            match crate::browse::search_objects(&request.source, &search).await {
+            match if request.source.engine == "mysql" {
+                crate::mysql::search_objects(&request.source, &search).await
+            } else {
+                crate::browse::search_objects(&request.source, &search).await
+            } {
                 Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
                 Err(issue) => Reply::read_issue(issue),
             }
@@ -839,7 +858,8 @@ mod tests {
         ] {
             assert!(request(&format!(r#"{{"operation":"verify-profile",{}}}"#, mysql.replace(from, to))).is_none(), "{to}");
         }
-        assert!(Request::parse("objects", format!(r#"{{"operation":"objects",{mysql}}}"#).as_bytes()).is_none());
+        assert!(Request::parse("objects", format!(r#"{{"operation":"objects",{mysql}}}"#).as_bytes()).is_some());
+        assert!(Request::parse("native-schema-names", format!(r#"{{"operation":"native-schema-names",{mysql}}}"#).as_bytes()).is_none());
         // MySQL previews are answered here, with a cursor and parameters too; an explain at the cursor goes to Go.
         let query = |operation: &str, extra: &str| Request::parse(operation, format!(r#"{{"operation":"{operation}",{mysql}{extra}}}"#).as_bytes());
         assert!(query("query", r#","sql":"SELECT 1""#).is_some());

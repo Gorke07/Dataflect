@@ -8,7 +8,7 @@ use crate::postgres::{self, DEFAULT_OPERATION_TIMEOUT, Grid, session_issue};
 use crate::source::Source;
 
 /// The most objects one list returns (`objectLimit`).
-const OBJECT_LIMIT: usize = 1000;
+pub(crate) const OBJECT_LIMIT: usize = 1000;
 /// Rows in one page of an opened object (`pageSize`).
 const PAGE_SIZE: usize = 50;
 /// The last page an opened object can show (`maxBrowsePage`).
@@ -98,7 +98,7 @@ pub(crate) async fn text_rows(client: &tokio_postgres::Client, sql: &str, params
 }
 
 /// Objects from rows of schema, name and kind.
-fn objects(rows: Vec<Vec<Option<String>>>) -> Result<Vec<Object>, Issue> {
+pub(crate) fn objects(rows: Vec<Vec<Option<String>>>) -> Result<Vec<Object>, Issue> {
     rows.into_iter()
         .map(|row| match <[Option<String>; 3]>::try_from(row) {
             Ok([Some(schema), Some(name), Some(kind)]) => Ok(Object { schema, name, kind }),
@@ -118,7 +118,7 @@ pub async fn list_objects(source: &Source) -> Result<(Vec<Object>, bool), Issue>
 }
 
 /// Objects per search page (`objectSearchPageSize`).
-const SEARCH_PAGE: usize = 100;
+pub(crate) const SEARCH_PAGE: usize = 100;
 /// The longest search text (`objectSearchQueryLimit`).
 const SEARCH_QUERY_LIMIT: usize = 1024;
 
@@ -173,6 +173,11 @@ fn sort_key(expression: &str) -> String {
     format!("CAST({expression} AS text) COLLATE \"C\"")
 }
 
+/// `objectSortKey` for MySQL: the bytes of the name.
+fn mysql_sort_key(expression: &str) -> String {
+    format!("CAST({expression} AS BINARY)")
+}
+
 /// `lookup-object`: the readable table or view with exactly this schema and name, if there is one.
 pub async fn lookup_object(source: &Source, object: &Object) -> Result<Vec<Object>, Issue> {
     // The Go driver checks the connection settings when it opens its pool, then the request, then connects at its
@@ -201,7 +206,7 @@ pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(V
     // The Go driver checks the connection settings when it opens its pool, then the request, then connects at its
     // first statement.
     postgres::settings(source)?;
-    let (sql, params) = search_sql(search)?;
+    let (sql, params) = search_sql(search, false)?;
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
         let (rows, more) = text_rows(&session.client, &sql, &params, SEARCH_PAGE).await?;
@@ -210,8 +215,9 @@ pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(V
     .await
 }
 
-/// The search statement and its parameters (`searchObjects`).
-fn search_sql(search: &ObjectSearch) -> Result<(String, Vec<String>), Issue> {
+/// The search statement and its parameters (`searchObjects`), for PostgreSQL or MySQL.
+pub(crate) fn search_sql(search: &ObjectSearch, mysql: bool) -> Result<(String, Vec<String>), Issue> {
+    let sort_key = if mysql { mysql_sort_key } else { sort_key };
     if search.query.len() > SEARCH_QUERY_LIMIT || search.query.contains('\0') || search.schema.as_deref().is_some_and(|schema| schema.contains('\0')) {
         return Err(Issue::Failed);
     }
@@ -226,7 +232,7 @@ fn search_sql(search: &ObjectSearch) -> Result<(String, Vec<String>), Issue> {
     let mut params: Vec<String> = Vec::new();
     let bind = |params: &mut Vec<String>, value: &str| {
         params.push(value.to_owned());
-        format!("${}", params.len())
+        if mysql { "?".to_owned() } else { format!("${}", params.len()) }
     };
     let mut clauses = Vec::new();
     if let Some(schema) = &search.schema {
@@ -234,15 +240,28 @@ fn search_sql(search: &ObjectSearch) -> Result<(String, Vec<String>), Issue> {
         clauses.push(format!("{} = {}", sort_key("object_schema"), sort_key(&schema)));
     }
     if !search.query.is_empty() {
-        let qualified = format!("strpos(lower(object_schema || '.' || object_name) COLLATE \"C\",lower({}))>0", bind(&mut params, &search.query));
-        let kind = format!("strpos(lower(object_kind) COLLATE \"C\",lower({}))>0", bind(&mut params, &search.query));
+        let (qualified, kind) = if mysql {
+            (
+                format!(
+                    "locate(CAST(lower(CONVERT({} USING utf8mb4)) AS BINARY),CAST(lower(CONCAT(object_schema,'.',object_name)) AS BINARY))>0",
+                    bind(&mut params, &search.query)
+                ),
+                format!("locate(CAST(lower(CONVERT({} USING utf8mb4)) AS BINARY),CAST(lower(object_kind) AS BINARY))>0", bind(&mut params, &search.query)),
+            )
+        } else {
+            (
+                format!("strpos(lower(object_schema || '.' || object_name) COLLATE \"C\",lower({}))>0", bind(&mut params, &search.query)),
+                format!("strpos(lower(object_kind) COLLATE \"C\",lower({}))>0", bind(&mut params, &search.query)),
+            )
+        };
         clauses.push(format!("({qualified} OR {kind})"));
     }
     if let Some(cursor) = &search.after {
         let (schema, name) = (bind(&mut params, &cursor.schema), bind(&mut params, &cursor.name));
         clauses.push(format!("({}, {}) > ({}, {})", sort_key("object_schema"), sort_key("object_name"), sort_key(&schema), sort_key(&name)));
     }
-    let mut sql = format!("SELECT object_schema, object_name, object_kind FROM ({}) AS candidate", object_list_source());
+    let source = if mysql { crate::mysql::OBJECT_LIST_SOURCE } else { object_list_source() };
+    let mut sql = format!("SELECT object_schema, object_name, object_kind FROM ({source}) AS candidate");
     if !clauses.is_empty() {
         sql.push_str(&format!(" WHERE {}", clauses.join(" AND ")));
     }

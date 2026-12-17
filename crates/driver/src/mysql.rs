@@ -1563,6 +1563,119 @@ pub async fn run_query(source: &Source, request: &crate::postgres::QueryText<'_>
     result.map_err(Issue::from)
 }
 
+/// One operation's connection: connect within the budget, run `work` until the budget ends, and close.
+async fn with_conn<T>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&mut Conn) -> Result<T, Error>) -> Result<T, Issue> {
+    let settings = settings(source)?;
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut conn: Option<Conn> = None;
+    let run = async {
+        conn = Some(Conn::connect(source, &settings, budget).await?);
+        work(conn.as_mut().ok_or(Error::Failed)?).await
+    };
+    let result = match tokio::time::timeout_at(deadline, run).await {
+        Ok(result) => result,
+        Err(_) => Err(Error::Timeout),
+    };
+    if let Some(conn) = conn {
+        conn.close().await;
+    }
+    result.map_err(Issue::from)
+}
+
+/// The rows of a catalog statement as text, at most `limit` of them, with whether there were more (`readObjects`).
+/// Without arguments the statement goes as text, as database/sql sends it; with them it is prepared.
+pub(crate) async fn catalog_rows(conn: &mut Conn, sql: &str, arguments: &[&str], limit: usize) -> Result<(Vec<Vec<Option<String>>>, bool), Error> {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let mut found = Vec::new();
+    if arguments.is_empty() {
+        let mut rows = conn.query(sql).await?;
+        while let Some(row) = rows.next().await? {
+            if found.len() == limit {
+                // The Go driver returns here; closing the rows reads the rest and any error there is ignored.
+                let _ = rows.close().await;
+                return Ok((found, true));
+            }
+            found.push(row.iter().map(|value| value.as_deref().map(text)).collect());
+        }
+        rows.close().await?;
+        return Ok((found, false));
+    }
+    let mut statement = conn.prepare(sql).await?;
+    let arguments: Vec<crate::parameters::Typed> = arguments.iter().map(|argument| crate::parameters::Typed::Text((*argument).to_owned())).collect();
+    let more = {
+        let mut rows = conn.execute(&mut statement, &arguments).await?;
+        let mut more = false;
+        while let Some(row) = rows.next().await? {
+            if found.len() == limit {
+                more = true;
+                break;
+            }
+            let cells = row
+                .iter()
+                .map(|value| match value {
+                    Value::Null => None,
+                    Value::Bytes(bytes) => Some(text(bytes)),
+                    Value::Int(number) => Some(number.to_string()),
+                    Value::Float32(number) => Some(number.to_string()),
+                    Value::Float64(number) => Some(number.to_string()),
+                })
+                .collect();
+            found.push(cells);
+        }
+        if more {
+            let _ = rows.close().await;
+        } else {
+            rows.close().await?;
+        }
+        more
+    };
+    // database/sql closes the statement with the rows and ignores the result.
+    let _ = conn.close_statement(statement).await;
+    Ok((found, more))
+}
+
+/// The tables and views of the current database (`objectListSource`).
+pub(crate) const OBJECT_LIST_SOURCE: &str =
+    "SELECT TABLE_SCHEMA AS object_schema, TABLE_NAME AS object_name, IF(TABLE_TYPE='VIEW','view','table') AS object_kind
+			FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=DATABASE() AND CASE @@lower_case_table_names
+	WHEN 0 THEN CAST(TABLE_SCHEMA AS BINARY)=CAST(DATABASE() AS BINARY)
+	ELSE CAST(LOWER(CONVERT(TABLE_SCHEMA USING utf8mb4)) AS BINARY)=CAST(LOWER(CONVERT(DATABASE() USING utf8mb4)) AS BINARY) END";
+
+/// The budget of a catalog read (`operationTimeout`).
+const OPERATION_BUDGET: Duration = Duration::from_secs(12);
+
+/// `objects` for MySQL and MariaDB: the tables and views of the current database, by name.
+pub async fn list_objects(source: &Source) -> Result<(Vec<crate::browse::Object>, bool), Issue> {
+    use crate::browse::OBJECT_LIMIT;
+    let (rows, more) = with_conn(source, OPERATION_BUDGET, async |conn: &mut Conn| {
+        catalog_rows(conn, &format!("{OBJECT_LIST_SOURCE} ORDER BY object_schema, object_name LIMIT {}", OBJECT_LIMIT + 1), &[], OBJECT_LIMIT).await
+    })
+    .await?;
+    Ok((crate::browse::objects(rows)?, more))
+}
+
+/// `lookup-object` for MySQL and MariaDB: the table or view with exactly this schema and name, if there is one.
+pub async fn lookup_object(source: &Source, object: &crate::browse::Object) -> Result<Vec<crate::browse::Object>, Issue> {
+    settings(source)?;
+    if !crate::browse::valid_catalog_identifier(&object.schema) || !crate::browse::valid_catalog_identifier(&object.name) || !object.kind.is_empty() {
+        return Err(Issue::Failed);
+    }
+    let sql = format!(
+        "SELECT object_schema,object_name,object_kind FROM ({OBJECT_LIST_SOURCE}) AS candidate WHERE CAST(object_schema AS BINARY)=CAST(? AS BINARY) AND CAST(object_name AS BINARY)=CAST(? AS BINARY) LIMIT 2"
+    );
+    let (rows, _) = with_conn(source, OPERATION_BUDGET, async |conn: &mut Conn| catalog_rows(conn, &sql, &[&object.schema, &object.name], 1).await).await?;
+    crate::browse::objects(rows)
+}
+
+/// `search-objects` for MySQL and MariaDB: a page of objects whose qualified name or kind contains the text.
+pub async fn search_objects(source: &Source, search: &crate::browse::ObjectSearch) -> Result<(Vec<crate::browse::Object>, bool), Issue> {
+    settings(source)?;
+    let (sql, params) = crate::browse::search_sql(search, true)?;
+    let params: Vec<&str> = params.iter().map(String::as_str).collect();
+    let (rows, more) = with_conn(source, OPERATION_BUDGET, async |conn: &mut Conn| catalog_rows(conn, &sql, &params, crate::browse::SEARCH_PAGE).await).await?;
+    Ok((crate::browse::objects(rows)?, more))
+}
+
 /// `verify-profile` for MySQL and MariaDB (`connectionDiagnostics`): connect, ping, and read the server, database
 /// and user in a read-only transaction.
 pub async fn verify_profile(source: &Source) -> Result<(), Issue> {

@@ -463,3 +463,77 @@ fn query_time_limits_match_the_go_driver() {
         assert_eq!(reply(&answer), serde_json::json!({"native_read_issue": {"code": "timeout"}}), "{flavor:?}");
     }
 }
+
+/// Run any request through both drivers: the same reply, which the Rust code answered. The Go reply as JSON.
+fn same_reply(operation: &str, request: serde_json::Value) -> Option<serde_json::Value> {
+    compare(operation, &request).map(|stdout| reply(&stdout))
+}
+
+fn object_catalog_matches(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(
+        "CREATE TABLE app.types (id int PRIMARY KEY); CREATE TABLE app.`Mixed Case` (a int); CREATE TABLE app.`ÉTÉ` (a int);
+         CREATE VIEW app.v_types AS SELECT id FROM app.types; CREATE DATABASE other; CREATE TABLE other.hidden (a int);
+         GRANT SELECT ON other.* TO 'app'@'%'",
+    );
+    let source = server.source();
+    let request = |operation: &str, extra: serde_json::Value| {
+        let mut request = serde_json::json!({"operation": operation, "source": source.clone()});
+        request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        request
+    };
+    let Some(listed) = same_reply("objects", request("objects", serde_json::json!({}))) else { return };
+    assert_eq!(listed["objects"].as_array().map(Vec::len), Some(4), "{listed}");
+    let object = |schema: &str, name: &str, kind: &str| serde_json::json!({"schema": schema, "name": name, "kind": kind});
+    for item in [
+        object("app", "types", ""),
+        object("app", "Mixed Case", ""),
+        object("app", "mixed case", ""),
+        object("app", "ÉTÉ", ""),
+        object("app", "v_types", ""),
+        object("other", "hidden", ""),
+        object("app", "missing", ""),
+        object("app", "types", "table"),
+        object("", "types", ""),
+        object("app", "ty\u{7}pes", ""),
+        object("app", "ty\u{2028}pes", ""),
+    ] {
+        same_reply("lookup-object", request("lookup-object", serde_json::json!({"object": item}))).unwrap();
+    }
+    let search = |value: serde_json::Value| same_reply("search-objects", request("search-objects", serde_json::json!({"object_search": value}))).unwrap();
+    for value in [
+        serde_json::json!({"query": "typ"}),
+        serde_json::json!({"query": "VIEW"}),
+        serde_json::json!({"query": "été"}),
+        serde_json::json!({"query": "app.m"}),
+        serde_json::json!({"query": ""}),
+        serde_json::json!({"query": "", "schema": "app"}),
+        serde_json::json!({"query": "", "schema": "other"}),
+        serde_json::json!({"query": "", "after": object("app", "Mixed Case", "table")}),
+        serde_json::json!({"query": "", "schema": "app", "after": object("other", "x", "table")}),
+        serde_json::json!({"query": "", "after": object("app", "", "table")}),
+        serde_json::json!({"query": "a\u{0}"}),
+        serde_json::json!({"query": "x".repeat(1025)}),
+        serde_json::json!({"query": "x".repeat(1024)}),
+    ] {
+        search(value);
+    }
+    // More objects than a list or a search page holds.
+    let tables: Vec<String> = (0..1005).map(|index| format!("CREATE TABLE app.t{index:04} (a int);")).collect();
+    server.sql(&tables.join("\n"));
+    let listed = same_reply("objects", request("objects", serde_json::json!({}))).unwrap();
+    assert_eq!(listed["more_objects"], true, "{}", listed["more_objects"]);
+    let page = search(serde_json::json!({"query": "t0"}));
+    assert_eq!(page["more_objects"], true);
+    search(serde_json::json!({"query": "t0", "after": page["objects"][99].clone()}));
+}
+
+#[test]
+fn mysql_object_catalog_matches_the_go_driver() {
+    object_catalog_matches(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_object_catalog_matches_the_go_driver() {
+    object_catalog_matches(Flavor::MariaDb);
+}
