@@ -14,7 +14,7 @@ use crate::source::Source;
 use crate::values::{Value, binary_preview};
 
 /// The budget of a data snapshot (`operationTimeout`).
-const BUDGET: Duration = Duration::from_secs(30);
+pub(crate) const BUDGET: Duration = Duration::from_secs(30);
 const MAX_ROWS: usize = 10_000;
 const MAX_COLUMNS: usize = 128;
 /// The encoded reply limit (`nativeDataOutputLimit`).
@@ -33,6 +33,8 @@ pub enum DataIssue {
     UnsupportedKey,
     UnsupportedType,
     Limit,
+    Stale,
+    Conflict,
     Cancelled,
     Failed,
 }
@@ -45,6 +47,8 @@ impl DataIssue {
             Self::UnsupportedKey => "unsupported_key",
             Self::UnsupportedType => "unsupported_type",
             Self::Limit => "limit",
+            Self::Stale => "stale",
+            Self::Conflict => "conflict",
             Self::Cancelled => "cancelled",
             Self::Failed => "failed",
         }
@@ -92,17 +96,17 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct DataColumn {
-    name: String,
-    data_type: String,
-    kind: &'static str,
-    primary_key: usize,
+pub(crate) struct DataColumn {
+    pub(crate) name: String,
+    pub(crate) data_type: String,
+    pub(crate) kind: &'static str,
+    pub(crate) primary_key: usize,
 }
 
 #[derive(Debug, Serialize)]
-struct DataRow {
+pub(crate) struct DataRow {
     #[serde(skip_serializing_if = "String::is_empty")]
-    revision: String,
+    pub(crate) revision: String,
     key: Vec<String>,
     cells: Vec<Cell>,
 }
@@ -114,7 +118,7 @@ struct Cell {
 }
 
 /// `nativeDataDigest`.
-fn digest(kind: &str, payload: &[u8]) -> String {
+pub(crate) fn digest(kind: &str, payload: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(b"codeyard-data-v1\0");
     hash.update(kind.as_bytes());
@@ -280,20 +284,20 @@ fn kind_of(comparison_type: &str) -> &'static str {
     }
 }
 
-fn valid_identifier(name: &str) -> bool {
+pub(crate) fn valid_identifier(name: &str) -> bool {
     !name.is_empty() && name.len() <= IDENTIFIER_LIMIT && !name.contains('\0')
 }
 
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn qualified(object: &Object) -> String {
+pub(crate) fn qualified(object: &Object) -> String {
     if object.schema.is_empty() { quote(&object.name) } else { format!("{}.{}", quote(&object.schema), quote(&object.name)) }
 }
 
 /// A catalog column (`column` as `readNativeDataColumns` fills it).
-struct CatalogColumn {
+pub(crate) struct CatalogColumn {
     name: String,
     data_type: String,
     comparison_type: String,
@@ -301,7 +305,7 @@ struct CatalogColumn {
 }
 
 /// `nativeDataColumns`: the snapshot columns and the position of each key column.
-fn data_columns(columns: &[CatalogColumn], key: &[String]) -> Result<(Vec<DataColumn>, Vec<usize>), DataIssue> {
+pub(crate) fn data_columns(columns: &[CatalogColumn], key: &[String]) -> Result<(Vec<DataColumn>, Vec<usize>), DataIssue> {
     if columns.len() > MAX_COLUMNS {
         return Err(DataIssue::Limit);
     }
@@ -341,8 +345,8 @@ fn data_columns(columns: &[CatalogColumn], key: &[String]) -> Result<(Vec<DataCo
     Ok((result, positions))
 }
 
-/// `nativeDataSelect` with the row limit: every column, with long values replaced by NULL and flagged.
-fn select(object: &Object, columns: &[DataColumn]) -> String {
+/// `nativeDataSelect`: every column, with long values replaced by NULL and flagged.
+pub(crate) fn select(object: &Object, columns: &[DataColumn]) -> String {
     let mut projection = Vec::with_capacity(columns.len() + 1);
     let mut guards = Vec::new();
     for column in columns {
@@ -359,7 +363,7 @@ fn select(object: &Object, columns: &[DataColumn]) -> String {
         projection.push(format!("{expression} AS {name}"));
     }
     projection.push(if guards.is_empty() { "FALSE".into() } else { guards.join(" OR ") });
-    format!("SELECT {} FROM ONLY {} LIMIT {}", projection.join(","), qualified(object), MAX_ROWS + 1)
+    format!("SELECT {} FROM ONLY {}", projection.join(","), qualified(object))
 }
 
 /// `nativeDataRowRevision`: the digest of name and digest pairs in name order.
@@ -373,15 +377,15 @@ fn row_revision(columns: &[DataColumn], cells: &[Cell], order: &[usize]) -> Stri
     digest("row", &payload)
 }
 
-type Client = tokio_postgres::Client;
+pub(crate) type Client = tokio_postgres::Client;
 
-fn unavailable<E>(_: E) -> DataIssue {
+pub(crate) fn unavailable<E>(_: E) -> DataIssue {
     DataIssue::TargetUnavailable
 }
 
 /// The rows of `statement` with text parameters, each column in the format [`crate::values::result_format`] asks
 /// for, and the column types.
-async fn raw_rows(client: &Client, statement: &str, params: &[&str]) -> Result<(Vec<u32>, Vec<tokio_postgres::Row>), tokio_postgres::Error> {
+pub(crate) async fn raw_rows(client: &Client, statement: &str, params: &[&str]) -> Result<(Vec<u32>, Vec<tokio_postgres::Row>), tokio_postgres::Error> {
     let prepared = client.prepare(statement).await?;
     let types: Vec<u32> = prepared.columns().iter().map(|column| column.type_().oid()).collect();
     let formats: Vec<i16> = types.iter().map(|&oid| crate::values::result_format(oid)).collect();
@@ -394,16 +398,16 @@ async fn raw_rows(client: &Client, statement: &str, params: &[&str]) -> Result<(
     Ok((types, rows))
 }
 
-fn raw(row: &tokio_postgres::Row, index: usize) -> Option<&[u8]> {
+pub(crate) fn raw(row: &tokio_postgres::Row, index: usize) -> Option<&[u8]> {
     row.try_get::<_, postgres::Raw>(index).ok().and_then(|raw| raw.0)
 }
 
-fn text(row: &tokio_postgres::Row, index: usize) -> Option<String> {
+pub(crate) fn text(row: &tokio_postgres::Row, index: usize) -> Option<String> {
     raw(row, index).map(|bytes| String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// `postgresNativeDataInventory`.
-async fn inventory(client: &Client, object: &Object) -> Result<(Vec<CatalogColumn>, Vec<String>), DataIssue> {
+pub(crate) async fn inventory(client: &Client, object: &Object) -> Result<(Vec<CatalogColumn>, Vec<String>), DataIssue> {
     client.batch_execute(&format!("LOCK TABLE ONLY {} IN ACCESS SHARE MODE", qualified(object))).await.map_err(unavailable)?;
     crate::browse::require_visible(client, object).await.map_err(unavailable)?;
     for setting in ["SET LOCAL search_path TO pg_catalog", "SET LOCAL DateStyle TO 'ISO, YMD'", "SET LOCAL TIME ZONE 'UTC'"] {
@@ -464,25 +468,31 @@ async fn inventory(client: &Client, object: &Object) -> Result<(Vec<CatalogColum
     Ok((columns, key))
 }
 
-/// `collectNativeDataRows`: the rows, within the row, value and reply limits.
-async fn collect_rows(client: &Client, object: &Object, columns: &[DataColumn], primary: &[usize]) -> Result<Vec<DataRow>, DataIssue> {
-    let statement = client.prepare(&select(object, columns)).await.map_err(unavailable)?;
+/// A row as [`walk`] hands it over: its identity (the key digests joined), the row and the server's values.
+pub(crate) type Visit<'a> = dyn FnMut(&str, DataRow, &tokio_postgres::Row) -> Result<(), DataIssue> + 'a;
+
+/// `walkNativeDataFingerprints`: run `statement` (prepared as `withNativeDataRows` does) and fingerprint each row,
+/// within the row and value limits, with a complete and unique key.
+pub(crate) async fn walk(
+    client: &Client,
+    statement: &str,
+    params: &[Option<&str>],
+    columns: &[DataColumn],
+    primary: &[usize],
+    visit: &mut Visit<'_>,
+) -> Result<(), DataIssue> {
+    let statement = client.prepare(statement).await.map_err(unavailable)?;
     if statement.columns().len() != columns.len() + 1 || statement.columns().iter().zip(columns).any(|(header, column)| header.name() != column.name) {
         return Err(DataIssue::TargetUnavailable);
     }
     let types: Vec<u32> = statement.columns().iter().map(|column| column.type_().oid()).collect();
     let formats: Vec<i16> = types.iter().map(|&oid| crate::values::result_format(oid)).collect();
-    let stream = client.query_raw_with_result_formats(&statement, &[], &formats).await.map_err(unavailable)?;
+    let stream = client.query_raw_with_result_formats_nullable(&statement, params, &formats).await.map_err(unavailable)?;
     let mut stream = std::pin::pin!(stream);
-
-    // The reply's size before any row, with room for the layout revision.
-    let head = Snapshot { layout_revision: "0".repeat(64), columns: columns.to_vec(), rows: Vec::new(), deletion_supported: false };
-    let mut wire_bytes = crate::json::go_encoded_len(&DataReply { native_data_snapshot: &head }) + 1;
     let mut order: Vec<usize> = (0..columns.len()).collect();
     order.sort_by(|&a, &b| columns[a].name.cmp(&columns[b].name));
     let (mut count, mut raw_bytes) = (0, 0);
     let mut seen_keys = std::collections::HashSet::new();
-    let mut rows = Vec::new();
     while let Some(row) = std::future::poll_fn(|context| futures_util::Stream::poll_next(stream.as_mut(), context)).await {
         let row = row.map_err(|_| DataIssue::Failed)?;
         if count == MAX_ROWS {
@@ -507,23 +517,38 @@ async fn collect_rows(client: &Client, object: &Object, columns: &[DataColumn], 
         }
         let key: Vec<String> = primary.iter().map(|&position| cells[position].digest.clone()).collect();
         let revision = row_revision(columns, &cells, &order);
-        if !seen_keys.insert(key.concat()) {
+        let identity = key.concat();
+        if !seen_keys.insert(identity.clone()) {
             return Err(DataIssue::UnsupportedKey);
         }
-        let row = DataRow { revision, key, cells };
+        visit(&identity, DataRow { revision, key, cells }, &row)?;
+    }
+    Ok(())
+}
+
+/// `collectNativeDataRows`: the rows, within the row, value and reply limits.
+async fn collect_rows(client: &Client, object: &Object, columns: &[DataColumn], primary: &[usize]) -> Result<Vec<DataRow>, DataIssue> {
+    // The reply's size before any row, with room for the layout revision.
+    let head = Snapshot { layout_revision: "0".repeat(64), columns: columns.to_vec(), rows: Vec::new(), deletion_supported: false };
+    let mut wire_bytes = crate::json::go_encoded_len(&DataReply { native_data_snapshot: &head }) + 1;
+    let mut rows = Vec::new();
+    let statement = format!("{} LIMIT {}", select(object, columns), MAX_ROWS + 1);
+    walk(client, &statement, &[], columns, primary, &mut |_, row, _| {
         wire_bytes += crate::json::go_encoded_len(&row) + usize::from(!rows.is_empty());
         if wire_bytes > OUTPUT_LIMIT {
             return Err(DataIssue::Limit);
         }
         rows.push(row);
-    }
+        Ok(())
+    })
+    .await?;
     Ok(rows)
 }
 
 /// The connection as the layout revision records it: Go's `source` without credentials (`withoutCredentials`) and
 /// marked writable, in Go's field order. `path` and `mysql_session_time_zone` never reach a PostgreSQL snapshot.
 #[derive(Serialize)]
-struct LayoutSource<'a> {
+pub(crate) struct LayoutSource<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     ssh_bastion: &'a str,
     engine: &'a str,
@@ -537,6 +562,24 @@ struct LayoutSource<'a> {
     user: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     local_plaintext: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
+}
+
+impl<'a> LayoutSource<'a> {
+    /// `source.withoutCredentials()`, keeping whether the connection is read-only.
+    pub(crate) fn of(source: &'a Source, read_only: bool) -> Self {
+        Self {
+            ssh_bastion: source.ssh_bastion.as_deref().unwrap_or_default(),
+            engine: &source.engine,
+            host: &source.host,
+            port: source.port,
+            database: &source.database,
+            user: &source.user,
+            local_plaintext: source.local_plaintext == Some(true),
+            read_only,
+        }
+    }
 }
 
 fn is_zero(port: &u16) -> bool {
@@ -553,7 +596,7 @@ struct NullString {
 
 /// `nativeDataLayout`: a digest of the connection, the relation's identity, its catalog shape and the columns, or
 /// `None` when the shape cannot be read.
-async fn layout(client: &Client, source: &Source, object: &Object, columns: &[DataColumn]) -> Option<String> {
+pub(crate) async fn layout(client: &Client, source: &Source, object: &Object, columns: &[DataColumn]) -> Option<String> {
     let (_, rows) = raw_rows(client, LAYOUT, &[&object.schema, &object.name]).await.ok()?;
     let row = rows.first()?;
     let physical = text(row, 0);
@@ -571,15 +614,7 @@ async fn layout(client: &Client, source: &Source, object: &Object, columns: &[Da
         Columns: &'a [DataColumn],
     }
     let encoded = crate::json::go_encode(&Layout {
-        Source: LayoutSource {
-            ssh_bastion: source.ssh_bastion.as_deref().unwrap_or_default(),
-            engine: &source.engine,
-            host: &source.host,
-            port: source.port,
-            database: &source.database,
-            user: &source.user,
-            local_plaintext: source.local_plaintext == Some(true),
-        },
+        Source: LayoutSource::of(source, false),
         Object: object,
         Physical: NullString { Valid: physical.is_some(), String: physical.unwrap_or_default() },
         Definition: &definition,

@@ -12,6 +12,7 @@
 mod browse;
 mod catalog_sql;
 mod data;
+mod data_scan;
 mod delegate;
 mod diagnosis;
 mod identity;

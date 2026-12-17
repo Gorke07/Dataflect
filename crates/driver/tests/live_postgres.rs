@@ -1822,3 +1822,135 @@ impl TapSource for serde_json::Value {
         self
     }
 }
+
+#[test]
+fn data_scans_and_probes_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in [
+        "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+        "CREATE TABLE public.single (id int PRIMARY KEY, note text)",
+        "INSERT INTO public.single SELECT x * 3, 'n' || x FROM generate_series(-5, 40) x",
+        "CREATE TABLE public.pair (tenant smallint, id bigint, payload bytea, PRIMARY KEY (tenant, id))",
+        "INSERT INTO public.pair SELECT x % 3, x * 1000000000000, decode('00ff', 'hex') FROM generate_series(1, 30) x",
+        "CREATE TABLE public.ids (id uuid PRIMARY KEY, n int)",
+        "INSERT INTO public.ids SELECT ('00000000-0000-0000-0000-' || lpad(to_hex(x), 12, '0'))::uuid, x FROM generate_series(1, 25) x",
+        "CREATE TABLE public.empty (id int PRIMARY KEY)",
+        "CREATE TABLE public.texts (code text PRIMARY KEY)",
+        "INSERT INTO public.texts VALUES ('a')",
+        "CREATE TABLE public.nokey (id int)",
+        "GRANT SELECT ON public.single TO reader",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let run = |user: &str, operation: &str, fields: serde_json::Value| compare(&cluster, user, "app", operation, fields).unwrap();
+    let table = |name: &str| serde_json::json!({"schema": "public", "name": name, "kind": "table"});
+    let reply = |stdout: &str| -> serde_json::Value { serde_json::from_str(stdout.split_once('\n').unwrap().1).unwrap() };
+    // Every page of each table, following the cursor the first page hands out.
+    for (name, limit) in [("single", 7), ("pair", 4), ("ids", 10), ("empty", 5), ("single", 1024)] {
+        let first = reply(&run("postgres", "native-data-scan", serde_json::json!({"object": table(name), "native_data_scan": {"limit": limit}})));
+        let page = &first["native_data_scan"];
+        assert!(page.is_object(), "{first}");
+        let (through, shape) = (page["through"].clone(), page["shape"].clone());
+        let mut after = page["rows"].as_array().unwrap().last().map(|row| row["key"].clone());
+        let mut more = page["has_more"].as_bool().unwrap();
+        while more {
+            let next = reply(&run(
+                "postgres",
+                "native-data-scan",
+                serde_json::json!({"object": table(name),
+                "native_data_scan": {"limit": limit, "after": after, "through": through, "shape": shape}}),
+            ));
+            let page = &next["native_data_scan"];
+            assert!(page.is_object(), "{next}");
+            after = page["rows"].as_array().unwrap().last().map(|row| row["key"].clone());
+            more = page["has_more"].as_bool().unwrap();
+        }
+        // Probes of present and missing rows by the first page's layout.
+        if let Some(layout) = page["layout_revision"].as_str() {
+            let rows = page["rows"].as_array().unwrap();
+            if let Some(row) = rows.first() {
+                let mut missing = row["key"].clone();
+                if let Some(number) = missing[0].as_i64() {
+                    missing[0] = serde_json::json!(number - 1);
+                } else {
+                    missing[0] = serde_json::json!({"uuid": "00000000-0000-0000-0000-00000000ffff"});
+                }
+                let probe = run(
+                    "postgres",
+                    "native-data-probe",
+                    serde_json::json!({"object": table(name),
+                    "native_data_probe": {"layout_revision": layout, "keys": [row["key"], missing]}}),
+                );
+                let revisions = reply(&probe)["native_data_probe"]["revisions"].clone();
+                assert!(revisions[0] == row["revision"] && revisions[1].is_null(), "{name} {row} {missing} {probe}");
+                for keys in [serde_json::json!([row["key"], row["key"]]), serde_json::json!([[2147483648i64]]), serde_json::json!([[1, 2, 3]])] {
+                    run(
+                        "postgres",
+                        "native-data-probe",
+                        serde_json::json!({"object": table(name),
+                        "native_data_probe": {"layout_revision": layout, "keys": keys}}),
+                    );
+                }
+                run(
+                    "postgres",
+                    "native-data-probe",
+                    serde_json::json!({"object": table(name),
+                    "native_data_probe": {"layout_revision": "0".repeat(64), "keys": [row["key"]]}}),
+                );
+            }
+        }
+    }
+    let shape = "a".repeat(64);
+    for (name, input) in [
+        ("texts", serde_json::json!({"limit": 5})),
+        ("nokey", serde_json::json!({"limit": 5})),
+        ("missing", serde_json::json!({"limit": 5})),
+        ("single", serde_json::json!({"limit": 0})),
+        ("single", serde_json::json!({"limit": 1025})),
+        ("single", serde_json::json!({"limit": 5, "after": [3], "through": [9], "shape": shape})),
+        ("single", serde_json::json!({"limit": 5, "after": [9], "through": [3], "shape": shape})),
+        ("single", serde_json::json!({"limit": 5, "after": [3], "through": [3, 4], "shape": shape})),
+        ("single", serde_json::json!({"limit": 5, "after": [{"unsigned": "3"}], "through": [{"unsigned": "9"}], "shape": shape})),
+        ("texts", serde_json::json!({"limit": 5, "after": [1], "through": [2], "shape": shape})),
+        ("ids", serde_json::json!({"limit": 5, "after": [1], "through": [2], "shape": shape})),
+    ] {
+        run("postgres", "native-data-scan", serde_json::json!({"object": table(name), "native_data_scan": input}));
+    }
+    // A changed table makes the next page stale.
+    let first = reply(&run("postgres", "native-data-scan", serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5}})));
+    let page = &first["native_data_scan"];
+    cluster.psql_in("app", "ALTER TABLE public.single ADD COLUMN extra int");
+    let stale = run(
+        "postgres",
+        "native-data-scan",
+        serde_json::json!({"object": table("single"),
+        "native_data_scan": {"limit": 5, "after": page["rows"][4]["key"], "through": page["through"], "shape": page["shape"]}}),
+    );
+    assert!(stale.contains("stale"), "{stale}");
+    run(
+        "postgres",
+        "native-data-probe",
+        serde_json::json!({"object": table("single"),
+        "native_data_probe": {"layout_revision": page["layout_revision"], "keys": [page["rows"][0]["key"]]}}),
+    );
+    // Another user, a closed port, and requests Go decodes loosely, which go to the Go build.
+    run("reader", "native-data-scan", serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5}}));
+    run("reader", "native-data-scan", serde_json::json!({"object": table("pair"), "native_data_scan": {"limit": 5}}));
+    run("postgres", "native-data-scan", serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5}, "source": {"port": 1}}));
+    run(
+        "postgres",
+        "native-data-probe",
+        serde_json::json!({"object": table("single"), "source": {"port": 1},
+        "native_data_probe": {"layout_revision": shape, "keys": [[3]]}}),
+    );
+    for fields in [
+        serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5, "after": null}}),
+        serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5, "after": [3]}}),
+        serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5}, "sql": "SELECT 1"}),
+        serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5, "extra": 1}}),
+        serde_json::json!({"object": table("single"), "native_data_probe": {"layout_revision": shape, "keys": []}}),
+    ] {
+        let operation = if fields.get("native_data_probe").is_some() { "native-data-probe" } else { "native-data-scan" };
+        compare_delegated(&cluster, operation, fields);
+    }
+}

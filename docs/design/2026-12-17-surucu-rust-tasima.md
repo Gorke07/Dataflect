@@ -184,6 +184,14 @@ korunuyor.
      Test bu farkı sabitliyor. `SQL_ASCII` bir veritabanında Go geçersiz UTF-8 yapı metnini `truncated: true` işaretliyor
      ve geçersiz adları reddediyor; Rust kayıplı çevirip ikisini de yapmıyor. Bu da aynı farkın parçası. Bu fark ileride özet (digest) karşılaştıran işlemlerde de dikkate alınmalı: inceleme
      ve uygulama farklı sürücülere düşerse özetler tutmayabilir.
+   - **Veri tarama ve yoklama** (`data_scan.rs`). `native-data-scan` tabloyu birincil anahtar sırasıyla sayfa sayfa
+     okuyor: ilk sayfa en büyük anahtarı (`through`), sütun şeklini (`shape`) ve düzen sürümünü veriyor; sonraki
+     sayfalar `after`/`through`/`shape` ile geliyor ve şekil değiştiyse `stale` dönüyor. Anahtar yalnızca
+     `smallint`/`integer`/`bigint`/`uuid` sütunlarından ve varsayılan artan btree birincil dizinden oluşabiliyor. UUID
+     parçası metin parametresi olarak gidip sütunda `uuid`'e çevriliyor, böylece dizin kullanılıyor.
+     `native-data-probe` istenen anahtarların güncel satır sürümünü istek sırasıyla veriyor; olmayan satır `null`.
+     Anlık görüntü ile aynı satır yürüyüşünü (`data::walk`) paylaşıyor. Go'nun gevşek çözdüğü istekler (ör. `null`
+     alan, eksik imleç) Go'ya bırakılıyor.
 4. PostgreSQL yazma ve inceleme: `apply`, `plan`, `native-sql-write-*`, `native-migration-*`, içe ve dışa aktarma,
    yedek alma ve geri yükleme.
 5. MySQL ve MariaDB için aynı sıra.
@@ -212,7 +220,8 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `relation-structure`, `object-relationships` | P M S | P (salt okunur) |
 | `diagnose-query` | P M S | P (salt okunur) |
 | `native-query-script` | P M S | P (salt okunur) |
-| `native-data-scan`, `native-data-probe`, `native-data-transfer` | P M | — |
+| `native-data-scan`, `native-data-probe` | P M | P (salt okunur) |
+| `native-data-transfer` | P M | — |
 | `check-row-edits`, `plan`, `apply` | P M | — |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | — |
 | `native-migration-review`, `native-migration-apply` | P M | — |

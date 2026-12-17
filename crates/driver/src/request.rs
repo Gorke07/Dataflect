@@ -30,6 +30,8 @@ pub fn answered_here(operation: &str) -> bool {
             | "native-postgres-session-activity"
             | "diagnose-query"
             | "native-query-script"
+            | "native-data-scan"
+            | "native-data-probe"
     )
 }
 
@@ -61,6 +63,10 @@ pub struct Request {
     query_row_limit: Option<i64>,
     #[serde(default)]
     query_timeout_seconds: Option<i64>,
+    #[serde(default)]
+    native_data_scan: Option<crate::data_scan::ScanInput>,
+    #[serde(default)]
+    native_data_probe: Option<crate::data_scan::ProbeInput>,
 }
 
 impl Request {
@@ -72,8 +78,9 @@ impl Request {
         if operation == "diagnose-query" && !strict::object(input) {
             return None;
         }
-        // A script request is strict at every level in Go (`decodeNativeQueryScript`).
-        if operation == "native-query-script" && !strict::deep(input) {
+        // A script request is strict at every level in Go (`decodeNativeQueryScript`). Scan and probe requests are
+        // looser there; the strict ones, which the editor sends, are answered here and the rest left to Go.
+        if matches!(operation, "native-query-script" | "native-data-scan" | "native-data-probe") && !strict::deep(input) {
             return None;
         }
         (request.operation == operation && request.covered()).then_some(request)
@@ -89,6 +96,10 @@ impl Request {
             return false;
         }
         if !script && (self.sql_script.is_some() || self.query_row_limit.is_some() || self.query_timeout_seconds.is_some()) {
+            return false;
+        }
+        if self.native_data_scan.is_some() && self.operation != "native-data-scan" || self.native_data_probe.is_some() && self.operation != "native-data-probe"
+        {
             return false;
         }
         match self.operation.as_str() {
@@ -107,6 +118,18 @@ impl Request {
                     && self.schema_name.is_none()
                     && self.sql.is_some()
                     && (self.operation == "query" || self.sql_cursor.is_none())
+            }
+            "native-data-scan" => {
+                self.native_postgres()
+                    && self.object.is_some()
+                    && self.native_data_scan.as_ref().is_some_and(crate::data_scan::ScanInput::decodes)
+                    && self.no_other_fields()
+            }
+            "native-data-probe" => {
+                self.native_postgres()
+                    && self.object.is_some()
+                    && self.native_data_probe.as_ref().is_some_and(crate::data_scan::ProbeInput::decodes)
+                    && self.no_other_fields()
             }
             "native-data-snapshot" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
@@ -151,6 +174,16 @@ impl Request {
     }
 
     /// No operation fields besides the connection.
+    /// No field but the connection, the object and the operation's own input.
+    fn no_other_fields(&self) -> bool {
+        self.sql.is_none()
+            && self.browse.is_none()
+            && self.schema_name.is_none()
+            && self.object_search.is_none()
+            && self.parameters.is_none()
+            && self.sql_script.is_none()
+    }
+
     fn no_fields(&self) -> bool {
         self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object_search.is_none()
     }
@@ -171,6 +204,10 @@ pub struct Reply {
     ssh_issue: Option<crate::ssh::SshIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_data_snapshot: Option<crate::data::Snapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_data_scan: Option<crate::data_scan::Scan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_data_probe: Option<crate::data_scan::Probe>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_data_issue: Option<crate::data::DataIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -316,6 +353,19 @@ pub async fn run(request: &Request) -> Reply {
             Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),
         },
+        "native-data-scan" | "native-data-probe" => {
+            let object = request.object.clone().unwrap_or_default();
+            let reply = match (&request.native_data_scan, &request.native_data_probe) {
+                (Some(input), _) => {
+                    crate::data_scan::scan(&request.source, &object, input).await.map(|scan| Reply { native_data_scan: Some(scan), ..Reply::default() })
+                }
+                (_, Some(input)) => {
+                    crate::data_scan::probe(&request.source, &object, input).await.map(|probe| Reply { native_data_probe: Some(probe), ..Reply::default() })
+                }
+                (None, None) => Err(crate::data::DataIssue::InvalidRequest),
+            };
+            reply.unwrap_or_else(|issue| Reply { native_data_issue: Some(issue), ..Reply::default() })
+        }
         "native-data-snapshot" => {
             let object = request.object.clone().unwrap_or_default();
             match crate::data::data_snapshot(&request.source, &object).await {
