@@ -175,7 +175,7 @@ fn equal_fold(left: &str, right: &str) -> bool {
 }
 
 /// `sameNativeTransferTarget` for two namespaces of PostgreSQL connections.
-fn same_target(a: &Source, first: &str, b: &Source, second: &str) -> bool {
+pub(crate) fn same_target(a: &Source, first: &str, b: &Source, second: &str) -> bool {
     if first != second
         || a.port != b.port
         || !equal_fold(a.ssh_bastion.as_deref().unwrap_or_default(), b.ssh_bastion.as_deref().unwrap_or_default())

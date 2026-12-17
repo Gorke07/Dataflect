@@ -43,6 +43,7 @@ pub fn answered_here(operation: &str) -> bool {
             | "native-import-inspect"
             | "native-import-preview"
             | "native-import-apply"
+            | "native-data-transfer"
     )
 }
 
@@ -90,6 +91,8 @@ pub struct Request {
     native_migration: Option<crate::migration::Input>,
     #[serde(default)]
     native_import: Option<crate::import::Input>,
+    #[serde(default)]
+    native_data_transfer: Option<crate::transfer::Input>,
 }
 
 impl Request {
@@ -120,6 +123,7 @@ impl Request {
                 | "native-import-inspect"
                 | "native-import-preview"
                 | "native-import-apply"
+                | "native-data-transfer"
         ) && !strict::deep(input)
         {
             return None;
@@ -154,6 +158,9 @@ impl Request {
         }
         let import = self.operation.starts_with("native-import-");
         if !import && self.native_import.is_some() {
+            return false;
+        }
+        if self.operation != "native-data-transfer" && self.native_data_transfer.is_some() {
             return false;
         }
         let staged = matches!(self.operation.as_str(), "plan" | "apply");
@@ -200,6 +207,13 @@ impl Request {
             // with it.
             "native-import-inspect" | "native-import-preview" | "native-import-apply" => {
                 self.source.engine == "postgres" && self.source.direct_tls() && self.object.is_some() && self.native_import.is_some() && self.no_other_fields()
+            }
+            // A transfer between PostgreSQL tables over TLS, with no other field. Keys Go cannot decode are left to it.
+            "native-data-transfer" => {
+                self.source.engine == "postgres"
+                    && self.source.direct_tls()
+                    && self.native_data_transfer.as_ref().is_some_and(|input| input.covered() && input.decodes())
+                    && self.no_other_fields()
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
@@ -342,6 +356,10 @@ pub struct Reply {
     native_migration_issue: Option<crate::migration::Stop>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_sql_write_issue: Option<crate::sql_write::Stop>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_data_transfer: Option<crate::transfer::Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_data_transfer_issue: Option<crate::transfer::Stop>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_data_snapshot: Option<crate::data::Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -495,6 +513,14 @@ pub async fn run(request: &Request) -> Reply {
                 crate::sql_write::Outcome::Stopped(stop) => {
                     Reply { native_sql_write_issue: Some(stop), change_outcome_unknown: stop == crate::sql_write::Stop::CommitUnconfirmed, ..Reply::default() }
                 }
+            }
+        }
+        "native-data-transfer" => {
+            let input = request.native_data_transfer.as_ref().expect("covered");
+            match crate::transfer::run(&request.source, request.object.as_ref(), input).await {
+                Ok(receipt) => Reply { native_data_transfer: Some(receipt), ..Reply::default() },
+                Err(crate::transfer::Stop::Denied) => Reply { policy_denied: true, error: Some(crate::policy::DENIED.into()), ..Reply::default() },
+                Err(stop) => Reply { native_data_transfer_issue: Some(stop), change_outcome_unknown: stop.outcome_unknown(), ..Reply::default() },
             }
         }
         "native-import-inspect" | "native-import-preview" | "native-import-apply" => {

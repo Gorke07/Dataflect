@@ -262,6 +262,15 @@ korunuyor.
      isteği 22 MB'a kadar burada yanıtlanıyor. Canlı test geçerli CSV ve JSON Lines belgelerini, 36 reddedilen belge
      ya da hücreyi, eşleme ve istek denetimlerini, politikayı (sınıflandırılmış dahil), SQLite kopyasını, kilit
      zaman aşımını ve SIGTERM'i iki sürücüde karşılaştırıyor.
+   - **Veri aktarımı** (`transfer.rs`). Kaynak tablo kendi salt okunur anlık görüntüsünde düzen ve satır
+     sürümleriyle doğrulanıyor; hedefte tablo kilitleniyor, düzen ve sütunlar eşleştiriliyor, her seçili satır için
+     ekleme, güncelleme ya da silme çıkarılıyor. İnceleme deyimleri döndürüyor; uygulama yabancı anahtarla korunan
+     sütunları, basamaklı silmeleri ve sınıflandırılmış politikayı denetliyor, satırları yazıyor, son görüntüyü
+     yeniden okuyor ve kaynağı commit öncesi bir kez daha doğruluyor. Anahtar biçimleri: özet (`key`), işaretli tamsayı
+     (`signed_key`) ve UUID içeren tipli anahtar (`typed_key`). İki oturum Go'daki gibi aynı 90 saniyelik bağlamı
+     paylaşıyor (`with_session_until`); SIGTERM incelemeyi ya da SSH atlamalı aktarımı iptal ediyor, aksi halde süreci
+     bitiriyor. Canlı test her sürücü için düzenleri yeniden okuyarak karışık, dizinli, UUID, uyumsuz, korunan,
+     basamaklı silme, politika, istek, kilit, SIGTERM ve SSH atlamalı durumları karşılaştırıyor.
 5. MySQL ve MariaDB için aynı sıra.
 6. SQL Server. `tiberius`'un çalışan bir isteği iptal edip edemediği ve Go'daki her kimlik doğrulama ve TLS
    kipini destekleyip desteklemediği önce denenecek.
@@ -289,7 +298,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `diagnose-query` | P M S | P (salt okunur) |
 | `native-query-script` | P M S | P (salt okunur) |
 | `native-data-scan`, `native-data-probe` | P M | P (salt okunur) |
-| `native-data-transfer` | P M | — |
+| `native-data-transfer` | P M | P |
 | `check-row-edits` | M | — |
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı) |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P |

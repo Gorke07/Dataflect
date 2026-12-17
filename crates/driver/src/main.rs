@@ -38,6 +38,7 @@ mod sql_write;
 mod ssh;
 mod structure;
 mod tls;
+mod transfer;
 mod values;
 
 use std::ffi::OsString;
@@ -90,7 +91,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let mut input = Vec::new();
-    let limit = if operation.starts_with("native-import-") { import::REQUEST_LIMIT } else { REQUEST_LIMIT };
+    let limit = match operation {
+        "native-import-inspect" | "native-import-preview" | "native-import-apply" => import::REQUEST_LIMIT,
+        "native-data-transfer" => transfer::REQUEST_LIMIT,
+        _ => REQUEST_LIMIT,
+    };
     let read = std::io::stdin().lock().take(limit as u64 + 1).read_to_end(&mut input);
     if read.is_err() || input.len() > limit {
         return delegate::after_banner(&args, &input, banner.as_bytes());

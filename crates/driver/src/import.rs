@@ -1065,20 +1065,32 @@ fn digest(source: &Source, object: &Object, input: &Input, data: &[u8], identity
 }
 
 /// `lockNativeImportTarget` for PostgreSQL: lock the table, then read its identity and columns.
-async fn lock_target(client: &tokio_postgres::Client, object: &Object, apply: bool) -> Result<(String, Vec<Column>), ()> {
-    crate::browse::require_visible(client, object).await.map_err(|_| ())?;
+/// Fails with whether the server refused a permission (`nativeImportPermissionDenied`).
+pub(crate) async fn lock_target(client: &tokio_postgres::Client, object: &Object, apply: bool) -> Result<(String, Vec<Column>), bool> {
+    let visible = async || crate::browse::require_visible(client, object).await.map_err(|issue| issue == crate::issue::Issue::PermissionDenied);
+    let denied = |error: tokio_postgres::Error| sqlstate(&error) == Some("42501");
+    visible().await?;
     // DDL and concurrent writers cannot change the reviewed structure while inserting.
     let mode = if apply { "SHARE ROW EXCLUSIVE" } else { "ACCESS SHARE" };
-    client.batch_execute(&format!("LOCK TABLE ONLY {} IN {mode} MODE", crate::data::qualified(object))).await.map_err(|_| ())?;
-    crate::browse::require_visible(client, object).await.map_err(|_| ())?;
-    client.batch_execute(&format!("SET LOCAL search_path TO pg_catalog, {}", crate::data::quote(&object.schema))).await.map_err(|_| ())?;
-    let row = client.query_one(crate::sql_write::TARGET_IDENTITY, &[&object.schema, &object.name]).await.map_err(|_| ())?;
-    let identity: String = row.try_get(0).map_err(|_| ())?;
+    client.batch_execute(&format!("LOCK TABLE ONLY {} IN {mode} MODE", crate::data::qualified(object))).await.map_err(denied)?;
+    visible().await?;
+    client.batch_execute(&format!("SET LOCAL search_path TO pg_catalog, {}", crate::data::quote(&object.schema))).await.map_err(denied)?;
+    let row = client.query_one(crate::sql_write::TARGET_IDENTITY, &[&object.schema, &object.name]).await.map_err(denied)?;
+    let identity: String = row.try_get(0).map_err(|_| false)?;
     if identity.len() > crate::sql_write::IDENTITY_LIMIT {
-        return Err(());
+        return Err(false);
     }
-    let columns = crate::changes::columns(client, object).await.map_err(|_| ())?;
+    let columns = crate::changes::columns(client, object).await.map_err(|_| false)?;
     Ok((identity, columns))
+}
+
+/// `protectClassifiedPostgresTarget`: whether a policy that classifies endpoints lets this table be written.
+pub(crate) async fn classified_target_safe(client: &tokio_postgres::Client, object: &Object, columns: &[Column]) -> bool {
+    if !columns.iter().all(import_values::type_supported) {
+        return false;
+    }
+    let answer = client.query(crate::sql_write::UNSAFE_OPERATORS, &[&object.schema, &object.name]).await;
+    matches!(answer, Ok(rows) if rows.first().and_then(|row| row.try_get::<_, bool>(0).ok()) == Some(false))
 }
 
 /// The review state a walk fills in: the binding, the preview cells, the copied rows and the values to insert.
@@ -1134,12 +1146,12 @@ fn policy_classified(source: &Source, environment: &str) -> Result<bool, Stop> {
     Ok(policy.classified())
 }
 
-fn sqlstate(error: &tokio_postgres::Error) -> Option<&str> {
+pub(crate) fn sqlstate(error: &tokio_postgres::Error) -> Option<&str> {
     error.as_db_error().map(|server| server.code().code())
 }
 
 /// `nativeImportKnownConflict`.
-fn known_conflict(error: &tokio_postgres::Error) -> bool {
+pub(crate) fn known_conflict(error: &tokio_postgres::Error) -> bool {
     sqlstate(error).is_some_and(|code| matches!(code, "40000" | "40001" | "40002" | "40P01") || code.len() == 5 && code.starts_with("23"))
 }
 
@@ -1156,7 +1168,7 @@ async fn on_database(
 ) -> Result<Receipt, Stop> {
     let apply = operation == APPLY;
     client.batch_execute(if apply { "BEGIN" } else { "BEGIN READ ONLY" }).await.map_err(|_| stop("target_unavailable"))?;
-    let (identity, columns) = lock_target(client, object, apply).await.map_err(|()| stop("target_unavailable"))?;
+    let (identity, columns) = lock_target(client, object, apply).await.map_err(|_| stop("target_unavailable"))?;
     let target_fields = target_fields(&columns)?;
     let copying = input.format == COPY_FORMAT;
     if copying {
@@ -1193,15 +1205,8 @@ async fn on_database(
     }
     // applyNativeImport
     let classified = policy_classified(source, &input.environment)?;
-    if classified {
-        // `protectClassifiedPostgresTarget`
-        if !columns.iter().all(import_values::type_supported) {
-            return Err(Stop::Denied);
-        }
-        let unsafe_operators = client.query(crate::sql_write::UNSAFE_OPERATORS, &[&object.schema, &object.name]).await.map_err(|_| Stop::Denied)?;
-        if unsafe_operators.first().and_then(|row| row.try_get::<_, bool>(0).ok()) != Some(false) {
-            return Err(Stop::Denied);
-        }
+    if classified && !classified_target_safe(client, object, &columns).await {
+        return Err(Stop::Denied);
     }
     let names: Vec<String> = binding.fields.iter().map(|field| crate::data::quote(&columns[*field].Name)).collect();
     let parameters: Vec<String> =

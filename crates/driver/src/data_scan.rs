@@ -15,7 +15,7 @@ use crate::source::Source;
 /// The rows a scan page may hold (`nativeDataScanMaxRows`).
 const MAX_PAGE_ROWS: i64 = 1024;
 /// The parts a key may have (`nativeDataScanMaxKey`).
-const MAX_KEY_PARTS: usize = 16;
+pub(crate) const MAX_KEY_PARTS: usize = 16;
 /// The reply a scan may produce (`nativeDataScanOutputLimit`).
 const OUTPUT_LIMIT: usize = 4 << 20;
 /// The keys a probe may ask for (`nativeDataTransferMaxRows`).
@@ -73,7 +73,7 @@ impl<'de> Deserialize<'de> for KeyPart {
 pub type Key = Vec<KeyPart>;
 
 /// `canonicalNativeDataUUID`: lower-case hexadecimal in the hyphenated layout.
-fn canonical_uuid(value: &str) -> bool {
+pub(crate) fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',
@@ -92,12 +92,12 @@ fn valid_table(object: &Object) -> bool {
 }
 
 /// `sameShape`: the same number of parts, each of the same type.
-fn same_shape(left: &Key, right: &Key) -> bool {
+pub(crate) fn same_shape(left: &Key, right: &Key) -> bool {
     left.len() == right.len() && left.iter().zip(right).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b))
 }
 
 /// `supportsEngine` for PostgreSQL: no unsigned part.
-fn postgres_key(key: &Key) -> bool {
+pub(crate) fn postgres_key(key: &Key) -> bool {
     !key.iter().any(|part| matches!(part, KeyPart::Unsigned(_)))
 }
 
@@ -135,7 +135,7 @@ fn unsigned(part: &KeyPart) -> u64 {
 }
 
 /// `identity`: the key digests joined, as the walk computes them from the row.
-fn identity(key: &Key) -> String {
+pub(crate) fn identity(key: &Key) -> String {
     key.iter()
         .map(|part| match part {
             KeyPart::Uuid(uuid) => data::digest("uuid", uuid.as_bytes()),
@@ -147,14 +147,14 @@ fn identity(key: &Key) -> String {
 
 /// The range a key column's values take (`nativeDataKeyBounds`).
 #[derive(Clone, Copy)]
-enum Bound {
+pub(crate) enum Bound {
     Integer { min: i64, max: i64 },
     Uuid,
 }
 
 /// `nativeDataKeyFields` for PostgreSQL: the key's column names and ranges, for a key of `smallint`, `integer`,
 /// `bigint` or `uuid` columns.
-fn key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
+pub(crate) fn key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
     if primary.is_empty() || primary.len() > MAX_KEY_PARTS {
         return Err(DataIssue::UnsupportedKey);
     }
@@ -175,7 +175,7 @@ fn key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(Vec<String>,
 }
 
 /// `nativeDataScanKeyFits`.
-fn fits(key: &Key, bounds: &[Bound]) -> bool {
+pub(crate) fn fits(key: &Key, bounds: &[Bound]) -> bool {
     key.len() == bounds.len()
         && key.iter().zip(bounds).all(|(part, bound)| match (part, bound) {
             (KeyPart::Uuid(uuid), Bound::Uuid) => canonical_uuid(uuid),
@@ -194,7 +194,7 @@ fn read_part(value: Option<String>, bound: Bound) -> Option<KeyPart> {
 }
 
 /// `verifyPostgresNativeScanIndex`: the primary key is a valid, standard ascending btree over its columns' own types.
-async fn verify_index(client: &Client, object: &Object, parts: usize) -> Result<(), DataIssue> {
+pub(crate) async fn verify_index(client: &Client, object: &Object, parts: usize) -> Result<(), DataIssue> {
     const QUERY: &str = "SELECT count(*)=$3 AND COALESCE(bool_and(
 		am.amname='btree' AND op.opcdefault AND op.opcintype=a.atttypid AND a.atttypid IN (
 			'pg_catalog.int2'::pg_catalog.regtype,'pg_catalog.int4'::pg_catalog.regtype,
@@ -253,6 +253,26 @@ fn scan_bound(binds: &mut Binds, keys: &[String], values: &Key, operator: &str) 
     }
     let params: Vec<String> = values.iter().map(|part| binds.part(part)).collect();
     format!("({}){operator}({})", keys.join(","), params.join(","))
+}
+
+/// `nativeDataKeyLookup` for PostgreSQL: the rows with the given keys, at most one more than asked for, and the
+/// statement's parameters.
+pub(crate) fn key_lookup(object: &Object, columns: &[DataColumn], names: &[String], selected: &[Key], lock: bool) -> (String, Vec<String>) {
+    let keys: Vec<String> = names.iter().map(|name| data::quote(name)).collect();
+    let mut binds = Binds::default();
+    let matches: Vec<String> = selected
+        .iter()
+        .map(|key| {
+            let parts: Vec<String> = keys.iter().zip(key).map(|(name, part)| format!("{name}={}", binds.part(part))).collect();
+            format!("({})", parts.join(" AND "))
+        })
+        .collect();
+    let limit = binds.add((selected.len() + 1).to_string());
+    let mut statement = format!("{} WHERE {} LIMIT {limit}", data::select(object, columns), matches.join(" OR "));
+    if lock {
+        statement.push_str(" FOR UPDATE");
+    }
+    (statement, binds.values)
 }
 
 /// The scan request (`nativeDataScanRequest`): the page size, and after the first page the range still to read and
@@ -500,21 +520,10 @@ pub async fn probe(source: &Source, object: &Object, input: &ProbeInput) -> Resu
         if !input.keys.iter().all(|key| fits(key, &bounds)) {
             return Err(DataIssue::InvalidRequest);
         }
-        // `nativeDataKeyLookup`.
-        let keys: Vec<String> = names.iter().map(|name| data::quote(name)).collect();
-        let mut binds = Binds::default();
-        let matches: Vec<String> = input
-            .keys
-            .iter()
-            .map(|key| {
-                let parts: Vec<String> = keys.iter().zip(key).map(|(name, part)| format!("{name}={}", binds.part(part))).collect();
-                format!("({})", parts.join(" AND "))
-            })
-            .collect();
-        let limit = binds.add((input.keys.len() + 1).to_string());
-        let statement = format!("{} WHERE {} LIMIT {limit}", data::select(object, &columns), matches.join(" OR "));
+        let (statement, params) = key_lookup(object, &columns, &names, &input.keys, false);
+        let params: Vec<Option<&str>> = params.iter().map(|param| Some(param.as_str())).collect();
         let mut captured: HashMap<String, String> = HashMap::new();
-        data::walk(client, &statement, &binds.params(), &columns, &primary, &mut |identity, row, _| {
+        data::walk(client, &statement, &params, &columns, &primary, &mut |identity, row, _| {
             if !order.iter().any(|wanted| wanted == identity) {
                 return Err(DataIssue::Conflict);
             }

@@ -15,7 +15,7 @@ use crate::values::{Value, binary_preview};
 
 /// The budget of a data snapshot (`operationTimeout`).
 pub(crate) const BUDGET: Duration = Duration::from_secs(30);
-const MAX_ROWS: usize = 10_000;
+pub(crate) const MAX_ROWS: usize = 10_000;
 const MAX_COLUMNS: usize = 128;
 /// The encoded reply limit (`nativeDataOutputLimit`).
 const OUTPUT_LIMIT: usize = 32 << 20;
@@ -95,7 +95,7 @@ pub struct Snapshot {
     deletion_supported: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct DataColumn {
     pub(crate) name: String,
     pub(crate) data_type: String,
@@ -108,12 +108,12 @@ pub(crate) struct DataRow {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) revision: String,
     key: Vec<String>,
-    cells: Vec<Cell>,
+    pub(crate) cells: Vec<Cell>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct Cell {
-    digest: String,
+pub(crate) struct Cell {
+    pub(crate) digest: String,
     display: Value,
 }
 

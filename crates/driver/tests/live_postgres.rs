@@ -3465,3 +3465,327 @@ fn interrupted_imports_match_the_go_driver() {
         assert_eq!(reply_of(&runs[0].0.stdout)["native_import_issue"]["code"], code, "{operation}");
     }
 }
+
+/// Tables to transfer rows between, in one database: `src` and `dst` have the same columns.
+const TRANSFER_FIXTURE: &[&str] = &[
+    "CREATE SCHEMA shop",
+    "CREATE TABLE shop.src (id integer PRIMARY KEY, name text NOT NULL, price numeric(8,2), ratio real, score double precision,
+       flag boolean, born date, at timestamp(3), seen timestamptz, uid uuid, doc jsonb, raw bytea)",
+    "CREATE TABLE shop.dst (LIKE shop.src INCLUDING ALL)",
+    "INSERT INTO shop.src VALUES
+       (1, 'same', 1.50, 0.1, 1e300, true, '2024-02-29', '2024-01-02 03:04:05.123', '2024-01-02 03:04:05+03', '6f1c1c0e-1d0e-4c55-9d0e-0a1b2c3d4e5f', '{\"a\": [1]}', '\\x00ff'),
+       (2, 'changed', -0.5, -0, -2e-5, false, NULL, NULL, NULL, NULL, 'null', '\\x'),
+       (3, 'new <&> é', NULL, NULL, NULL, NULL, '1999-12-31', '2000-01-01 00:00:00', '2000-01-01 00:00:00.5+00', NULL, '[]', NULL),
+       (5, 'another', 7, 3.4028235e38, -0, true, NULL, NULL, NULL, NULL, NULL, NULL)",
+    "INSERT INTO shop.dst SELECT * FROM shop.src WHERE id = 1",
+    "INSERT INTO shop.dst VALUES (2, 'old', 9, 1, 1, true, '2020-01-01', NULL, NULL, NULL, NULL, '\\x01'), (4, 'gone', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+    "CREATE TABLE shop.other (id integer PRIMARY KEY, name varchar(20) NOT NULL, price numeric(8,2), ratio real, score double precision,
+       flag boolean, born date, at timestamp(3), seen timestamptz, uid uuid, doc jsonb, raw bytea)",
+    "CREATE TABLE shop.generated (id integer PRIMARY KEY, name text NOT NULL, price numeric(8,2), ratio real, score double precision,
+       flag boolean, born date, at timestamp(3), seen timestamptz, uid uuid, doc jsonb, raw bytea GENERATED ALWAYS AS (NULL::bytea) STORED)",
+    "CREATE TABLE shop.unique_dst (LIKE shop.src INCLUDING ALL)",
+    "ALTER TABLE shop.unique_dst ADD UNIQUE (name)",
+    "INSERT INTO shop.unique_dst (id, name) VALUES (9, 'new <&> é'), (2, 'old')",
+    "CREATE TABLE shop.child (name text REFERENCES shop.unique_dst (name) ON UPDATE CASCADE ON DELETE CASCADE)",
+    "CREATE TABLE shop.usrc (id uuid PRIMARY KEY, tenant bigint NOT NULL, note text)",
+    "CREATE TABLE shop.udst (LIKE shop.usrc INCLUDING ALL)",
+    "INSERT INTO shop.usrc VALUES ('00000000-0000-0000-0000-00000000000a', 1, 'a'), ('00000000-0000-0000-0000-00000000000b', 2, 'b')",
+    "INSERT INTO shop.udst VALUES ('00000000-0000-0000-0000-00000000000b', 2, 'old'), ('00000000-0000-0000-0000-00000000000c', 3, 'c')",
+];
+
+/// `nativeDataDigest`.
+fn data_digest(kind: &str, payload: &str) -> String {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(format!("codeyard-data-v1\0{kind}\0{payload}").as_bytes());
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The Rust driver's snapshot of a table in `app`: its layout and each row's revision by key digest.
+fn transfer_snapshot(cluster: &Cluster, table: &str, ssh: bool, env: &[(&str, &str)]) -> (String, std::collections::HashMap<String, String>) {
+    let mut fields = serde_json::json!({"write_environment": null, "object": import_object(table), "source": {"read_only": true}});
+    if ssh {
+        fields["source"]["ssh_bastion"] = "jump".into();
+    }
+    let request = staged_request(cluster, "native-data-snapshot", &fields);
+    let outcome = common::run_timed(&common::rust_driver(), &["--native-protocol=32", "native-data-snapshot"], request.as_bytes(), true, None, env).0;
+    let snapshot = &reply_of(&outcome.stdout)["native_data_snapshot"];
+    let layout = snapshot["layout_revision"].as_str().unwrap_or_default().to_owned();
+    let rows = snapshot["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let revisions = rows
+        .iter()
+        .map(|row| (row["key"].as_array().unwrap().iter().map(|key| key.as_str().unwrap()).collect::<String>(), row["revision"].as_str().unwrap().to_owned()))
+        .collect();
+    (layout, revisions)
+}
+
+/// A row to transfer: its key in one of the request's forms.
+#[derive(Clone)]
+enum TransferKey {
+    Digest(i64),
+    Signed(i64),
+    Uuid(&'static str),
+}
+
+impl TransferKey {
+    fn identity(&self) -> String {
+        match self {
+            Self::Digest(id) | Self::Signed(id) => data_digest("integer", &id.to_string()),
+            Self::Uuid(id) => data_digest("uuid", id),
+        }
+    }
+
+    fn field(&self) -> (&'static str, serde_json::Value) {
+        match self {
+            Self::Digest(id) => ("key", serde_json::json!([data_digest("integer", &id.to_string())])),
+            Self::Signed(id) => ("signed_key", serde_json::json!([id])),
+            Self::Uuid(id) => ("typed_key", serde_json::json!([{"uuid": id}])),
+        }
+    }
+}
+
+/// A transfer case: the tables, the rows, and a change to the request once it is built.
+struct Transfer {
+    from: &'static str,
+    to: &'static str,
+    rows: Vec<TransferKey>,
+    review: bool,
+    edit: fn(&mut serde_json::Value),
+    /// Whether the target and the source connect through the jump host.
+    ssh: (bool, bool),
+}
+
+fn no_edit(_: &mut serde_json::Value) {}
+
+/// The request fields for `case` on the current `app`, with the revisions both tables hold now.
+fn transfer_fields(cluster: &Cluster, case: &Transfer, env: &[(&str, &str)]) -> serde_json::Value {
+    let (source_layout, source_rows) = transfer_snapshot(cluster, case.from, case.ssh.1, env);
+    let (target_layout, target_rows) = transfer_snapshot(cluster, case.to, case.ssh.0, env);
+    let rows: Vec<serde_json::Value> = case
+        .rows
+        .iter()
+        .map(|key| {
+            let (name, value) = key.field();
+            let mut row = serde_json::json!({name: value});
+            if let Some(revision) = source_rows.get(&key.identity()) {
+                row["source_revision"] = revision.clone().into();
+            }
+            if let Some(revision) = target_rows.get(&key.identity()) {
+                row["target_revision"] = revision.clone().into();
+            }
+            row
+        })
+        .collect();
+    let mut fields = serde_json::json!({
+        "write_environment": null,
+        "object": import_object(case.to),
+        "source": {"read_only": case.review},
+        "native_data_transfer": {
+            "source": {
+                "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+                "user": "postgres", "password": "secret", "ca_certificate_pem": cluster.ca("ca"), "read_only": true,
+            },
+            "object": import_object(case.from),
+            "environment": "development",
+            "source_layout": source_layout,
+            "target_layout": target_layout,
+            "rows": rows,
+            "review": case.review,
+        },
+    });
+    if case.ssh.0 {
+        fields["source"]["ssh_bastion"] = "jump".into();
+    }
+    if case.ssh.1 {
+        fields["native_data_transfer"]["source"]["ssh_bastion"] = "jump".into();
+    }
+    (case.edit)(&mut fields);
+    fields
+}
+
+/// Run `case` with each driver on a fresh `app`, and check that both replies and end states agree. Returns the Go
+/// reply.
+fn compare_transfer(cluster: &Cluster, case: &Transfer, env: &[(&str, &str)], sigterm: Option<std::time::Duration>, hold: Option<&str>) -> serde_json::Value {
+    let go = common::go_driver().unwrap();
+    let mut runs = Vec::new();
+    for (driver, answer_here) in [(go, false), (common::rust_driver(), true)] {
+        cluster.reset_app();
+        let fields = transfer_fields(cluster, case, env);
+        let request = staged_request(cluster, "native-data-transfer", &fields);
+        let mut locker = hold.map(|table| cluster.hold(table, 7));
+        let outcome = common::run_timed(&driver, &["--native-protocol=32", "native-data-transfer"], request.as_bytes(), answer_here, sigterm, env).0;
+        if let Some(locker) = locker.as_mut() {
+            locker.wait().unwrap();
+        }
+        runs.push((outcome, cluster.dump_app(), request));
+    }
+    let request = &runs[1].2;
+    assert_eq!((runs[1].0.code, &runs[1].0.stdout), (runs[0].0.code, &runs[0].0.stdout), "{request}");
+    assert!(runs[1].1 == runs[0].1, "{request}: the end states differ");
+    serde_json::from_str(runs[0].0.stdout.lines().last().unwrap_or_default()).unwrap_or(serde_json::Value::Null)
+}
+
+fn transfer(from: &'static str, to: &'static str, rows: &[TransferKey], review: bool) -> Transfer {
+    Transfer { from, to, rows: rows.to_vec(), review, edit: no_edit, ssh: (false, false) }
+}
+
+#[test]
+fn data_transfers_match_the_go_driver() {
+    let Some(cluster) = template_cluster(TRANSFER_FIXTURE) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    use TransferKey::{Digest, Signed, Uuid};
+    let mixed = [Digest(2), Digest(3), Digest(4), Digest(5)];
+    let mut cases = Vec::new();
+    for review in [true, false] {
+        cases.extend([
+            (transfer("src", "dst", &mixed, review), if review { "statements" } else { "rows" }),
+            (transfer("src", "dst", &[Signed(2), Signed(3), Signed(5)], review), ""),
+            (transfer("src", "dst", &[Signed(4)], review), ""),
+            (transfer("src", "dst", &[Signed(2), Signed(4)], review), ""),
+            (transfer("usrc", "udst", &[Uuid("00000000-0000-0000-0000-00000000000a"), Uuid("00000000-0000-0000-0000-00000000000b")], review), ""),
+            (transfer("usrc", "udst", &[Uuid("00000000-0000-0000-0000-00000000000c")], review), ""),
+            // Rows already alike, absent on both sides, and incompatible or unwritable tables.
+            (transfer("src", "dst", &[Digest(1)], review), "conflict"),
+            (transfer("src", "other", &[Digest(3)], review), "incompatible"),
+            (transfer("src", "generated", &[Digest(3)], review), "unsupported_target"),
+            (transfer("src", "unique_dst", &[Digest(3)], review), ""),
+            (transfer("src", "unique_dst", &[Digest(2)], review), "unsupported_target"),
+            (transfer("src", "unique_dst", &[Signed(9)], review), ""),
+            (transfer("src", "unique_dst", &[Digest(9)], review), if review { "DELETE" } else { "delete_dependencies" }),
+            (transfer("usrc", "udst", &[Digest(3)], review), ""),
+        ]);
+    }
+    for (case, expected) in &cases {
+        let reply = compare_transfer(&cluster, case, &[], None, None);
+        if !expected.is_empty() {
+            assert!(reply.to_string().contains(expected), "{}→{} {}: {reply}", case.from, case.to, case.review);
+        }
+    }
+    // Requests refused, and rows whose revisions moved.
+    let edits: &[fn(&mut serde_json::Value)] = &[
+        |fields| fields["native_data_transfer"]["rows"] = serde_json::json!([]),
+        |fields| {
+            fields["native_data_transfer"]["rows"] =
+                (0..51).map(|id| serde_json::json!({"key": [data_digest("integer", &id.to_string())], "source_revision": "0".repeat(64)})).collect()
+        },
+        |fields| {
+            let row = fields["native_data_transfer"]["rows"][0].clone();
+            fields["native_data_transfer"]["rows"].as_array_mut().unwrap().push(row);
+        },
+        |fields| fields["native_data_transfer"]["review"] = true.into(),
+        |fields| fields["native_data_transfer"]["environment"] = "production".into(),
+        |fields| fields["native_data_transfer"]["source_layout"] = "A".repeat(64).into(),
+        |fields| fields["native_data_transfer"]["source_layout"] = "0".repeat(64).into(),
+        |fields| fields["native_data_transfer"]["target_layout"] = "0".repeat(64).into(),
+        |fields| fields["native_data_transfer"]["object"] = import_object("dst"),
+        |fields| fields["native_data_transfer"]["object"]["kind"] = "view".into(),
+        |fields| fields["native_data_transfer"]["source"]["read_only"] = false.into(),
+        |fields| fields["native_data_transfer"]["source"]["password"] = "wrong".into(),
+        |fields| fields["native_data_transfer"]["source"]["database"] = "absent".into(),
+        |fields| fields["source"]["password"] = "wrong".into(),
+        |fields| fields["native_data_transfer"]["rows"][0]["target_revision"] = "0".repeat(64).into(),
+        |fields| fields["native_data_transfer"]["rows"][0]["source_revision"] = "0".repeat(64).into(),
+        |fields| fields["native_data_transfer"]["rows"][1]["target_revision"] = "0".repeat(64).into(),
+        |fields| {
+            let row = &mut fields["native_data_transfer"]["rows"][0];
+            row.as_object_mut().unwrap().remove("source_revision");
+            row.as_object_mut().unwrap().remove("target_revision");
+        },
+        |fields| fields["native_data_transfer"]["rows"][0]["key"] = serde_json::json!(["x"]),
+        |fields| fields["native_data_transfer"]["rows"][0]["key"] = serde_json::json!([]),
+        |fields| fields["native_data_transfer"]["rows"][0]["key"] = serde_json::json!([data_digest("integer", "77")]),
+    ];
+    for edit in edits {
+        for review in [true, false] {
+            let case = Transfer { edit: *edit, ..transfer("src", "dst", &mixed, review) };
+            compare_transfer(&cluster, &case, &[], None, None);
+        }
+    }
+    let signed_edits: &[fn(&mut serde_json::Value)] = &[
+        |fields| fields["native_data_transfer"]["rows"][1] = serde_json::json!({"signed_key": [3, 1], "source_revision": "0".repeat(64)}),
+        |fields| fields["native_data_transfer"]["rows"][1] = serde_json::json!({"key": [data_digest("integer", "3")], "source_revision": "0".repeat(64)}),
+        |fields| fields["native_data_transfer"]["rows"][1] = serde_json::json!({"signed_key": [3]}),
+        |fields| fields["native_data_transfer"]["rows"][1] = serde_json::json!({"signed_key": [3], "target_revision": "0".repeat(64)}),
+        |fields| fields["native_data_transfer"]["rows"][1] = serde_json::json!({"signed_key": [3_000_000_000_i64], "source_revision": "0".repeat(64)}),
+        |fields| fields["native_data_transfer"]["rows"][1] = serde_json::json!({"signed_key": [77], "source_revision": "0".repeat(64)}),
+        |fields| {
+            fields["native_data_transfer"]["rows"][1] =
+                serde_json::json!({"typed_key": [{"uuid": "00000000-0000-0000-0000-00000000000a"}], "source_revision": "0".repeat(64)})
+        },
+    ];
+    for edit in signed_edits {
+        let case = Transfer { edit: *edit, ..transfer("src", "dst", &[Signed(2), Signed(3)], false) };
+        compare_transfer(&cluster, &case, &[], None, None);
+    }
+    let typed_edits: &[fn(&mut serde_json::Value)] = &[
+        |fields| fields["native_data_transfer"]["rows"][0]["typed_key"] = serde_json::json!([1]),
+        |fields| fields["native_data_transfer"]["rows"][0]["typed_key"] = serde_json::json!([{"unsigned": "1"}]),
+        |fields| fields["native_data_transfer"]["rows"][0]["typed_key"] = serde_json::json!([{"uuid": "00000000-0000-0000-0000-00000000000a"}, 1]),
+    ];
+    for edit in typed_edits {
+        let case = Transfer { edit: *edit, ..transfer("usrc", "udst", &[Uuid("00000000-0000-0000-0000-00000000000a")], false) };
+        compare_transfer(&cluster, &case, &[], None, None);
+    }
+    // The policy.
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging.json");
+    std::fs::write(&staging, r#"{"version":1,"allowed_write_environments":["staging"]}"#).unwrap();
+    let classified = dir.path().join("classified.json");
+    std::fs::write(
+        &classified,
+        r#"{"version":2,"allowed_write_environments":["development"],"endpoints":[{"environment":"development","engine":"postgres","host":"127.0.0.1"}]}"#,
+    )
+    .unwrap();
+    for review in [true, false] {
+        let reply =
+            compare_transfer(&cluster, &transfer("src", "dst", &mixed, review), &[("DATAFLECT_DATABASE_POLICY", staging.to_str().unwrap())], None, None);
+        assert_eq!(reply["policy_denied"], true);
+        compare_transfer(&cluster, &transfer("src", "dst", &mixed, review), &[("DATAFLECT_DATABASE_POLICY", classified.to_str().unwrap())], None, None);
+    }
+}
+
+#[test]
+fn interrupted_data_transfers_match_the_go_driver() {
+    let Some(cluster) = template_cluster(TRANSFER_FIXTURE) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    let rows = [TransferKey::Digest(2), TransferKey::Digest(3)];
+    // A held target: the lock timeout, SIGTERM during a review, and SIGTERM ending an apply.
+    let soon = Some(std::time::Duration::from_millis(1500));
+    for (review, sigterm, code) in [(true, None, "unsupported_target"), (false, None, "unsupported_target"), (true, soon, "cancelled"), (false, soon, "")] {
+        let reply = compare_transfer(&cluster, &transfer("src", "dst", &rows, review), &[], sigterm, Some("shop.dst"));
+        if code.is_empty() {
+            assert!(reply.is_null(), "SIGTERM ends an apply without an SSH hop: {reply}");
+        } else {
+            assert_eq!(reply["native_data_transfer_issue"]["code"], code, "{review} {sigterm:?}");
+        }
+    }
+}
+
+#[test]
+fn data_transfers_through_a_bastion_match_the_go_driver() {
+    let Some(cluster) = template_cluster(TRANSFER_FIXTURE) else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let rows = [TransferKey::Digest(2), TransferKey::Digest(3), TransferKey::Digest(4)];
+    for ssh in [(true, true), (true, false), (false, true)] {
+        for review in [true, false] {
+            let reply = compare_transfer(&cluster, &Transfer { ssh, ..transfer("src", "dst", &rows, review) }, &env, None, None);
+            assert!(reply["native_data_transfer"]["rows"] == 3, "{ssh:?} {review}: {reply}");
+        }
+        // Layouts read over another route are stale.
+        let swapped = Transfer { ssh, edit: |fields| fields["source"]["ssh_bastion"] = "other".into(), ..transfer("src", "dst", &rows, false) };
+        compare_transfer(&cluster, &swapped, &env, None, None);
+    }
+    // SIGTERM through the jump host cancels an apply instead of ending the process.
+    let held = Transfer { ssh: (true, false), ..transfer("src", "dst", &rows, false) };
+    let reply = compare_transfer(&cluster, &held, &env, Some(std::time::Duration::from_millis(2500)), Some("shop.dst"));
+    assert_eq!(reply["native_data_transfer_issue"]["code"], "cancelled", "{reply}");
+}

@@ -76,11 +76,11 @@ struct Limits {
 impl Limits {
     /// With `sigterm`, starts listening for SIGTERM now, so a signal during the operation cancels it instead of
     /// ending the process; without it SIGTERM keeps its default action.
-    fn new(budget: Duration, sigterm: bool) -> Self {
+    fn new(deadline: Instant, sigterm: bool) -> Self {
         #[cfg(not(unix))]
         let _ = sigterm;
         Self {
-            deadline: Instant::now() + budget,
+            deadline,
             #[cfg(unix)]
             terminate: if sigterm { tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok() } else { None },
         }
@@ -258,7 +258,19 @@ pub(crate) async fn with_session_interrupts<T, E: Failure>(
     interrupts: Interrupts,
     work: impl AsyncFnOnce(&Session) -> Result<T, E>,
 ) -> Result<T, E> {
-    let mut limits = Limits::new(budget, interrupts.sigterm);
+    with_session_until(source, budget, Instant::now() + budget, interrupts, work).await
+}
+
+/// [`with_session_interrupts`] with the statement timeout of `budget` but ending at `deadline`, for an operation
+/// whose sessions share one budget, as the Go driver's connections share its context.
+pub(crate) async fn with_session_until<T, E: Failure>(
+    source: &Source,
+    budget: Duration,
+    deadline: Instant,
+    interrupts: Interrupts,
+    work: impl AsyncFnOnce(&Session) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut limits = Limits::new(deadline, interrupts.sigterm);
     let session = limits.run(async { connect(source, budget).await.map_err(E::connect_failed) }).await?;
     let result = limits.run(work(&session)).await;
     if interrupts.cancel && result.as_ref().is_err_and(Failure::interrupted) {
