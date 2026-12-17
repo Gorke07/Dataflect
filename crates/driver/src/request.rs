@@ -11,7 +11,7 @@ use crate::source::Source;
 /// Operations with at least one case answered here. For any other operation the process is replaced by the Go build
 /// before stdin is read.
 pub fn answered_here(operation: &str) -> bool {
-    matches!(operation, "verify-profile" | "query" | "objects" | "open-object" | "native-schema-names" | "native-schema-snapshot")
+    matches!(operation, "verify-profile" | "query" | "objects" | "open-object" | "native-schema-names" | "native-schema-snapshot" | "native-data-snapshot")
 }
 
 /// A request answered here: the operation and its connection.
@@ -54,6 +54,9 @@ impl Request {
                     && self.schema_name.is_none()
                     && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{"))
             }
+            "native-data-snapshot" => {
+                self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
+            }
             "open-object" => self.native_postgres() && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
         }
@@ -74,6 +77,10 @@ impl Request {
 /// of the Go reply is omitted there too.
 #[derive(Debug, Default, Serialize)]
 pub struct Reply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_data_snapshot: Option<crate::data::Snapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_data_issue: Option<crate::data::DataIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     schema_names: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +136,13 @@ pub async fn run(request: &Request) -> Reply {
             Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
             Err(error) => Reply { error: Some(error.text(&request.source.password)), ..Reply::default() },
         },
+        "native-data-snapshot" => {
+            let object = request.object.clone().unwrap_or_default();
+            match crate::data::data_snapshot(&request.source, &object).await {
+                Ok(snapshot) => Reply { native_data_snapshot: Some(snapshot), ..Reply::default() },
+                Err(issue) => Reply { native_data_issue: Some(issue), ..Reply::default() },
+            }
+        }
         _ => Reply::read_issue(Issue::Failed),
     }
 }

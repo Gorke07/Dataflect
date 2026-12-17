@@ -740,3 +740,102 @@ fn native_schema_snapshots_match_the_go_driver() {
     compare_delegated(&cluster, "native-schema-names", serde_json::json!({"schema_name": "shop"}));
     compare_delegated(&cluster, "native-schema-snapshot", serde_json::json!({}));
 }
+
+const DATA_FIXTURE: &[&str] = &[
+    "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+    "ALTER DATABASE app SET datestyle = 'SQL, DMY'",
+    "ALTER DATABASE app SET timezone = 'America/New_York'",
+    "CREATE TABLE public.everything (tenant int, id bigint, small smallint, amount numeric(14,4), plain numeric, \
+     ratio real, measure double precision, flag boolean, name text, code varchar(12), blob bytea, \
+     day date, at_time time, local_at timestamp, instant timestamptz, uid uuid, doc json, docb jsonb, \
+     PRIMARY KEY (tenant, id))",
+    "INSERT INTO public.everything VALUES \
+     (1, 1, 7, 12.5, 0.001, 0.1, 1e20, true, 'Ünlü <&> \"q\"', 'abc', '\\xdeadbeef', '2024-02-29', '13:45:01.5', \
+      '2024-01-02 03:04:05.123456', '2024-07-01 12:00:00+03', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{\"b\": 1,  \"a\": 2}', '{\"b\": 1, \"a\": 2}'), \
+     (1, 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), \
+     (2, -9223372036854775808, -32768, -0.00, 100, -0.0, 1234567.5, false, repeat('x', 300), '', '', \
+      '0044-03-15 BC', '00:00', '1999-12-31 23:59:59.999999', '1900-01-01 00:00+00', '00000000-0000-0000-0000-000000000000', '[]', 'null')",
+    "CREATE TABLE public.nokey (a int)",
+    "INSERT INTO public.nokey VALUES (1)",
+    "CREATE TABLE public.floatkey (f float8 PRIMARY KEY)",
+    "CREATE TABLE public.oddtype (id int PRIMARY KEY, addr inet)",
+    // format_type without a modifier names char(n) bpchar, which the Go driver does not take.
+    "CREATE TABLE public.fixedchar (id int PRIMARY KEY, c char(5))",
+    "CREATE TABLE public.nan (id int PRIMARY KEY, n numeric)",
+    "INSERT INTO public.nan VALUES (1, 'NaN')",
+    "CREATE TABLE public.infinite (id int PRIMARY KEY, f float8)",
+    "INSERT INTO public.infinite VALUES (1, 'Infinity')",
+    "CREATE TABLE public.big (id int PRIMARY KEY, t text)",
+    "INSERT INTO public.big VALUES (1, repeat('y', 1048577))",
+    "CREATE TABLE public.many (id int PRIMARY KEY)",
+    "INSERT INTO public.many SELECT generate_series(1, 10001)",
+    "CREATE TABLE public.exactly (id int PRIMARY KEY)",
+    "INSERT INTO public.exactly SELECT generate_series(1, 10000)",
+    "CREATE TABLE public.parent (id int PRIMARY KEY)",
+    "CREATE TABLE public.child (id int PRIMARY KEY, parent int REFERENCES public.parent ON DELETE CASCADE)",
+    "CREATE TABLE public.restricted (id int PRIMARY KEY, parent int REFERENCES public.child ON DELETE RESTRICT)",
+    "CREATE TABLE public.parted (id int, PRIMARY KEY (id)) PARTITION BY RANGE (id)",
+    "CREATE TABLE public.parted_low PARTITION OF public.parted FOR VALUES FROM (0) TO (10)",
+    "CREATE TABLE public.secured (id int PRIMARY KEY, owner text)",
+    "ALTER TABLE public.secured ENABLE ROW LEVEL SECURITY",
+    "CREATE POLICY mine ON public.secured USING (owner = current_user)",
+    "GRANT SELECT ON public.secured, public.everything TO reader",
+    "CREATE VIEW public.v AS SELECT 1 AS id",
+    // Fits the row limit, but quotes double in the JSON reply and push it past 32 MiB (`actual serialized bytes`).
+    "CREATE TABLE public.quotes AS SELECT x AS id, repeat('\"', 192) AS t0, repeat('\"', 192) AS t1, repeat('\"', 192) AS t2, \
+     repeat('\"', 192) AS t3, repeat('\"', 192) AS t4, repeat('\"', 192) AS t5, repeat('\"', 192) AS t6, repeat('\"', 192) AS t7, \
+     repeat('\"', 192) AS t8, repeat('\"', 192) AS t9 FROM generate_series(1, 10000) x",
+    "ALTER TABLE public.quotes ADD PRIMARY KEY (id)",
+    "CREATE TABLE public.expression_key (a int, b int)",
+    "CREATE UNIQUE INDEX expression_key_idx ON public.expression_key ((a + b))",
+];
+
+#[test]
+fn native_data_snapshots_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in DATA_FIXTURE {
+        cluster.psql_in("app", sql);
+    }
+    let wide: Vec<String> = (0..129).map(|index| format!("c{index} int")).collect();
+    cluster.psql_in("app", &format!("CREATE TABLE public.wide (id int PRIMARY KEY, {})", wide.join(", ")));
+    let snapshot = |user: &str, schema: &str, name: &str, kind: &str| {
+        let object = serde_json::json!({"schema": schema, "name": name, "kind": kind});
+        compare(&cluster, user, "app", "native-data-snapshot", serde_json::json!({"object": object})).unwrap()
+    };
+    let issue = |code: &str| format!("dataflect-database-driver native-protocol=32\n{{\"native_data_issue\":{{\"code\":\"{code}\"}}}}\n");
+    let everything = snapshot("postgres", "public", "everything", "table");
+    assert!(everything.contains("\"layout_revision\"") && everything.contains("\"deletion_supported\":true"), "{everything}");
+    assert!(snapshot("reader", "public", "everything", "table").contains("\"native_data_snapshot\""));
+    for name in ["exactly", "child", "parent"] {
+        assert!(snapshot("postgres", "public", name, "table").contains("\"native_data_snapshot\""), "{name}");
+    }
+    // A cascading foreign key into the table rules out reviewed deletions.
+    assert!(snapshot("postgres", "public", "parent", "table").contains("\"deletion_supported\":false"));
+    for (user, name, kind, code) in [
+        ("postgres", "nokey", "table", "unsupported_key"),
+        ("postgres", "floatkey", "table", "unsupported_key"),
+        ("postgres", "expression_key", "table", "unsupported_key"),
+        ("postgres", "oddtype", "table", "unsupported_type"),
+        ("postgres", "fixedchar", "table", "unsupported_type"),
+        ("postgres", "nan", "table", "unsupported_type"),
+        ("postgres", "infinite", "table", "unsupported_type"),
+        ("postgres", "big", "table", "limit"),
+        ("postgres", "many", "table", "limit"),
+        ("postgres", "wide", "table", "limit"),
+        ("postgres", "quotes", "table", "limit"),
+        ("postgres", "parted", "table", "target_unavailable"),
+        ("postgres", "missing", "table", "target_unavailable"),
+        ("postgres", "v", "table", "target_unavailable"),
+        ("postgres", "v", "view", "invalid_request"),
+        ("postgres", "", "table", "invalid_request"),
+        ("reader", "secured", "table", "target_unavailable"),
+        ("reader", "nokey", "table", "target_unavailable"),
+    ] {
+        let schema = if name.is_empty() { "" } else { "public" };
+        assert_eq!(snapshot(user, schema, if name.is_empty() { "x" } else { name }, kind), issue(code), "{user} {name} {kind}");
+    }
+    // Requests the Rust driver does not take still get the Go answer.
+    let object = serde_json::json!({"schema": "public", "name": "everything", "kind": "table"});
+    compare_delegated(&cluster, "native-data-snapshot", serde_json::json!({"object": object, "sql": ""}));
+    compare_delegated(&cluster, "native-data-snapshot", serde_json::json!({"object": object, "filters": []}));
+}

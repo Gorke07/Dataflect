@@ -11,6 +11,7 @@
 
 mod browse;
 mod catalog_sql;
+mod data;
 mod delegate;
 mod issue;
 mod json;

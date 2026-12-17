@@ -69,7 +69,7 @@ pub fn cell(oid: u32, raw: Option<&[u8]>) -> Result<Value, ()> {
 }
 
 /// The first 64 bytes in hex, with `…` when there are more (`binaryPreview`).
-fn binary_preview(data: &[u8]) -> Value {
+pub fn binary_preview(data: &[u8]) -> Value {
     let mut preview: String = data[..data.len().min(PREVIEW_BINARY_BYTES)].iter().map(|byte| format!("{byte:02x}")).collect();
     if data.len() > PREVIEW_BINARY_BYTES {
         preview.push('…');

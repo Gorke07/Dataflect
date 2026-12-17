@@ -213,29 +213,34 @@ fn data_query<'a>(object: &Object, columns: &[(String, i64)], settings: &Setting
     Ok((sql, params))
 }
 
+/// `requireVisibleCatalogObject`: the object must still be in the object list, with the same kind.
+pub(crate) async fn require_visible(client: &tokio_postgres::Client, object: &Object) -> Result<(), Issue> {
+    if object.name.is_empty() || object.name.contains('\0') || object.schema.contains('\0') {
+        return Err(Issue::Failed);
+    }
+    let key = |sql: &str| format!("CAST({sql} AS text) COLLATE \"C\"");
+    let sql = format!(
+        "SELECT object_schema, object_name, object_kind FROM ({}) AS candidate WHERE {} = {} AND {} = {} LIMIT 2",
+        object_list_source(),
+        key("object_schema"),
+        key("$1"),
+        key("object_name"),
+        key("$2"),
+    );
+    let (rows, more) = text_rows(client, &sql, &[&object.schema, &object.name], 1).await?;
+    if more || objects(rows)? != [object.clone()] {
+        return Err(Issue::Failed);
+    }
+    Ok(())
+}
+
 /// `open-object`: a page of a relation the user can read, in a read-only transaction.
 pub async fn open_object(source: &Source, object: &Object, browse: Option<&Browse>) -> Result<Grid, Issue> {
     let settings = settings(browse)?;
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
         client.batch_execute("begin read only").await.map_err(session_issue)?;
-        // `requireVisibleCatalogObject`: the object must still be in the list, with the same kind.
-        if object.name.is_empty() || object.name.contains('\0') || object.schema.contains('\0') {
-            return Err(Issue::Failed);
-        }
-        let key = |sql: &str| format!("CAST({sql} AS text) COLLATE \"C\"");
-        let sql = format!(
-            "SELECT object_schema, object_name, object_kind FROM ({}) AS candidate WHERE {} = {} AND {} = {} LIMIT 2",
-            object_list_source(),
-            key("object_schema"),
-            key("$1"),
-            key("object_name"),
-            key("$2"),
-        );
-        let (rows, more) = text_rows(client, &sql, &[&object.schema, &object.name], 1).await?;
-        if more || objects(rows)? != [object.clone()] {
-            return Err(Issue::Failed);
-        }
+        require_visible(client, object).await?;
         let (rows, _) = text_rows(client, COLUMNS, &[&object.schema, &object.name], usize::MAX).await?;
         let columns = rows
             .into_iter()

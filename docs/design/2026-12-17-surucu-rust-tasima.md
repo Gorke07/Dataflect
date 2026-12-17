@@ -85,7 +85,9 @@ korunuyor.
    iptali hem yanıt hem süre olarak (en fazla 1,5 sn fark) Go ile karşılaştırıyor; SIGTERM'in Go'ya devredilen bir
    isteğe ulaştığını da denetliyor.
 3. PostgreSQL okuma: `objects`, `open-object`, `query`, `native-schema-names`, `native-schema-snapshot`,
-   `native-data-snapshot`. **Başladı:** imleçsiz ve parametresiz `query`, `objects` ve `open-object` (salt okunur,
+   `native-data-snapshot`. **Bitti** (salt okunur, doğrudan TLS bağlantı için). Bu adımın listesinde olmayan diğer
+   okuma işlemleri (`explain`, `lookup-object`, `search-objects`, `sql-catalog`, `columns`, `indexes`, `triggers`,
+   `constraints`, `definition`, `count-rows`, `session-activity` ve benzerleri) hâlâ Go'da. **Ayrıntı:** imleçsiz ve parametresiz `query`, `objects` ve `open-object` (salt okunur,
    doğrudan TLS) Rust'ta. İmleçli (`cursor`/`sql_span`), parametreli ya da `{{ad}}` içeren sorgular ve eski
    `filters`/`sorts`/`page` alanlarıyla gelen `open-object` istekleri hâlâ Go'ya gidiyor.
    - **Nesneler ve açma** (`browse.rs`). `objects` Go gibi en fazla 1000 nesne döndürüyor, fazlası için
@@ -122,6 +124,15 @@ korunuyor.
      sabitlerinden üretildi (`catalog_sql.rs`); kanıt özetleri Go'nun JSON kodlamasıyla aynı baytlar üzerinden
      hesaplanıyor. Canlı testte iki kullanıcıyla altı ad alanının anlık görüntüsü, eksik ya da kullanılamayan ad
      alanları ve 1000'den fazla tablo Go ile bayt bayt aynı.
+   - **Veri anlık görüntüsü** (`data.rs`). `native-data-snapshot`: tabloyu kilitliyor, görünürlüğünü, satır
+     güvenliğini ve kalıtımı denetliyor; birincil anahtarı ve sütun türlerini okuyor; en fazla 10 000 satırı hücre
+     özetleri, satır revizyonları ve 32 MiB / 128 MiB / 1 MiB sınırlarıyla döndürüyor; tablo düzeni özetini ve
+     silmenin desteklenip desteklenmediğini hesaplıyor. Değerler pgx'in database/sql'e verdiği tiplerle aynı yorumlanıyor
+     (`float4` `float64`'e genişletiliyor, tamsayılar `int64`, `numeric` metin). Go hatası olarak `context` bittiğinde her
+     hata `cancelled`, bağlantı hatası `target_unavailable`. Canlı testte desteklenen her tür, NULL'lar, iki kullanıcı,
+     cascade içeren yabancı anahtar ve 17 ret durumu (anahtarsız, float ya da ifade anahtarı, `inet`, `char(n)`
+     (`bpchar`), NaN, sonsuz, 1 MiB'lık hücre, 10 001 satır, 130 sütun, 32 MiB'ı aşan yanıt, bölümlenmiş tablo, RLS,
+     görünmeyen ya da yanlış türde nesne) Go ile bayt bayt aynı. Go'nun iki birim testi Rust'a çevrildi.
    - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
      olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
      kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı

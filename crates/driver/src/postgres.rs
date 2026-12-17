@@ -101,6 +101,11 @@ impl Limits {
 /// An operation's error: an [`Issue`], or a type that can hold one and tells when the limits stopped the work.
 pub(crate) trait Failure: From<Issue> {
     fn interrupted(&self) -> bool;
+
+    /// The error for a connection that could not be made, including one whose own connect timeout ran out.
+    fn connect_failed(issue: Issue) -> Self {
+        Self::from(issue)
+    }
 }
 
 impl Failure for Issue {
@@ -166,7 +171,7 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
 /// the server is asked to cancel it first.
 pub(crate) async fn with_session<T, E: Failure>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&Session) -> Result<T, E>) -> Result<T, E> {
     let mut limits = Limits::new(budget);
-    let session = limits.run(async { connect(source, budget).await.map_err(E::from) }).await?;
+    let session = limits.run(async { connect(source, budget).await.map_err(E::connect_failed) }).await?;
     let result = limits.run(work(&session)).await;
     if result.as_ref().is_err_and(Failure::interrupted) {
         session.cancel().await;
