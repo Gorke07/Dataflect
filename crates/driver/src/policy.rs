@@ -51,10 +51,6 @@ fn write_bit(environment: &str) -> u8 {
 }
 
 impl Policy {
-    pub fn managed(&self) -> bool {
-        self.managed
-    }
-
     /// Whether the policy classifies endpoints, which asks for the stronger checks of a classified write.
     pub fn classified(&self) -> bool {
         !self.classifiers.is_empty()

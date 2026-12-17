@@ -74,12 +74,15 @@ struct Limits {
 }
 
 impl Limits {
-    /// Starts listening for SIGTERM now, so a signal during the operation cancels it instead of ending the process.
-    fn new(budget: Duration) -> Self {
+    /// With `sigterm`, starts listening for SIGTERM now, so a signal during the operation cancels it instead of
+    /// ending the process; without it SIGTERM keeps its default action.
+    fn new(budget: Duration, sigterm: bool) -> Self {
+        #[cfg(not(unix))]
+        let _ = sigterm;
         Self {
             deadline: Instant::now() + budget,
             #[cfg(unix)]
-            terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok(),
+            terminate: if sigterm { tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok() } else { None },
         }
     }
 
@@ -235,10 +238,30 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
 /// Connect, run `work` on the session within the limits, and close the session. When the limits stop the work,
 /// the server is asked to cancel it first.
 pub(crate) async fn with_session<T, E: Failure>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&Session) -> Result<T, E>) -> Result<T, E> {
-    let mut limits = Limits::new(budget);
+    with_session_interrupts(source, budget, Interrupts { sigterm: true, cancel: true }, work).await
+}
+
+/// What stops an operation besides its budget, and how the server learns of it.
+pub(crate) struct Interrupts {
+    /// SIGTERM cancels the operation; otherwise it ends the process, as it does the Go driver when it does not
+    /// listen for the signal.
+    pub sigterm: bool,
+    /// An interrupted statement is cancelled on a second connection, as pgx does for a read-only connection;
+    /// otherwise the connection is only closed, as pgx's default context watcher does.
+    pub cancel: bool,
+}
+
+/// [`with_session`] with the given interrupts.
+pub(crate) async fn with_session_interrupts<T, E: Failure>(
+    source: &Source,
+    budget: Duration,
+    interrupts: Interrupts,
+    work: impl AsyncFnOnce(&Session) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut limits = Limits::new(budget, interrupts.sigterm);
     let session = limits.run(async { connect(source, budget).await.map_err(E::connect_failed) }).await?;
     let result = limits.run(work(&session)).await;
-    if result.as_ref().is_err_and(Failure::interrupted) {
+    if interrupts.cancel && result.as_ref().is_err_and(Failure::interrupted) {
         session.cancel().await;
     }
     session.close().await;

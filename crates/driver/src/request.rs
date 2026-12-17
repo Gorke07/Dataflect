@@ -34,6 +34,8 @@ pub fn answered_here(operation: &str) -> bool {
             | "native-data-probe"
             | "native-export-csv"
             | "native-export-jsonl"
+            | "plan"
+            | "apply"
     )
 }
 
@@ -69,6 +71,12 @@ pub struct Request {
     native_data_scan: Option<crate::data_scan::ScanInput>,
     #[serde(default)]
     native_data_probe: Option<crate::data_scan::ProbeInput>,
+    #[serde(default)]
+    changes: Option<Vec<crate::changes::Change>>,
+    #[serde(default)]
+    write_environment: Option<String>,
+    #[serde(default)]
+    reviewed_change_digest: Option<String>,
 }
 
 impl Request {
@@ -82,8 +90,11 @@ impl Request {
         }
         // A script request is strict at every level in Go (`decodeNativeQueryScript`). Scan and probe requests are
         // looser there; the strict ones, which the editor sends, are answered here and the rest left to Go.
-        if matches!(operation, "native-query-script" | "native-data-scan" | "native-data-probe" | "native-export-csv" | "native-export-jsonl")
-            && !strict::deep(input)
+        // Staged edits are decoded strictly here too: the app sends no nulls and no repeated keys.
+        if matches!(
+            operation,
+            "native-query-script" | "native-data-scan" | "native-data-probe" | "native-export-csv" | "native-export-jsonl" | "plan" | "apply"
+        ) && !strict::deep(input)
         {
             return None;
         }
@@ -107,7 +118,23 @@ impl Request {
         {
             return false;
         }
+        let staged = matches!(self.operation.as_str(), "plan" | "apply");
+        if !staged && (self.changes.is_some() || self.write_environment.is_some() || self.reviewed_change_digest.is_some()) {
+            return false;
+        }
         match self.operation.as_str() {
+            // Staged edits to a writable PostgreSQL connection in a reviewed environment. Requests without an
+            // environment, and applies under a policy that classifies endpoints, stay with the Go build.
+            "plan" | "apply" => {
+                self.source.engine == "postgres"
+                    && !self.source.read_only
+                    && self.source.direct_tls()
+                    && self.object.is_some()
+                    && self.changes.is_some()
+                    && self.write_environment.is_some()
+                    && self.no_other_fields()
+                    && (self.operation == "plan" || !crate::changes::classified_policy())
+            }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
             "native-schema-snapshot" => {
@@ -236,6 +263,8 @@ impl Request {
 pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     sql_diagnosis: Option<crate::diagnosis::Diagnosis>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    policy_denied: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     ssh_issue: Option<crate::ssh::SshIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,6 +283,12 @@ pub struct Reply {
     sql_catalog: Option<crate::sql_catalog::Catalog>,
     #[serde(skip_serializing_if = "Option::is_none")]
     structure: Option<crate::structure::Structure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updates: Option<Vec<crate::changes::Update>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_digest: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    change_outcome_unknown: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     objects: Vec<crate::browse::Object>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -287,6 +322,16 @@ impl Reply {
     }
 
     /// An SSH bastion failure: Go replies with the issue and its text for every operation.
+    fn write_error(error: &crate::changes::WriteError, password: &str) -> Self {
+        if error.denied && !error.outcome_unknown {
+            return Self { policy_denied: true, error: Some(crate::policy::DENIED.into()), ..Self::default() };
+        }
+        match error.error.ssh() {
+            Some(ssh) if !error.outcome_unknown => Self::ssh(ssh),
+            _ => Self { error: Some(error.error.text(password)), change_outcome_unknown: error.outcome_unknown, ..Self::default() },
+        }
+    }
+
     fn ssh(issue: crate::ssh::SshIssue) -> Self {
         Self { ssh_issue: Some(issue), error: Some(issue.text().into()), ..Self::default() }
     }
@@ -344,6 +389,19 @@ pub async fn run(request: &Request) -> Reply {
                 Err(issue) => Reply::read_issue(issue),
             }
         }
+        "plan" | "apply" => crate::changes::run(
+            request.operation == "apply",
+            &request.source,
+            request.object.as_ref(),
+            request.changes.as_deref(),
+            request.write_environment.as_deref(),
+            request.reviewed_change_digest.as_deref(),
+        )
+        .await
+        .map_or_else(
+            |error| Reply::write_error(&error, &request.source.password),
+            |plan| plan.map_or_else(Reply::default, |plan| Reply { updates: Some(plan.updates), change_digest: Some(plan.digest), ..Reply::default() }),
+        ),
         "relation-structure" => match crate::structure::relation_structure(&request.source, &request.object.clone().unwrap_or_default()).await {
             Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),

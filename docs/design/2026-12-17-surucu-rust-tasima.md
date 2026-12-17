@@ -203,6 +203,26 @@ korunuyor.
      `check-row-edits` Go'da yalnızca MySQL; MySQL diliminde.
 4. PostgreSQL yazma ve inceleme: `apply`, `plan`, `native-sql-write-*`, `native-migration-*`, içe ve dışa aktarma,
    yedek alma ve geri yükleme.
+   - **Yönetilen yazma politikası** (`policy.rs`). Makine politikası (macOS'ta `/Library/Application
+     Support/Dataflect/database-policy.json`, Linux'ta `/etc/dataflect/…`) kökten başlayarak bağlantı izlemeden
+     açılıyor; her adım root'a ait, grup ve başkaları yazamıyor, macOS'ta ACL'de yalnızca reddeden girdiler var.
+     `DATAFLECT_DATABASE_POLICY` ek dosyası ortamları daraltıyor ve sınıflandırıcı ekliyor. Biçim: sürüm 1 (yalnızca
+     ortamlar) ya da 2 (en çok 64 uç nokta ile sınıflandırma). Herhangi bir şüphe yazmayı reddediyor.
+     `--check-database-write-policy [--validate-stdin]` Go ile aynı durum satırını ve çıkış kodunu veriyor; 26
+     politika metni, ek dosya ve bağlantı/dizin/büyük dosya durumları Go ile karşılaştırılıyor.
+   - **Hazırlanan düzenlemeler** (`changes.rs`). `plan` salt okunur bir işlemde her güncelleme, ekleme ve silme için
+     parametreli ifadeyi ve satır korumasını (`SELECT … FOR UPDATE`) üretiyor; özet (digest) Go'nun JSON'u
+     (`Version`, `WriteEnvironment`, kimliksiz bağlantı, nesne, tablo OID'i, sütunlar, ifadeler) üzerinden SHA-256.
+     `apply` tabloyu `ROW EXCLUSIVE` kipte kilitliyor, planı yeniden kurup özeti karşılaştırıyor, politikayı
+     okuyor, her satırı korumayla doğrulayıp yazıyor (tam bir satır değişmeli), politikayı yeniden okuyup
+     onaylıyor. Onay sırasındaki hata ya da kesinti `change_outcome_unknown` ve "The database did not confirm
+     commit: …". Go gibi doğrudan yazılabilir bağlantıda SIGTERM dinlenmiyor (süreç ölüyor, sunucu geri alıyor),
+     zaman aşımında istek iptal edilmiyor, bağlantı kapatılıyor; SSH üzerinden SIGTERM dinleniyor. Yalnızca
+     `write_environment` taşıyan istekler (uygulama hep gönderiyor) burada; ortamsız eski istekler ve uç nokta
+     sınıflandıran bir politika altındaki `apply` Go'ya gidiyor (karar ayrıştırmada, sunucuya dokunmadan). Canlı
+     test her durumu iki sürücüde aynı şablondan kopyalanan veritabanında çalıştırıp yanıtı ve `pg_dump` çıktısını
+     karşılaştırıyor: 32 plan, 16 uygulama (ertelenmiş benzersizlik ihlaliyle onay hatası dahil), politika
+     retleri, ek politikalar, SSH üzerinden plan ve uygulama, SIGTERM ile kesilen uygulama.
 5. MySQL ve MariaDB için aynı sıra.
 6. SQL Server. `tiberius`'un çalışan bir isteği iptal edip edemediği ve Go'daki her kimlik doğrulama ve TLS
    kipini destekleyip desteklemediği önce denenecek.
@@ -232,7 +252,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-data-scan`, `native-data-probe` | P M | P (salt okunur) |
 | `native-data-transfer` | P M | — |
 | `check-row-edits` | M | — |
-| `plan`, `apply` | P M | — |
+| `plan`, `apply` | P M | P (yazılabilir, ortamlı) |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | — |
 | `native-migration-review`, `native-migration-apply` | P M | — |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | — |
@@ -242,6 +262,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `session-activity` (M), `native-postgres-session-activity` (P) | P M | P (salt okunur) |
 | `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | — |
 | `--check-database-recovery-tools` | — | — |
+| `--check-database-write-policy` | — | bitti |
 
 "P (salt okunur)": doğrudan TLS, istemci sertifikası ve SSH atlama sunucusu dahil. Motor sütunu Go'dan ve
 uygulamadaki istek denetimlerinden okundu. Her dilimde ilgili Go kodu yeniden okunarak

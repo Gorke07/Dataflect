@@ -291,7 +291,7 @@ pub(crate) fn settings(browse: Option<&Browse>) -> Result<Settings<'_>, Issue> {
 }
 
 /// The columns of a relation, in order, with each one's position in the primary key or 0 (`listColumns`).
-const COLUMNS: &str = "SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod),
+pub(crate) const COLUMNS: &str = "SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod),
 			CASE WHEN a.attnotnull THEN 'No' ELSE 'Yes' END, pg_get_expr(d.adbin,d.adrelid),
 			COALESCE(CASE WHEN array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)<i.indnkeyatts
 			  THEN array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)+1 END,0), a.attgenerated<>'' OR a.attidentity='a',
