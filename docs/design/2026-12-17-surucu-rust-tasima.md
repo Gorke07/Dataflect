@@ -507,6 +507,14 @@ kullanıcı onayı gerekiyor. Onay yoksa SQL Server taşıması doğrulanamaz; d
 sonuçtaki veritabanı durumu karşılaştırılacak. İşlem ortasında SIGTERM ve `change_outcome_unknown` (commit sonucu
 bilinmiyor) yolu da denenecek.
 
+**Uygulamanın göndermediği istek biçimleri.** Uygulamanın `Source` yapısında `local_plaintext` ve `path` yok;
+okuma işlemleri hep `read_only: true`, yazılabilir bağlantı yalnızca yazma işlemlerinde (`plan`/`apply`, içe aktarma,
+aktarım, göç, SQL yazma ve geri yükleme uygulaması) gönderiliyor; PostgreSQL düzenlemeleri hep `write_environment`
+taşıyor. Go bu biçimleri (yazılabilir bağlantıda okuma, düz bağlantı, eski `columns`/`data`/`count-rows`/`sqlite-*`
+işlemleri, hatta bilinmeyen işlem adları) yine de bağlanıp çalıştırıyor. Bunlar taşınmayacak: Go silindiğinde
+`covered()` dışındaki her istek Go'nun genel reddini (`{"error":"Invalid database request."}`) alacak. Bugün bu
+istekler hâlâ Go'ya gidiyor.
+
 **Go'nun silinmesinden önce.** Go, testlerin karşılaştırma ölçütü. Silmeden önce yanıtları sabit dosyalara (golden)
 dondurulacak. "Bitti" şu demek: `delegate` modülü yok, Go derlenmiyor ve paketlenmiyor, `--check-database-driver` ve
 test takımı Go olmadan geçiyor.
