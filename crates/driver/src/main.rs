@@ -27,6 +27,8 @@ mod migration;
 mod parameters;
 mod policy;
 mod postgres;
+#[cfg(unix)]
+mod recovery;
 mod request;
 mod schema;
 mod script;
@@ -77,12 +79,25 @@ fn main() -> ExitCode {
     if first.is_some_and(|first| first.starts_with("--check-database-write-policy")) {
         return policy::diagnostic(&args);
     }
+    // The PostgreSQL tools' identity; the report of every engine's tools stays with the Go build.
+    #[cfg(unix)]
+    if first == Some("--check-database-recovery-tools") && args.len() == 2 && args[1] == "--identity=postgres" {
+        return recovery::tool_identity_command();
+    }
     let operation = match (first, args.get(1).and_then(|arg| arg.to_str())) {
         (Some(flag), Some(operation)) if args.len() == 2 && flag == native_protocol_flag() => operation,
         _ => return delegate::exec(&args),
     };
     // On Windows the app can hand over a cancellation event that the Go build negotiates before the request.
-    if !request::answered_here(operation) || std::env::var_os(RECOVERY_CANCEL_EVENT_ENV).is_some() {
+    if std::env::var_os(RECOVERY_CANCEL_EVENT_ENV).is_some() {
+        return delegate::exec(&args);
+    }
+    // PostgreSQL backups and restores read their own input after the banner.
+    #[cfg(unix)]
+    if operation == recovery::BACKUP || operation == recovery::RESTORE {
+        return recovery::run_command(operation, native_protocol_banner().as_bytes());
+    }
+    if !request::answered_here(operation) {
         return delegate::exec(&args);
     }
     // The app reads the banner before it writes the request.

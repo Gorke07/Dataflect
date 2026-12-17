@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 /// The `source` object of a request. Empty strings mean "not set", as in Go.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub engine: String,

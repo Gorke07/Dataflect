@@ -3789,3 +3789,381 @@ fn data_transfers_through_a_bastion_match_the_go_driver() {
     let reply = compare_transfer(&cluster, &held, &env, Some(std::time::Duration::from_millis(2500)), Some("shop.dst"));
     assert_eq!(reply["native_data_transfer_issue"]["code"], "cancelled", "{reply}");
 }
+
+/// What the recovery tests store: a table with an index, a view, a sequence and rows.
+const RECOVERY_FIXTURE: &[&str] = &[
+    "CREATE TABLE items (id integer PRIMARY KEY, name text NOT NULL, price numeric(8,2))",
+    "INSERT INTO items SELECT n, 'item ' || n, n * 1.5 FROM generate_series(1, 500) n",
+    "CREATE INDEX items_name ON items (name)",
+    "CREATE VIEW cheap AS SELECT id, name FROM items WHERE price < 10",
+    "CREATE SEQUENCE tickets START 42",
+];
+
+/// The roles the recovery tests use: a reader for backups, a dedicated creator for restores, and passwords that
+/// need escaping in a password file.
+const DUMPER_PASSWORD: &str = r"d:u\m*p";
+const RESTORER_PASSWORD: &str = r"r:e\s*t";
+
+fn recovery_cluster() -> Option<Cluster> {
+    let cluster = Cluster::start()?;
+    for statement in RECOVERY_FIXTURE {
+        cluster.psql_in("app", statement);
+    }
+    cluster.psql(&format!("CREATE ROLE dumper LOGIN PASSWORD '{DUMPER_PASSWORD}' IN ROLE pg_read_all_data"));
+    cluster.psql(&format!("CREATE ROLE restorer LOGIN CREATEDB PASSWORD '{RESTORER_PASSWORD}'"));
+    Some(cluster)
+}
+
+/// The archive inside a backup's frames.
+fn backup_archive(raw: &[u8]) -> Option<Vec<u8>> {
+    let rest = raw.strip_prefix(b"dataflect-database-driver native-protocol=32\n".as_slice())?;
+    let mut rest = rest.strip_prefix(b"CYDBBKP1".as_slice())?;
+    let mut file = Vec::new();
+    loop {
+        let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        rest = &rest[4..];
+        if length == 0 {
+            let size = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
+            return (rest.len() == 4 && size as usize == file.len()).then_some(file);
+        }
+        assert!(length <= 64 * 1024);
+        file.extend_from_slice(rest.get(..length)?);
+        rest = &rest[length..];
+    }
+}
+
+/// The SQL script an archive holds, as `pg_restore` writes it without connecting.
+fn archive_script(cluster: &Cluster, archive: &[u8]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("archive.dump");
+    std::fs::write(&path, archive).unwrap();
+    let output = Command::new(cluster.bin.join("pg_restore")).args(["--format=custom", "--restrict-key=dataflect", "--file=-"]).arg(&path).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// A backup request for `app`.
+fn backup_request(cluster: &Cluster, edit: Edit) -> String {
+    let mut request = serde_json::json!({
+        "operation": "native-postgres-backup",
+        "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+            "user": "dumper", "password": DUMPER_PASSWORD, "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        },
+    });
+    edit(&mut request);
+    request.to_string()
+}
+
+/// Run a backup through both drivers: the same exit status, and on success archives of the same script. The Go
+/// archive.
+fn compare_backup(cluster: &Cluster, request: &str) -> Option<Vec<u8>> {
+    let go = common::go_driver()?;
+    let args = ["--native-protocol=32", "native-postgres-backup"];
+    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, &[]).0;
+    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, &[]).0;
+    assert_eq!(have.code, want.code, "{request}");
+    if want.code != Some(0) {
+        assert_eq!(have.raw, b"dataflect-database-driver native-protocol=32\n", "{request}");
+        assert_eq!(want.raw, have.raw, "{request}");
+        return None;
+    }
+    let (want, have) = (backup_archive(&want.raw).expect("Go frames"), backup_archive(&have.raw).expect("Rust frames"));
+    assert!(want.starts_with(b"PGDMP") && have.starts_with(b"PGDMP"));
+    assert_eq!(archive_script(cluster, &have), archive_script(cluster, &want), "{request}");
+    Some(want)
+}
+
+#[test]
+fn backups_match_the_go_driver() {
+    let Some(cluster) = recovery_cluster() else { return };
+    let Some(archive) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { return };
+    let script = archive_script(&cluster, &archive);
+    assert!(script.contains("CREATE TABLE public.items") && script.contains("COPY public.items"), "{script}");
+    let refused: &[Edit] = &[
+        &|request| request["source"]["read_only"] = false.into(),
+        &|request| request["source"]["engine"] = "mysql".into(),
+        &|request| request["operation"] = "native-mysql-backup".into(),
+        &|request| request["source"]["ssh_bastion"] = "jump".into(),
+        &|request| request["source"]["local_plaintext"] = true.into(),
+        &|request| request["source"]["path"] = "/tmp/x".into(),
+        &|request| request["source"]["mysql_session_time_zone"] = "+00:00".into(),
+        &|request| request["source"]["port"] = 0.into(),
+        &|request| request["source"]["user"] = "".into(),
+        &|request| request["source"]["password"] = "a\nb".into(),
+        &|request| request["source"]["host"] = "".into(),
+        &|request| request["extra"] = 1.into(),
+        &|request| request["source"]["extra"] = 1.into(),
+        &|request| request["source"]["password"] = serde_json::Value::Null,
+        &|request| request["source"]["client_certificate_pem"] = "x".into(),
+    ];
+    for edit in refused {
+        let request = backup_request(&cluster, edit);
+        assert!(compare_backup(&cluster, &request).is_none(), "{request}");
+    }
+    // A failing dump, an untrusted server and requests that Go cannot read.
+    let failing: &[Edit] =
+        &[&|request| request["source"]["password"] = "wrong".into(), &|request| request["source"]["database"] = "missing".into(), &|request| {
+            request["source"]["ca_certificate_pem"] = serde_json::Value::String(String::new())
+        }];
+    for edit in failing {
+        let request = backup_request(&cluster, edit);
+        assert!(compare_backup(&cluster, &request).is_none(), "{request}");
+    }
+    let base = backup_request(&cluster, &|_| {});
+    for request in [
+        format!("{base} x"),
+        base.replacen("{", r#"{"operation":"native-postgres-backup","#, 1),
+        "[]".to_owned(),
+        String::new(),
+        format!("{base}{}", " ".repeat(512 * 1024 + 1 - base.len())),
+        format!("{base}{}", " ".repeat(512 * 1024 - base.len())),
+        base.replace("dumper", "dump\\ud800er"),
+    ] {
+        // Exactly at the limit a padded request is still a request.
+        let at_limit = request.len() == 512 * 1024;
+        assert_eq!(compare_backup(&cluster, &request).is_some(), at_limit, "{request:.200}");
+    }
+}
+
+/// A restore header and its archive, as the app writes them after the banner.
+fn restore_input(header: &serde_json::Value, archive: &[u8]) -> Vec<u8> {
+    let header = header.to_string();
+    let mut input = (header.len() as u32).to_be_bytes().to_vec();
+    input.extend_from_slice(header.as_bytes());
+    input.extend_from_slice(archive);
+    input
+}
+
+/// A restore header: a review into `destination`, or an apply of `review`.
+fn restore_header(cluster: &Cluster, destination: &str, review: Option<&serde_json::Value>) -> serde_json::Value {
+    let mut header = serde_json::json!({
+        "operation": if review.is_some() { "native-postgres-restore-apply" } else { "native-postgres-restore-review" },
+        "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "postgres",
+            "user": "restorer", "password": RESTORER_PASSWORD, "read_only": review.is_none(), "ca_certificate_pem": cluster.ca("ca"),
+        },
+        "destination": destination,
+        "environment": "development",
+    });
+    if let Some(review) = review {
+        header["review"] = review.clone();
+    }
+    header
+}
+
+/// Run a restore through one driver: its reply.
+fn run_restore(driver: &PathBuf, input: &[u8], answer_here: bool, env: &[(&str, &str)], sigterm: Option<std::time::Duration>) -> serde_json::Value {
+    let args = ["--native-protocol=32", "--native-postgres-restore"];
+    let outcome = common::run_timed(driver, &args, input, answer_here, sigterm, env).0;
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+    let line = outcome.stdout.strip_prefix("dataflect-database-driver native-protocol=32\n").expect("banner");
+    assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line}");
+    serde_json::from_str(line).unwrap()
+}
+
+/// The schema and rows of a database, without owners.
+fn dump_database(cluster: &Cluster, database: &str) -> String {
+    let output = Command::new(cluster.bin.join("pg_dump"))
+        .env("PGPASSWORD", "secret")
+        .args(["--no-owner", "--no-acl", "--restrict-key=dataflect", "-h"])
+        .arg(cluster.dir.path())
+        .args(["-p", &cluster.port.to_string(), "-U", "postgres", "-d", database])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Run the same restore through both drivers, `reset` before each: the same reply, and the Go one.
+fn compare_restore(input: &[u8], env: &[(&str, &str)], reset: &dyn Fn()) -> Option<serde_json::Value> {
+    let go = common::go_driver()?;
+    reset();
+    let want = run_restore(&go, input, false, env, None);
+    reset();
+    let have = run_restore(&common::rust_driver(), input, true, env, None);
+    assert_eq!(have, want);
+    Some(want)
+}
+
+#[test]
+fn restores_match_the_go_driver() {
+    let Some(cluster) = recovery_cluster() else { return };
+    let Some(archive) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { return };
+    let drop_copy = || cluster.psql("DROP DATABASE IF EXISTS copy WITH (FORCE)");
+    let nothing = || {};
+
+    // The review binds the server, the login, the archive and the destination; both drivers agree on its digest.
+    let review = compare_restore(&restore_input(&restore_header(&cluster, "copy", None), &archive), &[], &nothing).unwrap();
+    let review = review["review"].clone();
+    assert_eq!(review["bytes"], archive.len() as u64, "{review}");
+    assert!(review["objects"].as_u64().unwrap() > 0, "{review}");
+
+    // An apply creates the database and restores into it; both leave the same database.
+    let apply = restore_input(&restore_header(&cluster, "copy", Some(&review)), &archive);
+    let go = common::go_driver().unwrap();
+    drop_copy();
+    let want = run_restore(&go, &apply, false, &[], None);
+    assert_eq!(want["result"]["outcome"], "restored", "{want}");
+    let want_dump = dump_database(&cluster, "copy");
+    drop_copy();
+    let have = run_restore(&common::rust_driver(), &apply, true, &[], None);
+    assert_eq!(have, want);
+    assert_eq!(dump_database(&cluster, "copy"), want_dump);
+    assert!(want_dump.contains("COPY public.items"), "{want_dump}");
+
+    // The destination now exists.
+    let occupied = compare_restore(&apply, &[], &nothing).unwrap();
+    assert_eq!(occupied["issue"]["code"], "occupied", "{occupied}");
+    let occupied = compare_restore(&restore_input(&restore_header(&cluster, "copy", None), &archive), &[], &nothing).unwrap();
+    assert_eq!(occupied["issue"]["code"], "occupied", "{occupied}");
+
+    // Requests the drivers refuse, and changed inputs.
+    let fresh = compare_restore(&restore_input(&restore_header(&cluster, "fresh", None), &archive), &[], &nothing).unwrap()["review"].clone();
+    let mut cases: Vec<Vec<u8>> = Vec::new();
+    let mut header_case = |edit: &dyn Fn(&mut serde_json::Value), applied: bool| {
+        let mut header = restore_header(&cluster, "fresh", applied.then_some(&fresh));
+        edit(&mut header);
+        cases.push(restore_input(&header, &archive));
+    };
+    header_case(&|_| {}, false);
+    header_case(&|header| header["review"]["objects"] = (header["review"]["objects"].as_u64().unwrap() + 1).into(), true);
+    header_case(&|header| header["review"]["bytes"] = (header["review"]["bytes"].as_u64().unwrap() + 1).into(), true);
+    header_case(&|header| header["review"]["digest"] = "0".repeat(64).into(), true);
+    header_case(&|header| header["review"]["digest"] = "A".repeat(64).into(), true);
+    header_case(&|header| header["review"]["bytes"] = 5.into(), true);
+    header_case(&|header| header["review"].as_object_mut().unwrap().remove("objects").map(|_| ()).unwrap(), true);
+    header_case(&|header| header["review"]["environment"] = "staging".into(), true);
+    header_case(&|header| header["source"]["read_only"] = true.into(), true);
+    header_case(&|header| header["source"]["read_only"] = false.into(), false);
+    header_case(&|header| header["destination"] = "postgres".into(), false);
+    header_case(&|header| header["destination"] = "x".repeat(64).into(), false);
+    header_case(&|header| header["destination"] = "a\u{200b}b".into(), false);
+    header_case(&|header| header["destination"] = " ".into(), false);
+    header_case(
+        &|header| {
+            header["source"]["user"] = "postgres".into();
+            header["source"]["password"] = "secret".into();
+        },
+        false,
+    );
+    header_case(
+        &|header| {
+            header["source"]["user"] = "dumper".into();
+            header["source"]["password"] = DUMPER_PASSWORD.into();
+        },
+        false,
+    );
+    header_case(&|header| header["source"]["password"] = "wrong".into(), false);
+    header_case(&|header| header["source"]["password"] = "a\rb".into(), false);
+    header_case(&|header| header["source"]["database"] = "missing".into(), false);
+    header_case(&|header| header["source"]["host"] = "localhost".into(), false);
+    header_case(&|header| header["source"]["ssh_bastion"] = "jump".into(), false);
+    header_case(&|header| header["source"]["path"] = "/tmp/x".into(), false);
+    header_case(&|header| header["source"]["engine"] = "mysql".into(), false);
+    header_case(&|header| header["source"]["mysql_session_time_zone"] = "+00:00".into(), false);
+    header_case(&|header| header["environment"] = "production".into(), false);
+    header_case(&|header| header["environment"] = "".into(), false);
+    header_case(&|header| header["environment"] = serde_json::Value::Null, false);
+    header_case(&|header| header["extra"] = 1.into(), false);
+    header_case(&|header| header["operation"] = "native-mysql-restore-review".into(), false);
+    let base = restore_header(&cluster, "fresh", None).to_string();
+    for raw in [base.replacen("{", r#"{"destination":"other","#, 1), format!("{base} "), "[]".to_owned(), base.replace("fresh", "fr\\ud800esh")] {
+        let mut input = (raw.len() as u32).to_be_bytes().to_vec();
+        input.extend_from_slice(raw.as_bytes());
+        input.extend_from_slice(&archive);
+        cases.push(input);
+    }
+    for broken in [&archive[..5], b"PGDMP-not-an-archive".as_slice(), &archive[..archive.len() / 2], b"".as_slice()] {
+        cases.push(restore_input(&restore_header(&cluster, "fresh", None), broken));
+    }
+    cases.push(vec![0, 0, 0, 0]);
+    cases.push(vec![0, 2, 0, 1]);
+    cases.push(vec![0, 0, 0, 9, b'{']);
+    cases.push(Vec::new());
+    let mut codes = std::collections::BTreeSet::new();
+    for input in &cases {
+        let reply = compare_restore(input, &[], &nothing).unwrap();
+        assert!(reply.get("issue").is_some() || reply.get("review").is_some(), "{reply}");
+        codes.insert(reply["issue"]["code"].as_str().unwrap_or("review").to_owned());
+    }
+    let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+    assert_eq!(codes, ["archive_invalid", "failed", "invalid_request", "permissions", "policy_denied", "review", "review_changed"]);
+    assert!(cluster_has_no(&cluster, "fresh"));
+
+    // The write policy: a reviewed environment it does not allow is refused before anything else.
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging.json");
+    std::fs::write(&staging, r#"{"version":1,"allowed_write_environments":["staging"]}"#).unwrap();
+    let env = [("DATAFLECT_DATABASE_POLICY", staging.to_str().unwrap())];
+    let denied = compare_restore(&restore_input(&restore_header(&cluster, "fresh", None), &archive), &env, &nothing).unwrap();
+    assert_eq!(denied["issue"]["code"], "policy_denied", "{denied}");
+
+    // A permission the server refuses at creation, after the review.
+    cluster.psql("DROP DATABASE copy WITH (FORCE)");
+    let review = compare_restore(&restore_input(&restore_header(&cluster, "copy", None), &archive), &[], &nothing).unwrap()["review"].clone();
+    let apply = restore_input(&restore_header(&cluster, "copy", Some(&review)), &archive);
+    let revoked = compare_restore(&apply, &[], &|| {
+        cluster.psql("DROP DATABASE IF EXISTS copy WITH (FORCE)");
+        cluster.psql("ALTER ROLE restorer NOCREATEDB");
+    })
+    .unwrap();
+    assert_eq!(revoked["issue"]["code"], "permissions", "{revoked}");
+    cluster.psql("ALTER ROLE restorer CREATEDB");
+
+    // An archive the server cannot restore leaves the created database behind, unrestored and reported unknown.
+    cluster.psql_in("app", "CREATE EXTENSION IF NOT EXISTS dblink");
+    let Some(extended) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { panic!("backup") };
+    let review = compare_restore(&restore_input(&restore_header(&cluster, "copy", None), &extended), &[], &nothing).unwrap()["review"].clone();
+    let failed = compare_restore(&restore_input(&restore_header(&cluster, "copy", Some(&review)), &extended), &[], &drop_copy).unwrap();
+    assert_eq!(failed["issue"], serde_json::json!({"code": "failed", "outcome": "unknown"}), "{failed}");
+    drop_copy();
+}
+
+/// Whether `database` does not exist.
+fn cluster_has_no(cluster: &Cluster, database: &str) -> bool {
+    let output = Command::new(cluster.bin.join("psql"))
+        .env("PGPASSWORD", "secret")
+        .args(["-X", "-At", "-h"])
+        .arg(cluster.dir.path())
+        .args(["-p", &cluster.port.to_string(), "-U", "postgres", "-d", "postgres", "-c"])
+        .arg(format!("SELECT count(*) FROM pg_database WHERE datname = '{database}'"))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim() == "0"
+}
+
+#[test]
+fn interrupted_restores_match_the_go_driver() {
+    let Some(cluster) = recovery_cluster() else { return };
+    let Some(go) = common::go_driver() else { return };
+    let Some(archive) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { return };
+    // SIGTERM before anything ran: cancelled, before creation.
+    let review = restore_input(&restore_header(&cluster, "copy", None), &archive);
+    let want = run_restore(&go, &review, false, &[], Some(std::time::Duration::ZERO));
+    let have = run_restore(&common::rust_driver(), &review, true, &[], Some(std::time::Duration::ZERO));
+    assert_eq!(have, want);
+    assert_eq!(want["issue"]["code"], "cancelled", "{want}");
+    assert!(cluster_has_no(&cluster, "copy"));
+    // SIGTERM stops a backup with status 1 and nothing after the banner.
+    let request = backup_request(&cluster, &|_| {});
+    let args = ["--native-protocol=32", "native-postgres-backup"];
+    let want = common::run_timed(&go, &args, request.as_bytes(), false, Some(std::time::Duration::ZERO), &[]).0;
+    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, Some(std::time::Duration::ZERO), &[]).0;
+    assert_eq!((have.code, &have.raw), (want.code, &want.raw));
+    assert_eq!(want.code, Some(1));
+}
+
+#[test]
+fn postgres_tool_identities_match_the_go_driver() {
+    let Some(go) = common::go_driver() else { return };
+    let args = ["--check-database-recovery-tools", "--identity=postgres"];
+    let want = common::run_timed(&go, &args, b"", false, None, &[]).0;
+    let have = common::run_timed(&common::rust_driver(), &args, b"", true, None, &[]).0;
+    assert_eq!(have.code, want.code);
+    assert_eq!(have.stdout, want.stdout);
+    if want.code == Some(0) {
+        let identity: serde_json::Value = serde_json::from_str(&want.stdout).unwrap();
+        assert_eq!(identity["engine"], "postgres", "{identity}");
+    }
+}

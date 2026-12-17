@@ -305,11 +305,11 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-migration-review`, `native-migration-apply` | P M | P |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P |
 | `native-export-csv`, `native-export-jsonl` | P M S | P (salt okunur) |
-| `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | — |
+| `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | P (Unix) |
 | `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |
 | `session-activity` (M), `native-postgres-session-activity` (P) | P M | P (salt okunur) |
 | `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | — |
-| `--check-database-recovery-tools` | — | — |
+| `--check-database-recovery-tools` | — | `--identity=postgres` (Unix) |
 | `--check-database-write-policy` | — | bitti |
 
 "P (salt okunur)": doğrudan TLS, istemci sertifikası ve SSH atlama sunucusu dahil. Motor sütunu Go'dan ve
@@ -334,6 +334,20 @@ biçimler:
   **Bulunan hata:** tokio-postgres iptal isteğini yazıp hemen dönüyordu; yönlendirme kapanınca istek yükte sunucuya
   ulaşmadan kayboluyordu. pgx ve libpq sunucu bağlantıyı kapatana kadar bekliyor; vendored `cancel_query_raw` de
   artık bekliyor (`PATCH.md`).
+- **PostgreSQL yedek ve geri yükleme: bitti (Unix)** (`recovery.rs`). `pg_dump`/`pg_restore` Go'nun arama
+  sırasıyla bulunuyor; araçlar temizlenmiş ortamda, geçici dizindeki özel (0600) parola, CA ve istemci sertifikası
+  dosyalarıyla, `verify-full` TLS ile çalışıyor; standart hata çıktısı atılıyor. Yedek arşivi `pg_restore` ile betiğe
+  açılarak doğrulanıyor, sonra `CYDBBKP1` çerçeveleriyle gönderiliyor; çıkış kodları Go'nunkiler (21, 22, 25, 26, 27,
+  1). Geri yükleme incelemesi arşivi, sunucu adresini, veritabanı ve rol OID'lerini ve TLS güvenini özetle bağlıyor;
+  uygulama veritabanını `template0`'dan bağlantıya kapalı oluşturuyor, PUBLIC yetkilerini kaldırıyor, arşivi tek
+  işlemde yüklüyor ve ayrı bir salt okunur oturumla doğruluyor. Sonuç (`before_creation`, `created_unrestored`,
+  `unknown`, `restored`) Go'daki adımlarda değişiyor. SIGTERM bayraktan önce yakalanıyor; durdurulan araç öldürülüp
+  beklendikten sonra geçici dizin siliniyor. Canlı testte yedek (`:` ve `\` içeren parola, 18 hata durumu, 512 KiB
+  sınırı), inceleme özetinin iki sürücüde aynı çıkması, uygulama sonrası veritabanı dökümünün eşitliği, dolu hedef,
+  değişmiş inceleme, yetkisiz rol, politika reddi, bozuk arşivler, sunucunun reddettiği uzantı (`created` sonrası
+  `unknown`) ve SIGTERM Go ile aynı. `--check-database-recovery-tools --identity=postgres` de Rust'ta; motorların
+  toplu raporu MySQL/MariaDB araç keşfi taşınana kadar Go'da. **Windows'ta** iptal olayı ve geçici dizin kuralları
+  yüzünden bu işlemler Go'da kalıyor: Go silinmeden önce taşınması gereken bir engel.
 - **Ayar denetiminin sırası:** Go bağlantı ayarlarını (SSH, ana makine, TLS) bağlantı havuzunu açarken, işlemin kendi
   denetiminden önce yapıyor; Rust'ta `postgres::settings` aynı sırayı izliyor.
 - **Bulunan fark: veri anlık görüntüsünün düzen özeti** Go'nun kimlik bilgileri çıkarılmış `source` yapısını tüm

@@ -132,7 +132,7 @@ pub(crate) struct Session {
 impl Session {
     /// Send Terminate and wait briefly for the connection to end, as database/sql does when it closes a connection,
     /// so the server logs an ordinary disconnect.
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         let Self { client, mut connection, .. } = self;
         drop(client);
         if tokio::time::timeout(CLOSE_TIMEOUT, &mut connection).await.is_err() {
@@ -143,7 +143,7 @@ impl Session {
     /// Ask the server to stop the running statement on a second connection, as pgx does for a read-only connection
     /// whose context ends, so the server does not go on working for nobody. Through a bastion, the second connection
     /// is a second forwarding.
-    async fn cancel(&self) {
+    pub(crate) async fn cancel(&self) {
         let token = self.client.cancel_token();
         let cancel = async {
             match &self.bastion {
@@ -186,8 +186,8 @@ pub(crate) fn settings(source: &Source) -> Result<Settings, Issue> {
     Ok(Settings { tls, bastion })
 }
 
-async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
-    let Settings { tls, bastion } = settings(source)?;
+/// The connection settings pgx gets, with the given statement timeout.
+fn config(source: &Source, statement_timeout: Duration) -> tokio_postgres::Config {
     let mut config = tokio_postgres::Config::new();
     config
         .host(&source.host)
@@ -197,9 +197,41 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
         .password(&source.password)
         .dbname(&source.database)
         .application_name(APPLICATION_NAME)
-        .options(format!("-c statement_timeout={} -c lock_timeout=5000 -c standard_conforming_strings=on", statement_timeout(budget).as_millis()))
+        .options(format!("-c statement_timeout={} -c lock_timeout=5000 -c standard_conforming_strings=on", statement_timeout.as_millis()))
         .ssl_mode(SslMode::Require)
         .connect_timeout(CONNECT_TIMEOUT);
+    config
+}
+
+/// A direct connection whose statement timeout is `statement_timeout` exactly (a query timeout in Go's
+/// `connectWithOptions`), and the server address it reached, as Go reads it from the socket.
+pub(crate) async fn connect_with_peer(source: &Source, statement_timeout: Duration) -> Result<(Session, std::net::IpAddr), Issue> {
+    let Settings { tls, bastion } = settings(source)?;
+    if bastion.is_some() {
+        return Err(Issue::Failed);
+    }
+    let config = config(source, statement_timeout);
+    let connected = async {
+        let stream = tokio::net::TcpStream::connect((source.host.as_str(), source.port)).await.map_err(|_| Issue::ConnectionFailed)?;
+        let peer = stream.peer_addr().map_err(|_| Issue::ConnectionFailed)?;
+        let (client, connection) = config.connect_raw(stream, tls.clone()).await.map_err(|error| issue(&error, Phase::Connect))?;
+        Ok::<_, Issue>((client, connection, peer))
+    };
+    let (client, connection, peer) = tokio::time::timeout(CONNECT_TIMEOUT, connected).await.map_err(|_| Issue::Timeout)??;
+    if let std::net::SocketAddr::V6(address) = peer
+        && address.scope_id() != 0
+    {
+        return Err(Issue::Failed);
+    }
+    let connection = tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    Ok((Session { client, connection, tls, bastion: None }, peer.ip().to_canonical()))
+}
+
+async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
+    let Settings { tls, bastion } = settings(source)?;
+    let config = config(source, statement_timeout(budget));
     // As pgx's connect_timeout, the limit covers the forwarding or TCP, TLS and the login, and running out of it is a
     // timeout.
     let (client, connection) = match &bastion {

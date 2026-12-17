@@ -42,7 +42,7 @@ pub struct Policy {
 }
 
 /// `databaseWriteBit`.
-fn write_bit(environment: &str) -> u8 {
+pub(crate) fn write_bit(environment: &str) -> u8 {
     match environment {
         "development" => DEVELOPMENT,
         "staging" => STAGING,
@@ -172,7 +172,7 @@ fn endpoint_identity(engine: &str, host: &str, port: u16, database: &str, route:
 }
 
 /// `normalizedDatabasePolicyHost`: an IP address in its canonical form, or a DNS name in lower case.
-fn normalized_host(host: &str) -> Option<String> {
+pub(crate) fn normalized_host(host: &str) -> Option<String> {
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
         return Some(match address {
             std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| v6.to_string(), |v4| v4.to_string()),
@@ -194,7 +194,7 @@ fn normalized_host(host: &str) -> Option<String> {
 }
 
 /// `unsafeDatabasePolicyCharacter`.
-fn unsafe_character(char: char) -> bool {
+pub(crate) fn unsafe_character(char: char) -> bool {
     crate::go_text::is_control(char)
         || ('\u{200b}'..='\u{200f}').contains(&char)
         || ('\u{2028}'..='\u{202e}').contains(&char)
