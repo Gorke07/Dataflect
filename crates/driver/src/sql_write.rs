@@ -26,7 +26,7 @@ const MAX_ROWS: usize = 50;
 /// The operation budget (`operationTimeout`).
 const BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 /// The longest table identity (`catalogByteLimit`).
-const IDENTITY_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const IDENTITY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// The review data of a request (`nativeSQLWriteRequest`).
 #[derive(Debug, Deserialize)]
@@ -947,7 +947,7 @@ fn digest(sql: &str, environment: &str, identity: &str, layout: &str, preimages:
 }
 
 /// `postgresNativeImportIdentity`: the table and everything about it a reviewed write depends on.
-const TARGET_IDENTITY: &str = r#"SELECT pg_catalog.jsonb_build_array(
+pub(crate) const TARGET_IDENTITY: &str = r#"SELECT pg_catalog.jsonb_build_array(
 	c.oid, pg_catalog.current_database(), c.reltype, c.relpersistence, c.reloptions, c.reltablespace, c.relreplident,
 	pg_catalog.current_setting('TimeZone'), pg_catalog.current_setting('DateStyle'),
 	pg_catalog.current_setting('server_encoding'),
@@ -985,7 +985,7 @@ const TARGET_IDENTITY: &str = r#"SELECT pg_catalog.jsonb_build_array(
 		)"#;
 
 /// Custom operators behind the table's indexes and constraints (`postgresNativeSQLWriteUnsafeOperators`).
-const UNSAFE_OPERATORS: &str = r#"WITH target AS (
+pub(crate) const UNSAFE_OPERATORS: &str = r#"WITH target AS (
 	SELECT c.oid FROM pg_catalog.pg_class c
 	JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 	WHERE n.nspname=$1 AND c.relname=$2

@@ -251,6 +251,17 @@ korunuyor.
      denetimini, politikayı, olay tetikleyiciyi, kilit zaman aşımını, SIGTERM'i ve SSH atlama sunucusu üzerinden
      (her iki bağlantı, yalnız hedef, yalnız kaynak) incelemeyi ve uygulamayı karşılaştırıyor. Özet veritabanı
      OID'sini bağladığından uygulamalar çapraz doğrulanıyor: Go'nun özetiyle Rust, Rust'ın özetiyle Go uyguluyor.
+   - **İçe aktarma** (`import.rs`). CSV için Go'nun `encoding/csv` okuyucusu (boş satırları atlama, `\r\n`
+     normalleştirme, sondaki `\r`, sıkı tırnak kuralları) ve `\N`/`\E`/`\Q`/`\\` hücre kodlaması
+     (`strconv.Unquote` birebir), JSON Lines için satır başına tek nesne, tekrarsız anahtar, skaler değer ya da
+     `{"$binary": …}`, sayılar yazıldığı gibi. Hücreler `import_values.rs` kurallarıyla sütuna bağlanıyor (CSV sayı ve
+     mantıksal dönüşümü, eski UTC tarih ve zaman damgası biçimleri dahil). İnceleme özeti belge ile tablo kimliğini,
+     sütunları ve eşlemeyi bağlıyor; uygulama `SHARE ROW EXCLUSIVE` kilidiyle satır satır ekliyor, sınıflandırılmış
+     politikada hedefi koruyor ve politikayı üç kez okuyor. SQLite tablosu kopyası (`sqlite-jsonl`) satırların
+     `record_send` özetleriyle tablodakini karşılaştırıyor (zaten eşleşen, çakışan, sonradan doldurulan). Uygulama
+     isteği 22 MB'a kadar burada yanıtlanıyor. Canlı test geçerli CSV ve JSON Lines belgelerini, 36 reddedilen belge
+     ya da hücreyi, eşleme ve istek denetimlerini, politikayı (sınıflandırılmış dahil), SQLite kopyasını, kilit
+     zaman aşımını ve SIGTERM'i iki sürücüde karşılaştırıyor.
 5. MySQL ve MariaDB için aynı sıra.
 6. SQL Server. `tiberius`'un çalışan bir isteği iptal edip edemediği ve Go'daki her kimlik doğrulama ve TLS
    kipini destekleyip desteklemediği önce denenecek.
@@ -283,7 +294,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı) |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P |
 | `native-migration-review`, `native-migration-apply` | P M | P |
-| `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | — |
+| `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P |
 | `native-export-csv`, `native-export-jsonl` | P M S | P (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | — |
 | `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |

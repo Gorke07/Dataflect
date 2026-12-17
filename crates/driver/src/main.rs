@@ -19,6 +19,7 @@ mod diagnosis;
 mod export;
 mod go_text;
 mod identity;
+mod import;
 mod import_values;
 mod issue;
 mod json;
@@ -89,8 +90,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let mut input = Vec::new();
-    let read = std::io::stdin().lock().take(REQUEST_LIMIT as u64 + 1).read_to_end(&mut input);
-    if read.is_err() || input.len() > REQUEST_LIMIT {
+    let limit = if operation.starts_with("native-import-") { import::REQUEST_LIMIT } else { REQUEST_LIMIT };
+    let read = std::io::stdin().lock().take(limit as u64 + 1).read_to_end(&mut input);
+    if read.is_err() || input.len() > limit {
         return delegate::after_banner(&args, &input, banner.as_bytes());
     }
     match Request::parse(operation, &input) {

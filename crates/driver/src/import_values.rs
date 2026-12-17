@@ -27,7 +27,7 @@ fn binary_type(base: &str) -> bool {
     matches!(base, "BYTEA" | "BINARY" | "VARBINARY" | "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB")
 }
 
-fn integer_bits(base: &str) -> u32 {
+pub(crate) fn integer_bits(base: &str) -> u32 {
     match base {
         "TINYINT" => 8,
         "SMALLINT" => 16,
@@ -38,7 +38,7 @@ fn integer_bits(base: &str) -> u32 {
     }
 }
 
-fn float_bits(base: &str) -> u32 {
+pub(crate) fn float_bits(base: &str) -> u32 {
     match base {
         "REAL" | "FLOAT" => 32,
         "DOUBLE" | "DOUBLE PRECISION" => 64,

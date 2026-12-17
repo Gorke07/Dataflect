@@ -40,6 +40,9 @@ pub fn answered_here(operation: &str) -> bool {
             | "native-sql-write-apply"
             | "native-migration-review"
             | "native-migration-apply"
+            | "native-import-inspect"
+            | "native-import-preview"
+            | "native-import-apply"
     )
 }
 
@@ -85,6 +88,8 @@ pub struct Request {
     native_sql_write: Option<crate::sql_write::Input>,
     #[serde(default)]
     native_migration: Option<crate::migration::Input>,
+    #[serde(default)]
+    native_import: Option<crate::import::Input>,
 }
 
 impl Request {
@@ -112,6 +117,9 @@ impl Request {
                 | "native-sql-write-apply"
                 | "native-migration-review"
                 | "native-migration-apply"
+                | "native-import-inspect"
+                | "native-import-preview"
+                | "native-import-apply"
         ) && !strict::deep(input)
         {
             return None;
@@ -142,6 +150,10 @@ impl Request {
         }
         let migration = matches!(self.operation.as_str(), "native-migration-review" | "native-migration-apply");
         if !migration && self.native_migration.is_some() {
+            return false;
+        }
+        let import = self.operation.starts_with("native-import-");
+        if !import && self.native_import.is_some() {
             return false;
         }
         let staged = matches!(self.operation.as_str(), "plan" | "apply");
@@ -183,6 +195,11 @@ impl Request {
                     && self.no_other_fields()
                     && self.sql_cursor.is_none()
                     && self.sql_span.is_none()
+            }
+            // An import into a PostgreSQL table, with no other field: Go refuses the others, and MySQL imports stay
+            // with it.
+            "native-import-inspect" | "native-import-preview" | "native-import-apply" => {
+                self.source.engine == "postgres" && self.source.direct_tls() && self.object.is_some() && self.native_import.is_some() && self.no_other_fields()
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
@@ -334,6 +351,10 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     native_data_issue: Option<crate::data::DataIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    native_import: Option<crate::import::Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_import_issue: Option<crate::import::ImportIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     schema_names: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<crate::schema::Snapshot>,
@@ -473,6 +494,15 @@ pub async fn run(request: &Request) -> Reply {
                 }
                 crate::sql_write::Outcome::Stopped(stop) => {
                     Reply { native_sql_write_issue: Some(stop), change_outcome_unknown: stop == crate::sql_write::Stop::CommitUnconfirmed, ..Reply::default() }
+                }
+            }
+        }
+        "native-import-inspect" | "native-import-preview" | "native-import-apply" => {
+            match crate::import::run(&request.operation, &request.source, request.object.as_ref(), request.native_import.as_ref()).await {
+                Ok(receipt) => Reply { native_import: Some(receipt), ..Reply::default() },
+                Err(crate::import::Stop::Denied) => Reply { policy_denied: true, error: Some(crate::policy::DENIED.into()), ..Reply::default() },
+                Err(crate::import::Stop::Issue(issue)) => {
+                    Reply { native_import_issue: Some(issue), change_outcome_unknown: issue.outcome_unknown(), ..Reply::default() }
                 }
             }
         }

@@ -3173,3 +3173,295 @@ fn migrations_through_a_bastion_match_the_go_driver() {
         assert_eq!(migration_run(&cluster, true, "native-migration-apply", &other, &env, None).stdout, want.stdout);
     }
 }
+
+/// Tables a document can be imported into.
+const IMPORT_FIXTURE: &[&str] = &[
+    "CREATE SCHEMA shop",
+    "CREATE TABLE shop.items (id integer PRIMARY KEY, name text NOT NULL, price numeric(8,2), qty smallint, ratio real,
+       score double precision, flag boolean, born date, at timestamp(3), seen timestamptz, uid uuid, doc jsonb, raw bytea,
+       short varchar(4), code char(2), made timestamp DEFAULT '2000-01-01', twice integer GENERATED ALWAYS AS (id * 2) STORED, addr inet)",
+    "INSERT INTO shop.items (id, name) VALUES (1, 'existing')",
+    "CREATE TABLE shop.copy (id bigint, x double precision, t text, b bytea)",
+    "CREATE TABLE shop.serial_copy (id bigserial, t text)",
+    "CREATE TABLE shop.needs_inet (id integer, addr inet NOT NULL)",
+    "CREATE TABLE shop.watched (id integer PRIMARY KEY)",
+    "CREATE FUNCTION shop.noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+    "CREATE TRIGGER watched_noop BEFORE INSERT ON shop.watched FOR EACH ROW EXECUTE FUNCTION shop.noop()",
+    "CREATE VIEW shop.names AS SELECT id, name FROM shop.items",
+];
+
+fn import_object(name: &str) -> serde_json::Value {
+    serde_json::json!({"schema": "shop", "name": name, "kind": "table"})
+}
+
+/// An import request's fields: `document` in base64, each named field mapped to the column of the same name.
+fn import_fields(operation: &str, table: &str, format: &str, document: &[u8], mapping: Option<&[&str]>, digest: Option<&str>) -> serde_json::Value {
+    use base64::Engine;
+    let mut input = serde_json::json!({
+        "format": format, "contents": base64::engine::general_purpose::STANDARD.encode(document), "environment": "development",
+    });
+    if let Some(names) = mapping {
+        input["mapping"] = names.iter().map(|name| serde_json::json!({"source": name, "target": name})).collect();
+    }
+    if let Some(digest) = digest {
+        input["digest"] = digest.into();
+    }
+    serde_json::json!({
+        "write_environment": null, "object": import_object(table), "native_import": input,
+        "source": {"read_only": operation != "native-import-apply"},
+    })
+}
+
+const ITEM_FIELDS: &[&str] = &["id", "name", "price", "qty", "ratio", "score", "flag", "born", "at", "seen", "uid", "doc", "raw", "short"];
+
+/// Preview `fields` in both drivers, then apply them with the reviewed digest in both. Returns both replies.
+fn preview_and_apply(cluster: &Cluster, preview: serde_json::Value, env: &[(&str, &str)]) -> (serde_json::Value, serde_json::Value) {
+    let reviewed = reply_of(&compare_staged(cluster, "native-import-preview", preview.clone(), true, env).unwrap());
+    let digest = reviewed["native_import"]["digest"].as_str().map_or("0".repeat(64), str::to_owned);
+    let mut apply = preview;
+    apply["source"]["read_only"] = false.into();
+    apply["native_import"]["digest"] = digest.into();
+    let applied = reply_of(&compare_staged(cluster, "native-import-apply", apply, true, env).unwrap());
+    (reviewed, applied)
+}
+
+#[test]
+fn imports_match_the_go_driver() {
+    let Some(cluster) = template_cluster(IMPORT_FIXTURE) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    let header = ITEM_FIELDS.join(",");
+    let csv_good = format!(
+        "\u{feff}{header}\r\n\
+         2,plain,12.5,3,0.25,1e300,TRUE,2024-02-29,2024-01-02 03:04:05.123,2024-01-02T03:04:05+03:00,6F1C1C0E-1D0E-4C55-9D0E-0A1B2C3D4E5F,\"{{\"\"a\"\": [1]}}\",\\N,abcd\n\
+         3,\"comma, and \"\"quote\"\"\n line\",\\N,\\N,\\N,\\N,false,2024-01-02T00:00:00Z,2024-01-02T03:04:05.5Z,2024-01-02 03:04:05.25Z,\\N,\\N,\\N,\\E\n\
+         4,\"\\Q\"\"tab\\there \\u00e9\"\"\",-0.5,-32768,-1.5e-10,-0,False,1999-12-31,2024-01-02T03:04:05,2024-01-02T03:04:05.999999Z,\\N,null,\\N,\\\\ab\n"
+    );
+    let jsonl_good = concat!(
+        r#"{"id": 5, "name": "json", "price": 1.25, "qty": 7, "ratio": 0.5, "score": -2e-5, "flag": true, "born": "2020-01-01", "at": "2020-01-01 00:00:00", "seen": "2020-01-01T00:00:00Z", "uid": null, "doc": "{\"k\": \"v\"}", "raw": {"$binary": "AAEC"}, "short": "é\u00e9"}"#,
+        "\n",
+        r#"{"short": null, "raw": null, "doc": null, "uid": "6f1c1c0e-1d0e-4c55-9d0e-0a1b2c3d4e5f", "seen": null, "at": null, "born": null, "flag": null, "score": 1, "ratio": 3, "qty": null, "price": 100, "name": "<&>", "id": 6}"#,
+        "\r\n",
+    );
+    // Documents that import.
+    for (format, document) in [("csv", csv_good.as_bytes()), ("jsonl", jsonl_good.as_bytes())] {
+        for operation in ["native-import-inspect", "native-import-preview"] {
+            let mapping = (operation != "native-import-inspect").then_some(ITEM_FIELDS);
+            compare_staged(&cluster, operation, import_fields(operation, "items", format, document, mapping, None), true, &[]);
+        }
+        let (preview, apply) = preview_and_apply(&cluster, import_fields("native-import-preview", "items", format, document, Some(ITEM_FIELDS), None), &[]);
+        assert!(preview["native_import"]["digest"].is_string(), "{preview}");
+        assert!(apply["native_import"]["rows"].is_number(), "{apply}");
+    }
+    // A mapping of some fields, in another order and to other names.
+    let mut fields = import_fields("native-import-preview", "items", "csv", b"a,b,c\n7,x,1\n8,y,2\n", None, None);
+    fields["native_import"]["mapping"] =
+        serde_json::json!([{"source": "b", "target": "name"}, {"source": "a", "target": "id"}, {"source": "c", "target": "qty"}]);
+    preview_and_apply(&cluster, fields, &[]);
+    // Documents and cells refused.
+    let one = |cells: &str| format!("id,name,price,qty,flag,born,at,seen,uid,doc,raw,short,ratio\n{cells}\n");
+    let mut refused: Vec<(&str, String)> = vec![
+        ("csv", one("9,x,abc,1,true,2024-01-01,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1.234,1,true,2024-01-01,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1,40000,true,2024-01-01,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1,1,yes,2024-01-01,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1,1,true,2023-02-29,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1,1,true,\\N,2024-01-01 00:00:00.1234,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1,1,true,\\N,\\N,2024-01-01 00:00:00,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1,1,true,\\N,\\N,\\N,nope,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1,1,true,\\N,\\N,\\N,\\N,{bad,\\N,\\N,\\N")),
+        ("csv", one("9,x,1,1,true,\\N,\\N,\\N,\\N,\\N,beef,\\N,\\N")),
+        ("csv", one("9,x,1,1,true,\\N,\\N,\\N,\\N,\\N,\\N,abcde,\\N")),
+        ("csv", one("9,x,1,1,true,\\N,\\N,\\N,\\N,\\N,\\N,\\N,0.1000000001")),
+        ("csv", one("9,\\N,1,1,true,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,\\Qbad,1,1,true,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,\\Q\"\\x00\",1,1,true,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x\"y,1,1,true,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N")),
+        ("csv", one("9,x,1")),
+        ("csv", "id,id\n1,2\n".into()),
+        ("csv", "id,\n1,2\n".into()),
+        ("csv", "id,name\n".into()),
+        ("csv", "\n\n".into()),
+        ("csv", "id,name\n9,\"open\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": \"x\", \"id\": 9}\n".into()),
+        ("jsonl", "{\"id\": [9], \"name\": \"x\"}\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": {\"a\": 1}}\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": \"x\"}\n{\"id\": 10}\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": \"x\"}\n{\"id\": 10, \"nam\": \"y\"}\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": 5}\n".into()),
+        ("jsonl", "{\"id\": \"9\", \"name\": \"x\"}\n".into()),
+        ("jsonl", "{\"id\": 9.5, \"name\": \"x\"}\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": \"x\"}\n\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": \"x\"} trailing\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": \"\\ud800\"}\n".into()),
+        ("jsonl", "{\"id\": 9, \"name\": \"x\", \"raw\": {\"$binary\": \"AA=\"}}\n".into()),
+        ("jsonl", "{\"id\": 1, \"name\": \"duplicate key\"}\n".into()),
+    ];
+    let many: String = (0..10_001).map(|index| format!("{{\"id\": {}, \"name\": \"n\"}}\n", index + 100)).collect();
+    refused.push(("jsonl", many));
+    for (format, document) in &refused {
+        let names: Vec<String> = if *format == "csv" {
+            document.trim_start_matches('\n').lines().next().unwrap_or_default().split(',').map(str::to_owned).collect()
+        } else {
+            vec!["id".into(), "name".into()]
+        };
+        let names: Vec<&str> = names.iter().map(String::as_str).filter(|name| ITEM_FIELDS.contains(name)).collect();
+        let names = if names.is_empty() { vec!["id", "name"] } else { names };
+        let names: Vec<&str> = names.into_iter().fold(Vec::new(), |mut seen, name| {
+            if !seen.contains(&name) {
+                seen.push(name);
+            }
+            seen
+        });
+        preview_and_apply(&cluster, import_fields("native-import-preview", "items", format, document.as_bytes(), Some(&names), None), &[]);
+    }
+    // Mappings refused.
+    let doc = b"id,name,twice,addr\n9,x,1,1.2.3.4\n";
+    for mapping in [
+        serde_json::json!([{"source": "id", "target": "id"}, {"source": "nope", "target": "name"}]),
+        serde_json::json!([{"source": "id", "target": "id"}, {"source": "name", "target": "nope"}]),
+        serde_json::json!([{"source": "id", "target": "id"}, {"source": "name", "target": "id"}]),
+        serde_json::json!([{"source": "id", "target": "id"}, {"source": "id", "target": "name"}]),
+        serde_json::json!([{"source": "id", "target": "id"}, {"source": "name", "target": "name"}, {"source": "twice", "target": "twice"}]),
+        serde_json::json!([{"source": "id", "target": "id"}, {"source": "name", "target": "name"}, {"source": "addr", "target": "addr"}]),
+        serde_json::json!([{"source": "id", "target": "id"}]),
+        serde_json::json!([]),
+    ] {
+        let mut fields = import_fields("native-import-preview", "items", "csv", doc, None, None);
+        fields["native_import"]["mapping"] = mapping;
+        compare_staged(&cluster, "native-import-preview", fields, true, &[]);
+    }
+    // Request checks, other tables and the policy.
+    let good = |operation: &str| {
+        import_fields(operation, "items", "csv", b"id,name\n9,x\n", (operation != "native-import-inspect").then_some(&["id", "name"][..]), None)
+    };
+    let mut requests: Vec<(&str, serde_json::Value)> = Vec::new();
+    for (operation, edit) in [
+        ("native-import-preview", &(|fields: &mut serde_json::Value| fields["native_import"]["format"] = "xml".into()) as &dyn Fn(&mut serde_json::Value)),
+        ("native-import-preview", &|fields| fields["native_import"]["environment"] = "production".into()),
+        ("native-import-preview", &|fields| fields["source"]["read_only"] = false.into()),
+        ("native-import-apply", &|fields| fields["source"]["read_only"] = true.into()),
+        ("native-import-preview", &|fields| fields["native_import"]["digest"] = "0".repeat(64).into()),
+        ("native-import-inspect", &|fields| fields["native_import"]["mapping"] = serde_json::json!([])),
+        ("native-import-apply", &|fields| fields["native_import"]["digest"] = "A".repeat(64).into()),
+        ("native-import-apply", &|fields| fields["native_import"]["digest"] = "0".repeat(64).into()),
+        ("native-import-preview", &|fields| fields["native_import"]["contents"] = "aWQK=".into()),
+        ("native-import-preview", &|fields| fields["native_import"]["contents"] = "aWQs\nbmFtZQo5LHgK".into()),
+        ("native-import-preview", &|fields| fields["native_import"]["contents"] = "/w==".into()),
+        ("native-import-preview", &|fields| fields["native_import"]["contents"] = "".into()),
+        ("native-import-preview", &|fields| fields["native_import"]["source_types"] = serde_json::json!({"id": "BIGINT"})),
+        ("native-import-preview", &|fields| fields["object"] = import_object("names")),
+        ("native-import-preview", &|fields| fields["object"]["kind"] = "view".into()),
+        ("native-import-preview", &|fields| fields["object"] = import_object("watched")),
+        ("native-import-preview", &|fields| fields["object"] = import_object("needs_inet")),
+        ("native-import-preview", &|fields| fields["object"] = import_object("absent")),
+        ("native-import-inspect", &|fields| fields["object"] = import_object("watched")),
+        ("native-import-preview", &|fields| fields["source"]["password"] = "wrong".into()),
+    ] {
+        let mut fields = good(operation);
+        edit(&mut fields);
+        requests.push((operation, fields));
+    }
+    for (operation, fields) in requests {
+        compare_staged(&cluster, operation, fields, true, &[]);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging.json");
+    std::fs::write(&staging, r#"{"version":1,"allowed_write_environments":["staging"]}"#).unwrap();
+    let env = [("DATAFLECT_DATABASE_POLICY", staging.to_str().unwrap())];
+    let (preview, apply) = preview_and_apply(&cluster, good("native-import-preview"), &env);
+    assert!(preview["native_import"]["digest"].is_string());
+    assert_eq!(apply["policy_denied"], true);
+    let mut invalid = good("native-import-apply");
+    invalid["native_import"]["format"] = "xml".into();
+    assert_eq!(reply_of(&compare_staged(&cluster, "native-import-apply", invalid, true, &env).unwrap())["policy_denied"], true);
+    let classified = dir.path().join("classified.json");
+    std::fs::write(
+        &classified,
+        r#"{"version":2,"allowed_write_environments":["development"],"endpoints":[{"environment":"development","engine":"postgres","host":"127.0.0.1"}]}"#,
+    )
+    .unwrap();
+    preview_and_apply(&cluster, good("native-import-preview"), &[("DATAFLECT_DATABASE_POLICY", classified.to_str().unwrap())]);
+    // A SQLite table copied as JSON Lines.
+    let copy = concat!(
+        r#"{"id": 1, "x": 1.5, "t": "a", "b": {"$binary": "AAE="}}"#,
+        "\n",
+        r#"{"id": -9223372036854775808, "x": -0.0, "t": "", "b": null}"#,
+        "\n",
+        r#"{"id": 1, "x": 1.5, "t": "a", "b": {"$binary": "AAE="}}"#,
+        "\n"
+    );
+    let names = ["id", "x", "t", "b"];
+    let copy_fields = |types: Option<serde_json::Value>| {
+        let mut fields = import_fields("native-import-preview", "copy", "sqlite-jsonl", copy.as_bytes(), Some(&names), None);
+        if let Some(types) = types {
+            fields["native_import"]["source_types"] = types;
+        }
+        fields
+    };
+    let types = serde_json::json!({"id": "BIGINT", "x": "DOUBLE PRECISION", "t": "TEXT", "b": "BYTEA"});
+    for fields in
+        [copy_fields(None), copy_fields(Some(types.clone())), copy_fields(Some(serde_json::json!({"id": "BIGINT", "x": "TEXT", "t": "TEXT", "b": "BYTEA"})))]
+    {
+        preview_and_apply(&cluster, fields, &[]);
+    }
+    let mut partial = copy_fields(None);
+    partial["native_import"]["mapping"] = serde_json::json!([{"source": "id", "target": "id"}]);
+    compare_staged(&cluster, "native-import-preview", partial, true, &[]);
+    let mut serial = copy_fields(None);
+    serial["object"] = import_object("serial_copy");
+    compare_staged(&cluster, "native-import-preview", serial, true, &[]);
+    // The same rows already in place, other rows in place, and rows in place after the review.
+    for (setup, expected) in [
+        ("INSERT INTO shop.copy VALUES (1, 1.5, 'a', '\\x0001'), (-9223372036854775808, '-0', '', NULL), (1, 1.5, 'a', '\\x0001')", Some(true)),
+        ("INSERT INTO shop.copy VALUES (1, 1.5, 'a', '\\x0001')", None),
+        ("INSERT INTO shop.copy VALUES (1, 1.5, 'a', '\\x0001'), (-9223372036854775808, '0', '', NULL), (1, 1.5, 'a', '\\x0001')", None),
+    ] {
+        cluster.psql_in("pristine", "DELETE FROM shop.copy");
+        cluster.psql_in("pristine", setup);
+        let (preview, _) = preview_and_apply(&cluster, copy_fields(Some(types.clone())), &[]);
+        if expected.is_some() {
+            assert_eq!(preview["native_import"]["already_matches"], true, "{preview}");
+        }
+    }
+    cluster.psql_in("pristine", "DELETE FROM shop.copy");
+    let reviewed = reply_of(&compare_staged(&cluster, "native-import-preview", copy_fields(None), true, &[]).unwrap());
+    cluster.psql_in("pristine", "INSERT INTO shop.copy VALUES (1, 1.5, 'a', '\\x0001'), (-9223372036854775808, '-0', '', NULL), (1, 1.5, 'a', '\\x0001')");
+    let mut apply = copy_fields(None);
+    apply["source"]["read_only"] = false.into();
+    apply["native_import"]["digest"] = reviewed["native_import"]["digest"].clone();
+    compare_staged(&cluster, "native-import-apply", apply, true, &[]);
+}
+
+#[test]
+fn interrupted_imports_match_the_go_driver() {
+    let Some(cluster) = template_cluster(IMPORT_FIXTURE) else { return };
+    let Some(go) = common::go_driver() else { return };
+    let preview = import_fields("native-import-preview", "items", "csv", b"id,name\n9,x\n", Some(&["id", "name"]), None);
+    let reviewed = reply_of(&compare_staged(&cluster, "native-import-preview", preview.clone(), true, &[]).unwrap());
+    let mut apply = preview.clone();
+    apply["source"]["read_only"] = false.into();
+    apply["native_import"]["digest"] = reviewed["native_import"]["digest"].clone();
+    // A held table: the session's lock timeout, and SIGTERM while a preview waits.
+    for (operation, fields, sigterm) in [
+        ("native-import-preview", &preview, None),
+        ("native-import-preview", &preview, Some(std::time::Duration::from_millis(1000))),
+        ("native-import-apply", &apply, None),
+    ] {
+        let request = staged_request(&cluster, operation, fields);
+        let args = ["--native-protocol=32", operation];
+        let mut runs = Vec::new();
+        for (driver, answer_here) in [(go.clone(), false), (common::rust_driver(), true)] {
+            cluster.reset_app();
+            let mut locker = cluster.hold("shop.items", 7);
+            let (outcome, _) = common::run_timed(&driver, &args, request.as_bytes(), answer_here, sigterm, &[]);
+            locker.wait().unwrap();
+            runs.push((outcome, cluster.dump_app()));
+        }
+        assert_eq!(runs[1].0, runs[0].0, "{operation} {sigterm:?}");
+        assert!(runs[1].1 == runs[0].1);
+        let code = if sigterm.is_some() { "cancelled" } else { "target_unavailable" };
+        assert_eq!(reply_of(&runs[0].0.stdout)["native_import_issue"]["code"], code, "{operation}");
+    }
+}
