@@ -181,7 +181,8 @@ korunuyor.
      ve iptal metinleri ise genel.
    - **Bilinçli fark: istemci kodlaması.** tokio-postgres `client_encoding=UTF8` istiyor, pgx hiçbir şey istemiyor.
      UTF-8 olmayan (ör. LATIN1) bir veritabanında Go ASCII dışı metni `�` olarak gösterirken Rust doğru gösteriyor.
-     Test bu farkı sabitliyor. Bu fark ileride özet (digest) karşılaştıran işlemlerde de dikkate alınmalı: inceleme
+     Test bu farkı sabitliyor. `SQL_ASCII` bir veritabanında Go geçersiz UTF-8 yapı metnini `truncated: true` işaretliyor
+     ve geçersiz adları reddediyor; Rust kayıplı çevirip ikisini de yapmıyor. Bu da aynı farkın parçası. Bu fark ileride özet (digest) karşılaştıran işlemlerde de dikkate alınmalı: inceleme
      ve uygulama farklı sürücülere düşerse özetler tutmayabilir.
 4. PostgreSQL yazma ve inceleme: `apply`, `plan`, `native-sql-write-*`, `native-migration-*`, içe ve dışa aktarma,
    yedek alma ve geri yükleme.
@@ -242,6 +243,9 @@ biçimler:
   ile doğrulama, sorgu, şema, nesne listesi ve veri anlık görüntüsü; bilinmeyen ve değişmiş ana makine anahtarı, geçersiz
   takma ad, eksik ya da göreli yapılandırma, yanlış parola, yanlış ana makine adı, kapalı port ve yanlış CA Go ile bayt
   bayt aynı. SIGTERM her iki sürücüde sunucudaki sorguyu durduruyor ve geride `ssh` süreci kalmıyor.
+  **Bulunan hata:** tokio-postgres iptal isteğini yazıp hemen dönüyordu; yönlendirme kapanınca istek yükte sunucuya
+  ulaşmadan kayboluyordu. pgx ve libpq sunucu bağlantıyı kapatana kadar bekliyor; vendored `cancel_query_raw` de
+  artık bekliyor (`PATCH.md`).
 - **Ayar denetiminin sırası:** Go bağlantı ayarlarını (SSH, ana makine, TLS) bağlantı havuzunu açarken, işlemin kendi
   denetiminden önce yapıyor; Rust'ta `postgres::settings` aynı sırayı izliyor.
 - **Bulunan fark: veri anlık görüntüsünün düzen özeti** Go'nun kimlik bilgileri çıkarılmış `source` yapısını tüm

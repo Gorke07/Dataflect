@@ -1190,6 +1190,20 @@ fn ssh_bastions_match_the_go_driver() {
     let snapshot = run("native-data-snapshot", jump.clone(), serde_json::json!({"object": object}), &env);
     assert!(snapshot.contains("native_data_snapshot"), "{snapshot}");
     let bad_name = serde_json::json!({"schema": "public", "name": ""});
+    // Operations answered here after the bastion: each through the bastion and with each failure below.
+    let later = [
+        ("diagnose-query", serde_json::json!({"sql": "SELECT nope FROM items"})),
+        ("native-postgres-session-activity", serde_json::json!({})),
+        ("relation-structure", serde_json::json!({"object": object})),
+        ("object-relationships", serde_json::json!({"object": object})),
+        ("native-query-script", serde_json::json!({"sql": "SELECT 1", "sql_script": [{"start": 0, "end": 8}]})),
+        ("sql-catalog", serde_json::json!({})),
+        ("query", serde_json::json!({"sql": "SELECT 1; SELECT {{v}}", "sql_cursor": 10})),
+    ];
+    for (operation, fields) in &later {
+        let reply = run(operation, jump.clone(), fields.clone(), &env);
+        assert!(!reply.contains("issue") && !reply.contains("error"), "{operation}: {reply}");
+    }
     let ssh = |code: &str| {
         let text = match code {
             "invalid_alias" => "Enter a valid OpenSSH host alias.",
@@ -1220,7 +1234,11 @@ fn ssh_bastions_match_the_go_driver() {
         }
         run("native-data-snapshot", source.clone(), serde_json::json!({"object": object}), env);
         run("lookup-object", source.clone(), serde_json::json!({"object": bad_name}), env);
-        run("query", source, serde_json::json!({"sql": ""}), env);
+        run("query", source.clone(), serde_json::json!({"sql": ""}), env);
+        // The reply to an SSH failure differs by operation: a script names the code in its own issue.
+        for (operation, fields) in &later {
+            run(operation, source.clone(), fields.clone(), env);
+        }
     }
 }
 
@@ -1237,28 +1255,16 @@ fn sigterm_cancels_a_query_through_a_bastion_as_in_go() {
     }, "sql": "SELECT pg_sleep(30)"})
     .to_string();
     let args = ["--native-protocol=32", "query"];
-    // Long enough for the SSH and TLS setup on a loaded machine, so the statement is running when the signal comes.
-    let delay = Some(std::time::Duration::from_millis(5000));
-    // Both drivers give a cancel request 500 ms (pgx's `DeadlineDelay`), which includes starting a second
-    // forwarding; on a machine busy with the other tests that may not be enough for either, so a lost cancel is
-    // retried rather than taken as a difference.
-    let mut seen = 0;
-    let mut both = false;
-    for _ in 0..3 {
-        let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &env);
-        let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &env);
-        assert_eq!(have, want);
-        assert_eq!(want.stdout, issue("cancelled"));
-        assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
-        let count = cluster.log().matches("canceling statement due to user request").count();
-        both = count == seen + 2;
-        seen = count;
-        if both {
-            break;
-        }
-    }
-    // In one attempt both reached the server through a second forwarding to stop the statement.
-    assert!(both, "{}", cluster.log());
+    let delay = Some(std::time::Duration::from_millis(2000));
+    let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &env);
+    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &env);
+    assert_eq!(have, want);
+    assert_eq!(want.stdout, issue("cancelled"));
+    assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
+    // Both reached the server through a second forwarding to stop the statement, each waiting for the server to
+    // take the request before closing the forwarding.
+    let log = cluster.log();
+    assert_eq!(log.matches("canceling statement due to user request").count(), 2, "{log}");
     // No forwarding outlives the driver.
     std::thread::sleep(std::time::Duration::from_millis(300));
     let leftover = Command::new("pgrep").args(["-f", &format!("-F {config}")]).output().unwrap();
@@ -1308,6 +1314,11 @@ fn relation_structures_and_relationships_match_the_go_driver() {
         let object = serde_json::json!({"schema": schema, "name": name, "kind": kind});
         compare(&cluster, user, "app", operation, serde_json::json!({"object": object})).unwrap()
     };
+    // Long defaults fill a section's 256 KiB before its 200 rows.
+    let heavy: Vec<String> = (0..80).map(|index| format!("c{index} text DEFAULT '{}'", "y".repeat(5000))).collect();
+    cluster.psql_in("app", &format!("CREATE TABLE shop.heavy ({})", heavy.join(", ")));
+    let heavy = run("postgres", "relation-structure", "shop", "heavy", "table");
+    assert!(heavy.contains("\"columns_truncated\":true") && heavy.matches("\"name\":\"c").count() < 80, "{}", heavy.len());
     let customers = run("postgres", "relation-structure", "shop", "customers", "table");
     assert!(customers.contains("\"structure\"") && customers.contains("Exclusion") && customers.contains("\"truncated\":true"), "{customers}");
     let orders = run("postgres", "object-relationships", "shop", "orders", "table");
@@ -1548,6 +1559,8 @@ fn bound_and_cursor_queries_match_the_go_driver() {
     assert!(untyped.contains("\"grid\""), "{untyped}");
     // Names the editor still has to fill in, in order of first use.
     let required = run("query", serde_json::json!({"sql": "SELECT * FROM orders WHERE id = {{b}} AND label = {{a}} OR id = {{b}}"}));
+    assert!(required.contains(r#""required_parameters":["b","a"]"#), "{required}");
+    let required = run("explain", serde_json::json!({"sql": "SELECT * FROM orders WHERE id = {{b}} AND label = {{a}}"}));
     assert!(required.contains(r#""required_parameters":["b","a"]"#), "{required}");
     for (sql, parameters) in [
         ("SELECT {{v}}::int", serde_json::json!({"v": param("text", "12")})),
