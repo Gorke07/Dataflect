@@ -299,7 +299,7 @@ impl Request {
             "session-activity" | "native-postgres-session-activity" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none()
             }
-            "sql-catalog" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none(),
+            "sql-catalog" => (self.native_postgres() || self.native_mysql()) && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none(),
             "open-object" => (self.native_postgres() || self.native_mysql()) && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
         }
@@ -573,7 +573,11 @@ pub async fn run(request: &Request) -> Reply {
             Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),
         },
-        "sql-catalog" => match crate::sql_catalog::sql_catalog(&request.source, &request.object.clone().unwrap_or_default()).await {
+        "sql-catalog" => match if request.source.engine == "mysql" {
+            crate::mysql::sql_catalog(&request.source, &request.object.clone().unwrap_or_default()).await
+        } else {
+            crate::sql_catalog::sql_catalog(&request.source, &request.object.clone().unwrap_or_default()).await
+        } {
             Ok(catalog) => Reply { sql_catalog: Some(catalog), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },

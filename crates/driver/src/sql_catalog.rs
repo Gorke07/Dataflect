@@ -12,8 +12,8 @@ use crate::postgres;
 use crate::source::Source;
 
 /// `operationTimeout("sql-catalog")`.
-const BUDGET: Duration = Duration::from_secs(2);
-const COLUMN_LIMIT: usize = 4096;
+pub(crate) const BUDGET: Duration = Duration::from_secs(2);
+pub(crate) const COLUMN_LIMIT: usize = 4096;
 const BYTE_LIMIT: usize = 256 * 1024;
 /// `objectLimit`.
 const TABLE_LIMIT: usize = 1000;
@@ -35,10 +35,10 @@ struct Table {
 }
 
 /// One catalog row: schema, relation, column and whether the relation is on the search path.
-type Row = (String, String, String, bool);
+pub(crate) type Row = (String, String, String, bool);
 
 /// `collectSQLCatalog`.
-fn collect(rows: impl IntoIterator<Item = Row>) -> Catalog {
+pub(crate) fn collect(rows: impl IntoIterator<Item = Row>) -> Catalog {
     let mut result = Catalog::default();
     let mut indexes: HashMap<(String, String), usize> = HashMap::new();
     let (mut size, mut seen) = (0, 0);
@@ -75,10 +75,15 @@ fn collect(rows: impl IntoIterator<Item = Row>) -> Catalog {
     result
 }
 
+/// The selected relation, or none when its names are not valid catalog names.
+pub(crate) fn priority(priority: &Object) -> (&str, &str) {
+    let valid = valid_catalog_identifier(&priority.name) && (priority.schema.is_empty() || valid_catalog_identifier(&priority.schema));
+    if valid { (priority.schema.as_str(), priority.name.as_str()) } else { ("", "") }
+}
+
 /// `sql-catalog`, with `priority` the relation whose columns come first.
 pub async fn sql_catalog(source: &Source, priority: &Object) -> Result<Catalog, Issue> {
-    let valid = valid_catalog_identifier(&priority.name) && (priority.schema.is_empty() || valid_catalog_identifier(&priority.schema));
-    let (schema, name) = if valid { (priority.schema.as_str(), priority.name.as_str()) } else { ("", "") };
+    let (schema, name) = self::priority(priority);
     postgres::with_session(source, BUDGET, async |session| {
         let client = &session.client;
         client.batch_execute("begin read only").await.map_err(postgres::session_issue)?;

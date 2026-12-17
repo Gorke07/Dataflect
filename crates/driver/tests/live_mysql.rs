@@ -518,6 +518,18 @@ fn object_catalog_matches(flavor: Flavor) {
     ] {
         search(value);
     }
+    let catalog = |priority: Option<serde_json::Value>| {
+        let mut extra = serde_json::json!({});
+        if let Some(priority) = priority {
+            extra["object"] = priority;
+        }
+        same_reply("sql-catalog", request("sql-catalog", extra)).unwrap()
+    };
+    let priorities =
+        [None, Some(object("app", "v_types", "view")), Some(object("app", "ÉTÉ", "")), Some(object("other", "hidden", "")), Some(object("", "bad\u{7}", ""))];
+    for priority in priorities.clone() {
+        catalog(priority);
+    }
     // More objects than a list or a search page holds.
     let tables: Vec<String> = (0..1005).map(|index| format!("CREATE TABLE app.t{index:04} (a int);")).collect();
     server.sql(&tables.join("\n"));
@@ -526,6 +538,10 @@ fn object_catalog_matches(flavor: Flavor) {
     let page = search(serde_json::json!({"query": "t0"}));
     assert_eq!(page["more_objects"], true);
     search(serde_json::json!({"query": "t0", "after": page["objects"][99].clone()}));
+    for priority in priorities {
+        let answer = catalog(priority);
+        assert_eq!(answer["sql_catalog"]["truncated"], true, "{}", answer["sql_catalog"]["truncated"]);
+    }
 }
 
 #[test]

@@ -1789,6 +1789,38 @@ pub async fn open_object(source: &Source, object: &crate::browse::Object, browse
     .await
 }
 
+/// `sql-catalog` for MySQL and MariaDB: the columns of the current database's relations, the selected relation's
+/// first, then one ordinal position across all relations at a time.
+pub async fn sql_catalog(source: &Source, priority: &crate::browse::Object) -> Result<crate::sql_catalog::Catalog, Issue> {
+    use crate::sql_catalog::{BUDGET, COLUMN_LIMIT};
+    let (schema, name) = crate::sql_catalog::priority(priority);
+    let sql = format!(
+        "SELECT c.TABLE_SCHEMA,c.TABLE_NAME,c.COLUMN_NAME,FALSE FROM INFORMATION_SCHEMA.COLUMNS AS c
+			WHERE TABLE_SCHEMA=DATABASE() AND CASE @@lower_case_table_names
+	WHEN 0 THEN CAST(TABLE_SCHEMA AS BINARY)=CAST(DATABASE() AS BINARY)
+	ELSE CAST(LOWER(CONVERT(TABLE_SCHEMA USING utf8mb4)) AS BINARY)=CAST(LOWER(CONVERT(DATABASE() USING utf8mb4)) AS BINARY) END
+			ORDER BY (CAST(c.TABLE_SCHEMA AS BINARY)=CAST(? AS BINARY) AND CAST(c.TABLE_NAME AS BINARY)=CAST(? AS BINARY)) DESC,
+			c.ORDINAL_POSITION,CAST(c.TABLE_SCHEMA AS BINARY),CAST(c.TABLE_NAME AS BINARY) LIMIT {}",
+        COLUMN_LIMIT + 1
+    );
+    let rows = with_conn(source, BUDGET, async |conn: &mut Conn| {
+        conn.exec("START TRANSACTION READ ONLY").await?;
+        let (rows, _) = catalog_rows(conn, &sql, &[schema, name], COLUMN_LIMIT + 1).await?;
+        // The Go driver rolls back in a deferred call and ignores its result.
+        let _ = conn.exec("ROLLBACK").await;
+        Ok(rows)
+    })
+    .await?;
+    let rows = rows
+        .into_iter()
+        .map(|row| match <[Option<String>; 4]>::try_from(row) {
+            Ok([Some(schema), Some(name), Some(column), Some(visible)]) if visible == "0" || visible == "1" => Ok((schema, name, column, visible == "1")),
+            _ => Err(Issue::Failed),
+        })
+        .collect::<Result<Vec<crate::sql_catalog::Row>, Issue>>()?;
+    Ok(crate::sql_catalog::collect(rows))
+}
+
 /// One operation's connection: connect within the budget, run `work` until the budget ends, and close.
 async fn with_conn<T>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&mut Conn) -> Result<T, Error>) -> Result<T, Issue> {
     let settings = settings(source)?;

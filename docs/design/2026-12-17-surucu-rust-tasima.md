@@ -291,7 +291,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `verify-profile` | P M S | P (salt okunur), M (salt okunur, doğrudan TLS) |
 | `connection-diagnostics` | S | — |
 | `objects`, `lookup-object`, `search-objects` | P M S | P, M (salt okunur) |
-| `sql-catalog` | P M S | P (salt okunur) |
+| `sql-catalog` | P M S | P, M (salt okunur) |
 | `open-object` | P M S | P, M (salt okunur) |
 | `query`, `explain` | P M S | P, M (salt okunur) |
 | `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur) |
