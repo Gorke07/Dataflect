@@ -1065,19 +1065,7 @@ fn decode_error(data: &[u8]) -> Error {
 
 /// Enable TCP keepalive, as go-sql-driver does on TCP connections.
 fn socket_keepalive(stream: &tokio::net::TcpStream) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let enable: libc::c_int = 1;
-    // SAFETY: a valid socket descriptor and an int option of the right size.
-    let result = unsafe {
-        libc::setsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_KEEPALIVE,
-            (&enable as *const libc::c_int).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    socket2::SockRef::from(stream).set_keepalive(true)
 }
 
 /// A text result set (`textRows`), read row by row.

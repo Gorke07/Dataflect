@@ -89,6 +89,7 @@ fn supplemental_policies_load_as_in_go() {
         same(&["--check-database-write-policy"], b"", &[("DATAFLECT_DATABASE_POLICY", file.as_os_str())]);
     }
     std::fs::write(path("valid.json"), POLICIES[0]).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(path("valid.json"), path("link.json")).unwrap();
     std::fs::create_dir(path("dir.json")).unwrap();
     std::fs::write(path("large.json"), vec![b' '; 16 * 1024 + 1]).unwrap();
