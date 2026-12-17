@@ -84,7 +84,7 @@ async fn transaction(
     committing: &Flag<bool>,
 ) -> Result<Receipt, Stop> {
     let object = &statement.object;
-    let (identity, fields) = lock_target(conn, object, apply).await.map_err(|error| target_failure(&error))?;
+    let (identity, fields, _) = lock_target(conn, object, apply).await.map_err(|error| target_failure(&error))?;
     let target_issue = |issue: DataIssue| if issue == DataIssue::Limit { Stop::Limit } else { Stop::UnsupportedTarget };
     let (catalog_columns, key) = crate::mysql_data::inventory(conn, object, false).await.map_err(target_issue)?;
     let (columns, primary) = crate::data::data_columns(&catalog_columns, &key, true).map_err(target_issue)?;
@@ -162,8 +162,8 @@ fn target_failure(error: &WriteError) -> Stop {
 }
 
 /// `mysqlNativeImportTarget`: the table's identity as edits see it, with the session settings that change how values
-/// are written, and its columns as they are listed and defined.
-pub(crate) async fn lock_target(conn: &mut Conn, object: &crate::browse::Object, apply: bool) -> Result<(String, Vec<Column>), WriteError> {
+/// are written, its columns as they are listed and defined, and the session's fixed offset, if it has one.
+pub(crate) async fn lock_target(conn: &mut Conn, object: &crate::browse::Object, apply: bool) -> Result<(String, Vec<Column>, Option<i64>), WriteError> {
     let identity = crate::mysql_changes::identity(conn, object, apply).await?;
     let mut fields = crate::mysql_changes::columns(conn, object).await?;
     for field in &mut fields {
@@ -198,8 +198,9 @@ pub(crate) async fn lock_target(conn: &mut Conn, object: &crate::browse::Object,
     .await?;
     let created = created.first().cloned().flatten().unwrap_or_default();
     let details = [identity, created, session[0].clone(), session[1].clone(), session[2].clone(), session[3].clone()];
+    let zone = crate::source::mysql_fixed_zone(&session[1]);
     let details = crate::json::go_encode(&details).map_err(|_| WriteError::text("json: unsupported value"))?;
-    Ok((details, fields))
+    Ok((details, fields, zone))
 }
 
 /// `guardNativeSQLWriteEffects` for MySQL: an update must not reach a column that could change something it does not

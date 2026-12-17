@@ -305,7 +305,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı), M (yazılabilir, `native_review`) |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P, M (sınıflandıran politika yokken) |
 | `native-migration-review`, `native-migration-apply` | P M | P |
-| `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P |
+| `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P, M |
 | `native-export-csv`, `native-export-jsonl` | P M S | P, M (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | P (Unix) |
 | `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |
@@ -443,6 +443,14 @@ biçimler:
   `NO_AUTO_VALUE_ON_ZERO` ile katı kipte çalışıyor, etkilenen satır sayısını ve uyarıları denetliyor. Sınıflandıran
   politika (silme topolojisi) Go'da kalıyor. Canlı testler incelemeleri ve uygulamaları (sonraki satırlar dahil) iki
   sürümde karşılaştırıyor.
+- **MySQL içe aktarma (`native-import-*`): bitti.** CSV ve JSON Lines MySQL tablosuna (SQLite kopyası yalnız
+  PostgreSQL'de; MySQL için Go gibi `invalid_request`). Hedef kilidi SQL yazmayla ortak; oturumun sabit ofseti varsa
+  ofsetli bir `TIMESTAMP` o ofsetin duvar saatine çevriliyor (`mysqlImportTimestamp`), yoksa hücre `invalid_value`.
+  Uygulama katı kipte satır satır ekliyor; her satırdan sonra uyarı varsa `invalid_value`, izin hatası
+  `target_unavailable`, başka sunucu hatası o satırda `conflict`. Sınıflandıran politika MySQL'de ek koruma istemiyor,
+  yalnız izin denetimi iki kez yapılıyor. Canlı testler önizlemeleri, uygulamaları ve sonraki satırları iki sürümde
+  karşılaştırıyor. Testlerdeki `compare_in` artık sorgu süresini (`query_elapsed_ms`) karşılaştırmıyor; yük altında
+  0 ile 1 ms farkı testi rastgele bozuyordu.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

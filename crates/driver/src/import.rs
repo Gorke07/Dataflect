@@ -1,6 +1,7 @@
-//! `native-import-inspect`, `native-import-preview` and `native-import-apply` for PostgreSQL (`native_import.go`,
-//! `native_import_input.go`, `native_import_target.go`, `native_import_sqlite_copy.go`): a CSV or JSON Lines
-//! document, or a SQLite table copied as JSON Lines, inserted into an existing table after a reviewed preview.
+//! `native-import-inspect`, `native-import-preview` and `native-import-apply` for PostgreSQL and MySQL
+//! (`native_import.go`, `native_import_input.go`, `native_import_target.go`, `native_import_sqlite_copy.go`): a CSV or
+//! JSON Lines document, or (PostgreSQL only) a SQLite table copied as JSON Lines, inserted into an existing table after
+//! a reviewed preview.
 
 use std::cell::Cell as Flag;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -12,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::browse::Object;
 use crate::changes::Column;
-use crate::import_values::{self, Raw};
+use crate::import_values::{self, Bound, Raw};
 use crate::issue::Issue;
 use crate::postgres::{self, Failure, Grid, Interrupts};
 use crate::source::Source;
@@ -169,6 +170,7 @@ fn validate(operation: &str, source: &Source, object: &Object, input: &Input) ->
         || !crate::data::valid_identifier(&object.name)
         || source.read_only == apply
         || !matches!(input.format.as_str(), "csv" | "jsonl" | COPY_FORMAT)
+        || input.format == COPY_FORMAT && source.engine != "postgres"
         || !matches!(input.environment.as_str(), "development" | "staging")
     {
         return Err(invalid);
@@ -755,7 +757,7 @@ impl Json<'_> {
 }
 
 /// `nativeImportTargetFields`: the columns the document can fill.
-fn target_fields(columns: &[Column]) -> Result<Vec<TargetField>, ImportIssue> {
+fn target_fields(columns: &[Column], mysql: bool) -> Result<Vec<TargetField>, ImportIssue> {
     let unavailable = ImportIssue::new("target_unavailable");
     if columns.is_empty() || columns.len() > MAX_FIELDS {
         return Err(unavailable);
@@ -771,7 +773,7 @@ fn target_fields(columns: &[Column]) -> Result<Vec<TargetField>, ImportIssue> {
         {
             return Err(unavailable);
         }
-        if !column.Generated && import_values::type_supported(column) {
+        if !column.Generated && import_values::engine_type_supported(column, mysql) {
             out.push(TargetField { name: column.Name.clone(), data_type: column.Type.clone(), required: import_values::required(column) });
         } else if import_values::required(column) {
             return Err(unavailable);
@@ -783,25 +785,28 @@ fn target_fields(columns: &[Column]) -> Result<Vec<TargetField>, ImportIssue> {
     Ok(out)
 }
 
-/// The text sent for each mapped column of a row, `None` for NULL.
-type Args = Vec<Option<String>>;
+/// What is sent for each mapped column of a row.
+type Args = Vec<Bound>;
 
-/// `nativeImportBinding`: for each mapped column (an index into the table's columns), the document field it takes.
+/// `nativeImportBinding`: for each mapped column (an index into the table's columns), the document field it takes;
+/// for MySQL, the session's fixed offset that explicit instants are written in.
 struct Binding {
     fields: Vec<usize>,
     source: Vec<usize>,
+    mysql: bool,
+    zone: Option<i64>,
 }
 
 /// `resolveNativeImportMapping`.
-fn resolve(mapping: &[Mapping], input: &[String], columns: &[Column]) -> Result<Binding, ImportIssue> {
+fn resolve(mapping: &[Mapping], input: &[String], columns: &[Column], mysql: bool) -> Result<Binding, ImportIssue> {
     let source: HashMap<&str, usize> = input.iter().enumerate().map(|(index, name)| (name.as_str(), index)).collect();
     let target: HashMap<&str, usize> = columns.iter().enumerate().map(|(index, column)| (column.Name.as_str(), index)).collect();
-    let mut binding = Binding { fields: Vec::with_capacity(mapping.len()), source: Vec::with_capacity(mapping.len()) };
+    let mut binding = Binding { fields: Vec::with_capacity(mapping.len()), source: Vec::with_capacity(mapping.len()), mysql, zone: None };
     let (mut used_source, mut used_target) = (HashSet::new(), HashSet::new());
     for pair in mapping {
         let index = source.get(pair.source.as_str()).copied();
         let field = target.get(pair.target.as_str()).copied();
-        let usable = field.is_some_and(|field| !columns[field].Generated && import_values::type_supported(&columns[field]));
+        let usable = field.is_some_and(|field| !columns[field].Generated && import_values::engine_type_supported(&columns[field], mysql));
         if index.is_none() || !usable || used_source.contains(pair.source.as_str()) || used_target.contains(pair.target.as_str()) {
             return Err(ImportIssue::at("invalid_mapping", 0, index.map_or(0, |index| index + 1)));
         }
@@ -817,9 +822,9 @@ fn resolve(mapping: &[Mapping], input: &[String], columns: &[Column]) -> Result<
 }
 
 /// `nativeImportCSVType`: numbers and Booleans from CSV text, for columns of those types.
-fn csv_type(field: &Column, item: Raw) -> Result<Raw, ()> {
+fn csv_type(field: &Column, item: Raw, mysql: bool) -> Result<Raw, ()> {
     let Raw::Text(text) = item else { return Ok(item) };
-    let base = import_values::base_type(field);
+    let base = import_values::engine_base_type(field, mysql);
     if import_values::integer_bits(&base) != 0 || import_values::float_bits(&base) != 0 || base == "NUMERIC" || base == "DECIMAL" {
         let mut parser = Json { input: text.as_bytes(), index: 0 };
         if parser.number().is_none() || parser.index != text.len() {
@@ -855,6 +860,71 @@ fn legacy_time(field: &Column, item: Raw) -> Raw {
         _ => {}
     }
     item
+}
+
+/// `mysqlImportTimestamp`: a TIMESTAMP given as an instant with an offset, written as the wall time of the session's
+/// fixed zone, since both vendors read the bound wall time in that zone. Without a fixed zone it cannot be written.
+fn mysql_timestamp(field: &Column, item: Raw, zone: Option<i64>) -> Result<Raw, ()> {
+    let Raw::Text(text) = &item else { return Ok(item) };
+    if import_values::engine_base_type(field, true) != "TIMESTAMP" || !offset_timestamp(text) {
+        return Ok(item);
+    }
+    let zone = zone.ok_or(())?;
+    if !import_values::go_time::parses(import_values::go_time::RFC3339_NANO, text) || text.starts_with("0000") || text.ends_with("-00:00") {
+        return Err(());
+    }
+    let number = |range: std::ops::Range<usize>| text[range].parse::<i64>().unwrap_or_default();
+    let rest = &text[19..];
+    let (fraction, offset) = match rest.strip_prefix('.') {
+        Some(rest) => {
+            let end = rest.find(|char: char| !char.is_ascii_digit()).unwrap_or(rest.len());
+            (&rest[..end], &rest[end..])
+        }
+        None => ("", rest),
+    };
+    let offset = match offset {
+        "Z" => 0,
+        _ => {
+            let sign = if offset.starts_with('-') { -1 } else { 1 };
+            sign * (offset[1..3].parse::<i64>().unwrap_or_default() * 3600 + offset[4..6].parse::<i64>().unwrap_or_default() * 60)
+        }
+    };
+    let days = crate::mysql_export::days_from_civil(number(0..4), number(5..7), number(8..10));
+    let seconds = days * 86_400 + number(11..13) * 3600 + number(14..16) * 60 + number(17..19) - offset + zone;
+    let (year, month, day) = crate::values::civil_from_days(i128::from(seconds.div_euclid(86_400)));
+    let time = seconds.rem_euclid(86_400);
+    // Layout `2006-01-02 15:04:05.999999999`: the fraction without trailing zeros, and no point when it is zero.
+    let mut out = format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}", time / 3600, time / 60 % 60, time % 60);
+    let fraction = fraction.trim_end_matches('0');
+    if !fraction.is_empty() {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    Ok(Raw::Text(out))
+}
+
+/// `mysqlImportOffsetTimestamp`: `YYYY-MM-DDTHH:MM:SS[.fraction]` with `Z` or an offset up to ±23:59.
+fn offset_timestamp(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let shape = b"dddd-dd-ddTdd:dd:dd";
+    if bytes.len() < shape.len() || !shape.iter().zip(bytes).all(|(want, have)| if *want == b'd' { have.is_ascii_digit() } else { want == have }) {
+        return false;
+    }
+    let mut rest = &bytes[shape.len()..];
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let digits = fraction.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if !(1..=9).contains(&digits) {
+            return false;
+        }
+        rest = &fraction[digits..];
+    }
+    match rest {
+        b"Z" => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => {
+            (matches!(h1, b'0' | b'1') && h2.is_ascii_digit() || *h1 == b'2' && (b'0'..=b'3').contains(h2)) && (b'0'..=b'5').contains(m1) && m2.is_ascii_digit()
+        }
+        _ => false,
+    }
 }
 
 /// Whether a parsed UTC timestamp is spelled as Go's `RFC3339Nano` formats it: two-digit fields, `T`, and a fraction
@@ -899,11 +969,15 @@ impl Binding {
             let invalid = ImportIssue::at("invalid_value", row, index + 1);
             let mut item = values[*index].clone();
             if format == "csv" {
-                item = csv_type(field, item).map_err(|()| invalid)?;
+                item = csv_type(field, item, self.mysql).map_err(|()| invalid)?;
             }
-            let item = legacy_time(field, item);
-            import_values::validate(field, &item).map_err(|()| invalid)?;
-            args.push(import_values::bind(field, &item).map_err(|()| invalid)?);
+            let item = if self.mysql { mysql_timestamp(field, item, self.zone).map_err(|()| invalid)? } else { legacy_time(field, item) };
+            import_values::engine_validate(field, &item, self.mysql).map_err(|()| invalid)?;
+            args.push(if self.mysql {
+                import_values::bind_mysql(field, &item).map_err(|()| invalid)?
+            } else {
+                import_values::bind(field, &item).map(|text| text.map_or(Bound::Null, Bound::Text)).map_err(|()| invalid)?
+            });
             if let Some(sample) = sample.as_mut().filter(|sample| sample.len() < SAMPLE_LIMIT) {
                 sample.push(sample_cell(&item));
             }
@@ -963,10 +1037,11 @@ fn hex(bytes: &[u8]) -> String {
 struct CopyRows(HashMap<[u8; 32], usize>);
 
 impl CopyRows {
-    fn add(&mut self, binding: &Binding, columns: &[Column], args: &[Option<String>]) -> Result<(), ImportIssue> {
+    fn add(&mut self, binding: &Binding, columns: &[Column], args: &[Bound]) -> Result<(), ImportIssue> {
         let mut record = (args.len() as u32).to_be_bytes().to_vec();
         for (arg, field) in args.iter().zip(&binding.fields) {
-            let text = arg.as_deref().unwrap_or_default();
+            let arg = arg.text();
+            let text = arg.unwrap_or_default();
             let invalid = ImportIssue::new("invalid_value");
             let (oid, data): (u32, Vec<u8>) = match import_values::base_type(&columns[*field]).as_str() {
                 "BIGINT" => (20, if arg.is_some() { text.parse::<i64>().map_err(|_| invalid)?.to_be_bytes().to_vec() } else { Vec::new() }),
@@ -1098,16 +1173,19 @@ struct Review<'a> {
     input: &'a Input,
     columns: &'a [Column],
     apply: bool,
+    /// MySQL's session offset, when the target is a MySQL table.
+    mysql: Option<Option<i64>>,
     binding: Option<Binding>,
     preview: Option<Grid>,
     expected: Option<CopyRows>,
-    args: Vec<Vec<Option<String>>>,
+    args: Vec<Args>,
 }
 
 impl Visit for Review<'_> {
     fn fields(&mut self, names: &[String]) -> Result<(), ImportIssue> {
         let mapping = self.input.mapping.as_deref().unwrap_or_default();
-        let binding = resolve(mapping, names, self.columns)?;
+        let mut binding = resolve(mapping, names, self.columns, self.mysql.is_some())?;
+        binding.zone = self.mysql.flatten();
         if self.expected.is_some() {
             check_copy_mapping(self.input, names, &binding, self.columns)?;
         }
@@ -1169,7 +1247,7 @@ async fn on_database(
     let apply = operation == APPLY;
     client.batch_execute(if apply { "BEGIN" } else { "BEGIN READ ONLY" }).await.map_err(|_| stop("target_unavailable"))?;
     let (identity, columns) = lock_target(client, object, apply).await.map_err(|_| stop("target_unavailable"))?;
-    let target_fields = target_fields(&columns)?;
+    let target_fields = target_fields(&columns, false)?;
     let copying = input.format == COPY_FORMAT;
     if copying {
         check_copy_columns(&columns)?;
@@ -1182,7 +1260,8 @@ async fn on_database(
     if apply && digest != input.digest && !(copying && matched_copy_digest(&digest) == input.digest) {
         return Err(stop("review_changed"));
     }
-    let mut review = Review { input, columns: &columns, apply, binding: None, preview: None, expected: copying.then(CopyRows::default), args: Vec::new() };
+    let mut review =
+        Review { input, columns: &columns, apply, mysql: None, binding: None, preview: None, expected: copying.then(CopyRows::default), args: Vec::new() };
     let (source_fields, rows) = walk(&input.format, data, &mut review)?;
     let binding = review.binding.take().expect("a walk with rows resolved the mapping");
     let mut already_matches = false;
@@ -1215,6 +1294,7 @@ async fn on_database(
     let insert = client.prepare(&insert).await.map_err(|error| if known_conflict(&error) { stop("conflict") } else { stop("target_unavailable") })?;
     for (index, args) in review.args.iter().enumerate() {
         let row = index + 1;
+        let args: Vec<Option<&str>> = args.iter().map(Bound::text).collect();
         let values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = args.iter().map(|arg| arg as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
         match client.execute(&insert, &values).await {
             Ok(1) => {}
@@ -1250,6 +1330,9 @@ pub async fn run(operation: &str, source: &Source, object: Option<&Object>, inpu
         policy_classified(source, &input.environment)?;
     }
     let data = validate(operation, source, object, input)?;
+    if source.engine == "mysql" {
+        return run_mysql(operation, source, object, input, &data).await;
+    }
     if postgres::settings(source).is_err() {
         return Err(stop("target_unavailable"));
     }
@@ -1263,6 +1346,127 @@ pub async fn run(operation: &str, source: &Source, object: Option<&Object>, inpu
     match result {
         Err(stopped) if stopped == stop("cancelled") && committing.get() => Err(stop("commit_unconfirmed")),
         other => other,
+    }
+}
+
+impl From<crate::mysql::Error> for Stop {
+    fn from(error: crate::mysql::Error) -> Self {
+        if error == crate::mysql::Error::Timeout { stop("cancelled") } else { stop("target_unavailable") }
+    }
+}
+
+impl crate::mysql::ConnFailure for Stop {}
+
+/// `nativeImportKnownConflict` for a MySQL error.
+fn mysql_conflict(error: &crate::mysql::Error) -> bool {
+    matches!(error, crate::mysql::Error::Server { state, .. }
+        if matches!(state.as_str(), "40000" | "40001" | "40002" | "40P01") || state.len() == 5 && state.starts_with("23"))
+}
+
+/// `executeNativeImport` for a MySQL table. Go listens for SIGTERM only with an SSH hop.
+async fn run_mysql(operation: &str, source: &Source, object: &Object, input: &Input, data: &[u8]) -> Result<Receipt, Stop> {
+    if crate::mysql::settings(source).is_err() {
+        return Err(stop("target_unavailable"));
+    }
+    let committing = Flag::new(false);
+    let deadline = std::time::Instant::now() + BUDGET;
+    let result = crate::mysql::run_conn(source, BUDGET, deadline, false, async |conn: &mut crate::mysql::Conn| {
+        let result = on_mysql(conn, operation, source, object, input, data, &committing, deadline).await;
+        if result.is_err() && !committing.get() {
+            let _ = conn.exec("ROLLBACK").await;
+        }
+        result
+    })
+    .await;
+    match result {
+        Err(stopped) if stopped == stop("cancelled") && committing.get() => Err(stop("commit_unconfirmed")),
+        other => other,
+    }
+}
+
+/// `nativeImportOnDatabase` and `applyNativeImport` for MySQL.
+#[allow(clippy::too_many_arguments)]
+async fn on_mysql(
+    conn: &mut crate::mysql::Conn,
+    operation: &str,
+    source: &Source,
+    object: &Object,
+    input: &Input,
+    data: &[u8],
+    committing: &Flag<bool>,
+    deadline: std::time::Instant,
+) -> Result<Receipt, Stop> {
+    use crate::mysql::Error;
+    let apply = operation == APPLY;
+    // `nativeImportTargetError`: the budget, or a target that cannot be read.
+    let target_error = || if std::time::Instant::now() >= deadline { stop("cancelled") } else { stop("target_unavailable") };
+    conn.exec(if apply { "START TRANSACTION" } else { "START TRANSACTION READ ONLY" }).await.map_err(|_| target_error())?;
+    let (identity, columns, zone) = crate::mysql_sql_write::lock_target(conn, object, apply).await.map_err(|_| target_error())?;
+    let target_fields = target_fields(&columns, true)?;
+    if operation == INSPECT {
+        let (source_fields, rows) = walk(&input.format, data, &mut Count)?;
+        return Ok(Receipt { already_matches: false, rows, source_fields, target_fields, preview: None, digest: String::new() });
+    }
+    let digest = digest(source, object, input, data, &identity, &columns);
+    if apply && digest != input.digest {
+        return Err(stop("review_changed"));
+    }
+    let mut review = Review { input, columns: &columns, apply, mysql: Some(zone), binding: None, preview: None, expected: None, args: Vec::new() };
+    let (source_fields, rows) = walk(&input.format, data, &mut review)?;
+    let binding = review.binding.take().expect("a walk with rows resolved the mapping");
+    if !apply {
+        let mut preview = review.preview.take().expect("a preview");
+        preview.more_rows = rows > preview.rows.len();
+        return Ok(Receipt { already_matches: false, rows, source_fields, target_fields, preview: Some(preview), digest });
+    }
+    // applyNativeImport: checked keys and strict values, whatever the session had.
+    let failed = |error: Error| if error == Error::Timeout { stop("cancelled") } else { stop("failed") };
+    conn.exec("SET SESSION foreign_key_checks=1, unique_checks=1").await.map_err(failed)?;
+    conn.exec("SET SESSION sql_mode = CONCAT_WS(',',NULLIF(@@session.sql_mode,''),'STRICT_ALL_TABLES'), sql_notes = 1").await.map_err(failed)?;
+    // A policy that classifies endpoints needs nothing more here: MySQL imports are scoped to the reviewed table.
+    policy_classified(source, &input.environment)?;
+    let names: Vec<String> = binding.fields.iter().map(|field| crate::mysql::quote(&columns[*field].Name)).collect();
+    let insert = format!("INSERT INTO {} ({}) VALUES ({})", crate::mysql_catalog::qualified(object), names.join(", "), vec!["?"; names.len()].join(", "));
+    let mut prepared = conn.prepare(&insert).await.map_err(|error| if mysql_conflict(&error) { stop("conflict") } else { target_error() })?;
+    let mut outcome = Ok(());
+    for (index, args) in review.args.iter().enumerate() {
+        let row = index + 1;
+        let arguments: Vec<crate::parameters::Typed> = args.iter().map(Bound::typed).collect();
+        let written = match conn.execute(&mut prepared, &arguments).await {
+            Ok(rows) => rows.close().await,
+            Err(error) => Err(error),
+        };
+        outcome = match written {
+            Err(Error::Timeout) => Err(stop("cancelled")),
+            Err(Error::Server { number: 1044 | 1045 | 1142 | 1143 | 1227 | 1370, .. }) => Err(stop("target_unavailable")),
+            Err(_) => Err(Stop::Issue(ImportIssue::at("conflict", row, 0))),
+            Ok(()) if conn.affected_rows() != 1 => Err(Stop::Issue(ImportIssue::at("conflict", row, 0))),
+            Ok(()) => match crate::mysql_catalog::row(conn, "SHOW COUNT(*) WARNINGS", &[]).await {
+                Ok(count) if count.first().cloned().flatten().as_deref() == Some("0") => Ok(()),
+                Ok(count) if count.first().cloned().flatten().is_some_and(|count| count.parse::<u64>().is_ok()) => {
+                    Err(Stop::Issue(ImportIssue::at("invalid_value", row, 0)))
+                }
+                Err(error) if error.interrupted() => Err(stop("cancelled")),
+                _ => Err(stop("failed")),
+            },
+        };
+        if outcome.is_err() {
+            break;
+        }
+    }
+    let closed = conn.close_statement(prepared).await;
+    outcome?;
+    closed.map_err(failed)?;
+    // `enforceClassifiedDatabaseCommit`: the policy once more.
+    policy_classified(source, &input.environment)?;
+    committing.set(true);
+    match conn.exec("COMMIT").await {
+        Ok(()) => Ok(Receipt::applied(rows)),
+        Err(error) if mysql_conflict(&error) => {
+            committing.set(false);
+            Err(stop("conflict"))
+        }
+        Err(_) => Err(stop("commit_unconfirmed")),
     }
 }
 

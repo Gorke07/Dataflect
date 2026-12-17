@@ -179,7 +179,9 @@ fn compare_in(operation: &str, request: &serde_json::Value, env: &[(&str, &str)]
     let (args, request) = (["--native-protocol=32", operation], request.to_string());
     let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
     let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, env).0;
-    assert_eq!(have, want, "request {request}: the Rust driver differs from the Go reference");
+    // A query's elapsed time differs between any two runs.
+    let reply = |outcome: &common::Outcome| (common::without_elapsed(&outcome.stdout), outcome.code);
+    assert_eq!(reply(&have), reply(&want), "request {request}: the Rust driver differs from the Go reference");
     Some(want.stdout)
 }
 
@@ -1845,4 +1847,141 @@ fn mysql_sql_writes_match_the_go_driver() {
 #[test]
 fn mariadb_sql_writes_match_the_go_driver() {
     sql_writes_match(Flavor::MariaDb);
+}
+
+const IMPORT_FIXTURE: &str = "
+    CREATE TABLE app.imported (id int PRIMARY KEY, name varchar(10) NOT NULL, note text, price decimal(6,2), flag tinyint(1),
+      data varbinary(4), fixed binary(2), born date, seen datetime(3), stamp timestamp(3) NULL, doc json, big bigint unsigned,
+      f float, d double, small tinyint unsigned, gen int AS (id + 1), tiny tinytext);
+    CREATE TABLE app.required (id int PRIMARY KEY, kind enum('a','b') NOT NULL);";
+
+const IMPORT_RESET: &str = "DELETE FROM app.imported; INSERT INTO app.imported (id, name) VALUES (1, 'one')";
+
+const IMPORT_DUMP: &str = "SELECT id, name, note, price, flag, HEX(data), HEX(fixed), born, seen, CAST(stamp AS CHAR), doc, big, f, d, small, gen,
+    tiny FROM app.imported ORDER BY id";
+
+const IMPORT_FIELDS: &[&str] = &["id", "name", "note", "price", "flag", "data", "fixed", "born", "seen", "stamp", "doc", "big", "f", "d", "small", "tiny"];
+
+fn import_request(server: &Server, operation: &str, format: &str, document: &str, mapping: Option<&[&str]>, zone: Option<&str>) -> serde_json::Value {
+    use base64::Engine;
+    let mut input = serde_json::json!({
+        "format": format, "contents": base64::engine::general_purpose::STANDARD.encode(document), "environment": "development",
+    });
+    if let Some(names) = mapping {
+        input["mapping"] = names.iter().map(|name| serde_json::json!({"source": name, "target": name})).collect();
+    }
+    let mut request = serde_json::json!({
+        "operation": operation, "source": server.source(), "object": {"schema": "app", "name": "imported", "kind": "table"},
+        "native_import": input,
+    });
+    request["source"]["read_only"] = (operation != "native-import-apply").into();
+    if let Some(zone) = zone {
+        request["source"]["mysql_session_time_zone"] = zone.into();
+    }
+    request
+}
+
+/// Preview a document in both drivers, then apply it with the reviewed digest from the same rows in both.
+fn import_matches(server: &Server, format: &str, document: &str, mapping: &[&str], zone: Option<&str>) -> serde_json::Value {
+    server.sql(IMPORT_RESET);
+    let preview = import_request(server, "native-import-preview", format, document, Some(mapping), zone);
+    let reviewed = same_reply("native-import-preview", preview.clone()).unwrap();
+    let digest = reviewed["native_import"]["digest"].as_str().map_or("0".repeat(64), str::to_owned);
+    let mut apply = preview;
+    apply["operation"] = "native-import-apply".into();
+    apply["source"]["read_only"] = false.into();
+    apply["native_import"]["digest"] = digest.into();
+    let applied = compare_write(server, "native-import-apply", &apply, IMPORT_RESET, IMPORT_DUMP).unwrap();
+    eprintln!("import {format} {zone:?}: {reviewed} -> {applied}");
+    applied
+}
+
+fn imports_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    server.sql(IMPORT_FIXTURE);
+    server.sql(IMPORT_RESET);
+    let header = IMPORT_FIELDS.join(",");
+    let csv = format!(
+        "{header}\n\
+         2,plain,\"a, \"\"b\"\"\",12.5,1,\\N,\\N,2024-02-29,2024-01-02 03:04:05.123,2024-01-02 03:04:05.5,\"{{\"\"a\"\": [1]}}\",18446744073709551615,0.5,1e300,255,tiny\n\
+         3,\\N2,\\N,-9999.99,0,\\N,\\N,\\N,\\N,\\N,null,0,-0,-1.5e-10,0,\\N\n"
+    );
+    let jsonl = concat!(
+        r#"{"id": 4, "name": "json", "note": null, "price": 1.25, "flag": true, "data": {"$binary": "AAEC"}, "fixed": {"$binary": "AAE="}, "born": "2020-01-01", "seen": "2020-01-01T00:00:00", "stamp": "2024-06-01T12:00:00.25+03:00", "doc": "{\"k\": \"v\"}", "big": 5, "f": 1, "d": 2, "small": 3, "tiny": "é"}"#,
+        "\n",
+        r#"{"id": 5, "name": "z", "note": "x", "price": null, "flag": false, "data": null, "fixed": null, "born": null, "seen": null, "stamp": "2024-06-01T00:30:00Z", "doc": null, "big": null, "f": null, "d": null, "small": null, "tiny": null}"#,
+        "\n",
+    );
+    for operation in ["native-import-inspect", "native-import-preview"] {
+        let mapping = (operation != "native-import-inspect").then_some(IMPORT_FIELDS);
+        for (format, document) in [("csv", csv.as_str()), ("jsonl", jsonl)] {
+            same_reply(operation, import_request(&server, operation, format, document, mapping, Some("+03:00"))).unwrap();
+        }
+    }
+    import_matches(&server, "csv", &csv, IMPORT_FIELDS, None);
+    for zone in [Some("+03:00"), Some("-05:30"), Some("+00:00"), None] {
+        let applied = import_matches(&server, "jsonl", jsonl, IMPORT_FIELDS, zone);
+        // The explicit instants need a fixed session zone.
+        assert_eq!(applied["native_import_issue"].is_object(), zone.is_none(), "{applied}");
+    }
+    // Cells refused, each against the field it is in.
+    let refused = [
+        r#"{"id": 9, "name": "x", "price": 1.234}"#,
+        r#"{"id": 9, "name": "x", "price": 10000}"#,
+        r#"{"id": 9, "name": "way too long"}"#,
+        r#"{"id": 9, "name": "x", "flag": 2}"#,
+        r#"{"id": 9, "name": "x", "flag": "yes"}"#,
+        r#"{"id": 9, "name": "x", "data": {"$binary": "AAECAwQ="}}"#,
+        r#"{"id": 9, "name": "x", "data": "text"}"#,
+        r#"{"id": 9, "name": "x", "fixed": {"$binary": "AA=="}}"#,
+        r#"{"id": 9, "name": "x", "big": -1}"#,
+        r#"{"id": 9, "name": "x", "small": 256}"#,
+        r#"{"id": 9, "name": "x", "seen": "2024-01-01 00:00:00.1234"}"#,
+        r#"{"id": 9, "name": "x", "seen": "2024-01-01T00:00:00Z"}"#,
+        r#"{"id": 9, "name": "x", "stamp": "2024-01-01T00:00:00-00:00"}"#,
+        r#"{"id": 9, "name": "x", "stamp": "2024-02-30T00:00:00+01:00"}"#,
+        r#"{"id": 9, "name": "x", "stamp": "2024-01-01T00:00:00.0001+01:00"}"#,
+        r#"{"id": 9, "name": "x", "stamp": "1970-01-01T00:00:00Z"}"#,
+        r#"{"id": 9, "name": "x", "born": "0000-01-01"}"#,
+        r#"{"id": 9, "name": "x", "doc": "{bad"}"#,
+        r#"{"id": 9, "name": "x", "tiny": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€"}"#,
+        r#"{"id": 9, "name": null}"#,
+        r#"{"id": 1, "name": "duplicate"}"#,
+        r#"{"id": 9, "name": "x"}"#,
+    ];
+    for document in refused {
+        let names: Vec<String> = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(document).unwrap().keys().cloned().collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        import_matches(&server, "jsonl", &format!("{document}\n"), &names, Some("+03:00"));
+    }
+    // Mappings, targets and requests refused.
+    import_matches(&server, "jsonl", "{\"id\": 9, \"name\": \"x\", \"gen\": 1}\n", &["id", "name", "gen"], None);
+    import_matches(&server, "jsonl", "{\"id\": 9}\n", &["id"], None);
+    import_matches(&server, "csv", "id,name\n9,x\n", &["id", "nope"], None);
+    let mut copy = import_request(&server, "native-import-preview", "sqlite-jsonl", "{\"id\": 9}\n", Some(&["id"]), None);
+    same_reply("native-import-preview", copy.clone()).unwrap();
+    copy["object"]["name"] = "required".into();
+    copy["native_import"]["format"] = "jsonl".into();
+    same_reply("native-import-preview", copy.clone()).unwrap();
+    copy["object"]["name"] = "missing".into();
+    same_reply("native-import-inspect", {
+        let mut inspect = copy.clone();
+        inspect["operation"] = "native-import-inspect".into();
+        inspect["native_import"].as_object_mut().unwrap().remove("mapping");
+        inspect
+    })
+    .unwrap();
+}
+
+#[test]
+fn mysql_imports_match_the_go_driver() {
+    imports_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_imports_match_the_go_driver() {
+    imports_match(Flavor::MariaDb);
 }

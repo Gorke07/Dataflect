@@ -135,11 +135,6 @@ fn type_argument(declared: &str) -> Option<i64> {
     value.trim().parse::<i32>().ok().map(i64::from).filter(|number| *number > 0)
 }
 
-/// `validateNativeImportScalar` for PostgreSQL.
-pub(crate) fn validate(field: &Column, item: &Raw) -> Result<(), ()> {
-    engine_validate(field, item, false)
-}
-
 /// `validateNativeImportScalar` for the engine. MySQL also bounds bytes and text by the column's storage.
 pub(crate) fn engine_validate(field: &Column, item: &Raw, mysql: bool) -> Result<(), ()> {
     let base = engine_base_type(field, mysql);

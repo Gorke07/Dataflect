@@ -239,10 +239,13 @@ impl Request {
                     && self.sql_cursor.is_none()
                     && self.sql_span.is_none()
             }
-            // An import into a PostgreSQL table, with no other field: Go refuses the others, and MySQL imports stay
-            // with it.
+            // An import into a PostgreSQL or MySQL table, with no other field: Go refuses the others.
             "native-import-inspect" | "native-import-preview" | "native-import-apply" => {
-                self.source.engine == "postgres" && self.source.direct_tls() && self.object.is_some() && self.native_import.is_some() && self.no_other_fields()
+                matches!(self.source.engine.as_str(), "postgres" | "mysql")
+                    && self.source.direct_tls()
+                    && self.object.is_some()
+                    && self.native_import.is_some()
+                    && self.no_other_fields()
             }
             // A transfer between PostgreSQL tables over TLS, with no other field. Keys Go cannot decode are left to it.
             "native-data-transfer" => {
