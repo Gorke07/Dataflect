@@ -1349,6 +1349,45 @@ fn format_binary_time(source: &[u8], length: u8) -> Result<Vec<u8>, Error> {
 }
 
 impl Column {
+    /// go-sql-driver's `typeDatabaseName`, which `DatabaseTypeName` reports.
+    pub(crate) fn database_type_name(&self) -> &'static str {
+        let binary = self.charset == BINARY_COLLATION;
+        let unsigned = self.flags & FLAG_UNSIGNED != 0;
+        let pick = |when_binary: &'static str, otherwise: &'static str| if binary { when_binary } else { otherwise };
+        let sign = |when_unsigned: &'static str, otherwise: &'static str| if unsigned { when_unsigned } else { otherwise };
+        match self.field_type {
+            field::BIT => "BIT",
+            field::BLOB => pick("BLOB", "TEXT"),
+            field::DATE | field::NEW_DATE => "DATE",
+            field::DATETIME => "DATETIME",
+            field::DECIMAL | field::NEW_DECIMAL => "DECIMAL",
+            field::DOUBLE => "DOUBLE",
+            field::ENUM => "ENUM",
+            field::FLOAT => "FLOAT",
+            field::GEOMETRY => "GEOMETRY",
+            field::INT24 => sign("UNSIGNED MEDIUMINT", "MEDIUMINT"),
+            field::JSON => "JSON",
+            field::LONG => sign("UNSIGNED INT", "INT"),
+            field::LONG_BLOB => pick("LONGBLOB", "LONGTEXT"),
+            field::LONG_LONG => sign("UNSIGNED BIGINT", "BIGINT"),
+            field::MEDIUM_BLOB => pick("MEDIUMBLOB", "MEDIUMTEXT"),
+            field::NULL => "NULL",
+            field::SET => "SET",
+            field::SHORT => sign("UNSIGNED SMALLINT", "SMALLINT"),
+            field::STRING if self.flags & FLAG_ENUM != 0 => "ENUM",
+            field::STRING if self.flags & FLAG_SET != 0 => "SET",
+            field::STRING => pick("BINARY", "CHAR"),
+            field::TIME => "TIME",
+            field::TIMESTAMP => "TIMESTAMP",
+            field::TINY => sign("UNSIGNED TINYINT", "TINYINT"),
+            field::TINY_BLOB => pick("TINYBLOB", "TINYTEXT"),
+            field::VARCHAR | field::VAR_STRING => pick("VARBINARY", "VARCHAR"),
+            field::YEAR => "YEAR",
+            field::VECTOR => "VECTOR",
+            _ => "",
+        }
+    }
+
     /// Whether go-sql-driver names the column type as binary (`typeDatabaseName`), which `formatValue` shows in hex:
     /// BIT, the BLOB types and BINARY and VARBINARY.
     fn binary(&self) -> bool {
@@ -1568,14 +1607,14 @@ pub(crate) enum AnyRows<'a> {
 }
 
 impl AnyRows<'_> {
-    fn columns(&self) -> &[Column] {
+    pub(crate) fn columns(&self) -> &[Column] {
         match self {
             Self::Text(rows) => &rows.columns,
             Self::Binary(rows) => &rows.columns,
         }
     }
 
-    async fn next(&mut self) -> Result<Option<Vec<Value>>, Error> {
+    pub(crate) async fn next(&mut self) -> Result<Option<Vec<Value>>, Error> {
         match self {
             Self::Text(rows) => match rows.next().await? {
                 Some(row) => text_values(row, &rows.columns).map(Some),
@@ -1585,7 +1624,7 @@ impl AnyRows<'_> {
         }
     }
 
-    async fn close(self) -> Result<(), Error> {
+    pub(crate) async fn close(self) -> Result<(), Error> {
         match self {
             Self::Text(rows) => rows.close().await,
             Self::Binary(rows) => rows.close().await,
@@ -1665,7 +1704,7 @@ const COLUMNS: &str = "SELECT c.COLUMN_NAME,c.COLUMN_TYPE,c.IS_NULLABLE,c.COLUMN
 			ORDER BY c.ORDINAL_POSITION";
 
 /// A column of a relation as the browse query needs it.
-struct RelationColumn {
+pub(crate) struct RelationColumn {
     name: String,
     primary: i64,
     invisible: bool,
@@ -1695,7 +1734,7 @@ fn scanned_bool(value: &Value) -> Result<bool, Error> {
 }
 
 /// `listColumns` for MySQL.
-async fn relation_columns(conn: &mut Conn, object: &crate::browse::Object) -> Result<Vec<RelationColumn>, Error> {
+pub(crate) async fn relation_columns(conn: &mut Conn, object: &crate::browse::Object) -> Result<Vec<RelationColumn>, Error> {
     use crate::parameters::Typed;
     let mut statement = conn.prepare(COLUMNS).await?;
     let arguments = [&object.schema, &object.name, &object.schema, &object.name].map(|text| Typed::Text(text.clone()));
@@ -1721,7 +1760,11 @@ async fn relation_columns(conn: &mut Conn, object: &crate::browse::Object) -> Re
 }
 
 /// The `SELECT` for a page of the object and its parameters (`dataQuery` for MySQL).
-fn data_query(object: &crate::browse::Object, columns: &[RelationColumn], settings: &crate::browse::Settings<'_>) -> Result<(String, Vec<String>), Error> {
+pub(crate) fn data_query(
+    object: &crate::browse::Object,
+    columns: &[RelationColumn],
+    settings: &crate::browse::Settings<'_>,
+) -> Result<(String, Vec<String>), Error> {
     let known = |name: &str| columns.iter().any(|column| column.name == name);
     let mut ordering = Vec::new();
     for (column, descending) in &settings.sorts {
@@ -1762,7 +1805,7 @@ fn data_query(object: &crate::browse::Object, columns: &[RelationColumn], settin
 }
 
 /// `requireVisibleCatalogObject`: the object must still be in the object list, with the same kind.
-async fn require_visible(conn: &mut Conn, object: &crate::browse::Object) -> Result<(), Error> {
+pub(crate) async fn require_visible(conn: &mut Conn, object: &crate::browse::Object) -> Result<(), Error> {
     if object.name.is_empty() || object.name.contains('\0') || object.schema.contains('\0') {
         return Err(Error::Failed);
     }

@@ -252,7 +252,7 @@ impl Request {
             // A query with parameters, or a relation with the grid's settings. Go reads an empty parameter object as
             // an error; that and other odd requests are left to it.
             "native-export-csv" | "native-export-jsonl" => {
-                self.native_postgres()
+                (self.native_postgres() || self.native_mysql())
                     && self.schema_name.is_none()
                     && self.sql_script.is_none()
                     && match (&self.sql, &self.object) {
@@ -331,11 +331,11 @@ impl Request {
     }
 
     /// Run an export request: frames on stdout, or an error.
-    pub async fn export(&self, format: crate::export::Format) -> Result<(), crate::issue::Issue> {
+    pub async fn export(&self, format: crate::export::Format) -> Result<(), crate::export::Exit> {
         let rows = match (&self.sql, &self.object) {
             (Some(sql), _) => crate::export::Rows::Query { sql, parameters: self.parameters.as_ref() },
             (None, Some(object)) => crate::export::Rows::Relation { object, browse: self.browse.as_ref() },
-            (None, None) => return Err(crate::issue::Issue::Failed),
+            (None, None) => return Err(crate::export::Exit::Failure),
         };
         crate::export::run(&self.source, format, rows).await
     }

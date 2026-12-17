@@ -1,4 +1,4 @@
-//! `native-export-csv` and `native-export-jsonl` for PostgreSQL (`native_export.go`, `transfer.go`,
+//! `native-export-csv` and `native-export-jsonl` (`native_export.go`, `transfer.go`,
 //! `transfer_jsonl.go`, `native_export_csv.go`): the rows of a read-only query or of a relation, written to stdout
 //! as framed CSV or JSON Lines.
 //!
@@ -26,11 +26,11 @@ const MAGIC: &[u8] = b"CYDBEXP1";
 /// The most file bytes in one frame (`nativeExportChunkMax`).
 const CHUNK: usize = 64 * 1024;
 /// `transferMaxRows`, `transferMaxBytes`, `transferMaxFields`.
-const MAX_ROWS: u32 = 100_000;
+pub(crate) const MAX_ROWS: u32 = 100_000;
 const MAX_BYTES: usize = 128 << 20;
-const MAX_FIELDS: usize = 512;
+pub(crate) const MAX_FIELDS: usize = 512;
 /// `operationTimeout` of the export operations.
-const BUDGET: Duration = Duration::from_secs(90);
+pub(crate) const BUDGET: Duration = Duration::from_secs(90);
 /// `validateReadSQLSize`.
 const SQL_LIMIT: usize = 128 * 1024;
 
@@ -70,8 +70,30 @@ pub fn sql_size_valid(sql: &str) -> bool {
     !sql.trim_matches(go_text::is_space).is_empty() && sql.len() <= SQL_LIMIT
 }
 
+/// How an export fails: the process exits with status 1, or for a MySQL TIMESTAMP without a fixed session time zone
+/// with `nativeExportTimeZoneExit`, so the app can say why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Failure,
+    TimeZone,
+}
+
+impl From<Issue> for Exit {
+    fn from(_: Issue) -> Self {
+        Self::Failure
+    }
+}
+
 /// Run the export and write its frames to stdout. The banner is already written.
-pub async fn run(source: &Source, format: Format, rows: Rows<'_>) -> Result<(), Issue> {
+pub async fn run(source: &Source, format: Format, rows: Rows<'_>) -> Result<(), Exit> {
+    if source.engine == "mysql" {
+        return crate::mysql_export::run(source, format, rows).await;
+    }
+    Ok(run_postgres(source, format, rows).await?)
+}
+
+/// The export of a PostgreSQL query or relation (the module's description).
+async fn run_postgres(source: &Source, format: Format, rows: Rows<'_>) -> Result<(), Issue> {
     let settings = match &rows {
         Rows::Query { sql, .. } => {
             if !sql_size_valid(sql) {
@@ -137,7 +159,7 @@ fn relation_kind(kind: &str) -> bool {
 
 /// The file's bytes on their way to stdout, framed.
 #[derive(Default)]
-struct Frames {
+pub(crate) struct Frames {
     buffer: Vec<u8>,
     started: bool,
     total: usize,
@@ -145,7 +167,7 @@ struct Frames {
 
 impl Frames {
     /// Add file bytes, within the transfer limit.
-    fn push(&mut self, bytes: &[u8]) -> Result<(), Issue> {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), Issue> {
         if bytes.len() > MAX_BYTES - self.total {
             return Err(Issue::Failed);
         }
@@ -155,7 +177,7 @@ impl Frames {
     }
 
     /// Write full frames, and with `all` the rest too.
-    async fn flush(&mut self, all: bool) -> Result<(), Issue> {
+    pub(crate) async fn flush(&mut self, all: bool) -> Result<(), Issue> {
         let mut out = Vec::new();
         let mut taken = 0;
         while self.buffer.len() - taken >= CHUNK || all && taken < self.buffer.len() {
@@ -176,7 +198,7 @@ impl Frames {
     }
 
     /// The trailer: the magic if nothing was written yet, then a zero length and the row count.
-    async fn finish(mut self, count: u32) -> Result<(), Issue> {
+    pub(crate) async fn finish(mut self, count: u32) -> Result<(), Issue> {
         self.flush(true).await?;
         let mut out = Vec::new();
         if !self.started {
@@ -332,7 +354,7 @@ async fn stream(client: &tokio_postgres::Client, sql: &str, params: &[Option<&st
 }
 
 /// `encoding/csv`'s `Writer.Write` with `,` and `\n`.
-fn csv_record(fields: &[String]) -> Vec<u8> {
+pub(crate) fn csv_record(fields: &[String]) -> Vec<u8> {
     let mut out = Vec::new();
     for (index, field) in fields.iter().enumerate() {
         if index > 0 {
@@ -358,7 +380,7 @@ fn csv_record(fields: &[String]) -> Vec<u8> {
 }
 
 /// `encodeCSVCell` of text.
-fn csv_text(text: &str) -> Result<String, Issue> {
+pub(crate) fn csv_text(text: &str) -> Result<String, Issue> {
     if text.contains('\0') {
         return Err(Issue::Failed);
     }
@@ -396,7 +418,7 @@ fn csv_cell(oid: u32, raw: Option<&[u8]>) -> Result<String, Issue> {
 }
 
 /// `fmt.Sprint` of a float64.
-fn go_float(number: f64) -> String {
+pub(crate) fn go_float(number: f64) -> String {
     if number.is_nan() {
         "NaN".into()
     } else if number.is_infinite() {
@@ -407,7 +429,7 @@ fn go_float(number: f64) -> String {
 }
 
 /// `csvNeedsFormulaEscape`: text a spreadsheet would read as a formula, after leading space and invisible characters.
-fn formula(value: &str) -> bool {
+pub(crate) fn formula(value: &str) -> bool {
     if value.starts_with(['\t', '\r', '\n']) {
         return true;
     }
@@ -459,7 +481,21 @@ fn json_value(line: &mut String, oid: u32, raw: Option<&[u8]>) -> Result<(), Iss
 }
 
 /// `json.Marshal` of a finite float64: plain between 1e-6 and 1e21, else an exponent without a leading zero.
-fn json_float(number: f64) -> Result<String, Issue> {
+pub(crate) fn json_float(number: f64) -> Result<String, Issue> {
+    if !number.is_finite() {
+        return Err(Issue::Failed);
+    }
+    let magnitude = number.abs();
+    if magnitude == 0.0 || (1e-6..1e21).contains(&magnitude) {
+        return Ok(format!("{number}"));
+    }
+    let scientific = format!("{number:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    Ok(if exponent.starts_with('-') { format!("{mantissa}e{exponent}") } else { format!("{mantissa}e+{exponent}") })
+}
+
+/// `json.Marshal` of a finite float32: as [`json_float`], with the shortest digits of the 32-bit value.
+pub(crate) fn json_float32(number: f32) -> Result<String, Issue> {
     if !number.is_finite() {
         return Err(Issue::Failed);
     }
@@ -478,6 +514,9 @@ mod tests {
 
     #[test]
     fn floats_encode_as_go_json() {
+        for (number, want) in [(1e21f32, "1e+21"), (2.5f32, "2.5"), (1e-7f32, "1e-7"), (0.1f32, "0.1"), (16_777_216f32, "16777216")] {
+            assert_eq!(json_float32(number).unwrap(), want);
+        }
         for (number, want) in [(1e21, "1e+21"), (1e20, "100000000000000000000"), (1e-7, "1e-7"), (1.5e-10, "1.5e-10"), (1e-6, "0.000001"), (-0.0, "-0")] {
             assert_eq!(json_float(number).unwrap(), want);
         }

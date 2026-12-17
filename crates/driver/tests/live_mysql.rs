@@ -1221,3 +1221,135 @@ fn mysql_data_scans_match_the_go_driver() {
 fn mariadb_data_scans_match_the_go_driver() {
     data_scans_match(Flavor::MariaDb);
 }
+
+/// The file and row count of an export's frames.
+fn deframe(raw: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let rest = raw.strip_prefix(b"dataflect-database-driver native-protocol=32\n".as_slice())?;
+    let mut rest = rest.strip_prefix(b"CYDBEXP1".as_slice())?;
+    let mut file = Vec::new();
+    loop {
+        let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        rest = &rest[4..];
+        if length == 0 {
+            let count = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
+            return (rest.len() == 4).then_some((file, count));
+        }
+        assert!(length <= 64 * 1024);
+        file.extend_from_slice(rest.get(..length)?);
+        rest = &rest[length..];
+    }
+}
+
+/// Run an export through both drivers: the same status, and on success the same file and row count.
+fn compare_export(server: &Server, user: &str, operation: &str, fields: &serde_json::Value) -> Option<(String, u32, i32)> {
+    let go = common::go_driver()?;
+    let mut request = serde_json::json!({"operation": operation, "source": server.source()});
+    request["source"]["user"] = user.into();
+    for (key, value) in fields.as_object().unwrap() {
+        request[key] = value.clone();
+    }
+    let request = request.to_string();
+    let args = ["--native-protocol=32", operation];
+    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, &[]).0;
+    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, &[]).0;
+    assert_eq!(have.code, want.code, "{request}");
+    let (want_frames, have_frames) = (deframe(&want.raw), deframe(&have.raw));
+    assert_eq!(have_frames.is_some(), want_frames.is_some(), "{request}");
+    let code = want.code.unwrap_or(-1);
+    let Some((want_file, want_count)) = want_frames else { return Some((String::new(), u32::MAX, code)) };
+    let (have_file, have_count) = have_frames.unwrap();
+    assert_eq!(String::from_utf8_lossy(&have_file), String::from_utf8_lossy(&want_file), "{request}");
+    assert_eq!(have_count, want_count, "{request}");
+    Some((String::from_utf8(want_file).unwrap(), want_count, code))
+}
+
+fn exports_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(
+        "CREATE TABLE app.kinds (id int PRIMARY KEY, tiny tinyint, small smallint unsigned, medium mediumint, big bigint,
+           ubig bigint unsigned, f float, d double, price decimal(12,4), yr year, flag bit(3), name varchar(40), body text,
+           fixed char(3), born date, seen datetime(6), span time(3), doc json, kind enum('a','=b'), tags set('x','y'));
+         INSERT INTO app.kinds VALUES
+           (1, -128, 65535, -8388608, -9223372036854775808, 18446744073709551615, 3.14159, 2.718281828459045, -12.5000,
+            2024, NULL, '=SUM(A1)', 'line\\r\\nnext', 'abc', '2024-02-29', '2024-02-29 12:34:56.789000', '-838:59:59.000',
+            '{\"a\": \"<b>&\"}', '=b', 'x,y'),
+           (2, NULL, 0, 0, 0, 9223372036854775807, 1e-7, 1e300, 0, 1901, NULL, '', '\\\\back', '', '1000-01-01',
+            '9999-12-31 23:59:59', '00:00:00', 'null', 'a', ''),
+           (3, 5, 1, 1, 1, 0, 100000, 1234567.5, 99999999.9999, NULL, NULL, ' \\t-lead, \"q\"', NULL, NULL, NULL, NULL, NULL,
+            NULL, NULL, NULL),
+           (4, -5, 2, 2, -7, 1, -0.5, -1e-7, -0.0001, NULL, NULL, '-5', '+x', '@', NULL, NULL, NULL, NULL, NULL, NULL);
+         CREATE TABLE app.blobs (id int PRIMARY KEY, b varbinary(10), bl blob, bits bit(10));
+         INSERT INTO app.blobs VALUES (1, 0x00ff10, 0xdeadbeef, b'1010101010'), (2, '', '', b'0'), (3, NULL, NULL, NULL);
+         CREATE TABLE app.stamps (id int PRIMARY KEY, at timestamp(6) NULL);
+         INSERT INTO app.stamps VALUES (1, '2024-01-02 03:04:05.123456'), (2, NULL), (3, '2038-01-19 03:14:07');
+         CREATE TABLE app.nostamps (id int PRIMARY KEY, at timestamp NULL);
+         INSERT INTO app.nostamps VALUES (1, NULL);
+         CREATE VIEW app.kinds_view AS SELECT id, name FROM app.kinds;
+         CREATE TABLE app.`=odd` (`=name` varchar(5), ` spaced` int, dup int);
+         INSERT INTO app.`=odd` VALUES ('@a', 1, 2);",
+    );
+    let table = |name: &str, kind: &str| serde_json::json!({"schema": "app", "name": name, "kind": kind});
+    let both = |fields: serde_json::Value| {
+        let csv = compare_export(&server, "app", "native-export-csv", &fields);
+        let jsonl = compare_export(&server, "app", "native-export-jsonl", &fields);
+        (csv, jsonl)
+    };
+    // Every type family through the text protocol (an unfiltered relation) and the binary one (a query).
+    let (csv, jsonl) = both(serde_json::json!({"object": table("kinds", "table")}));
+    let Some(csv) = csv else { return };
+    assert_eq!((csv.1, jsonl.unwrap().1), (4, 4));
+    let (csv, jsonl) = both(serde_json::json!({"sql": "SELECT * FROM app.kinds ORDER BY id"}));
+    assert_eq!((csv.unwrap().1, jsonl.unwrap().1), (4, 4));
+    // Binary columns cannot be CSV and are base64 in JSON Lines.
+    let (csv, jsonl) = both(serde_json::json!({"object": table("blobs", "table")}));
+    assert_eq!(csv.unwrap().2, 1);
+    assert!(jsonl.unwrap().0.contains("$binary"));
+    // TIMESTAMP values need a fixed session zone; without one the export exits with its own status.
+    let (csv, jsonl) = both(serde_json::json!({"object": table("stamps", "table")}));
+    assert_eq!((csv.unwrap().2, jsonl.unwrap().2), (24, 24));
+    let (csv, _) = both(serde_json::json!({"object": table("nostamps", "table")}));
+    assert_eq!(csv.unwrap().1, 1);
+    for zone in ["'+00:00'", "'+05:30'", "'-03:00'", "'UTC'"] {
+        if zone == "'UTC'" && server.try_sql(&format!("SET GLOBAL time_zone={zone}")).is_err() {
+            continue;
+        }
+        server.sql(&format!("SET GLOBAL time_zone={zone}"));
+        let (csv, jsonl) = both(serde_json::json!({"sql": "SELECT * FROM app.stamps"}));
+        assert_eq!((csv.unwrap().1, jsonl.unwrap().1), (3, 3), "{zone}");
+    }
+    server.sql("SET GLOBAL time_zone='SYSTEM'");
+    // Relations with the grid's settings, a view, odd names, and refusals.
+    for fields in [
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [{"column": "name", "value": "u"}], "sorts": [{"column": "big", "descending": true}], "page": 0, "search": ""}}),
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [], "sorts": [], "page": 0, "search": "2"}}),
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [], "sorts": [{"column": "f", "descending": false}], "page": 0, "search": ""}}),
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [], "sorts": [], "page": 1, "search": ""}}),
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [{"column": "missing", "value": "e"}], "sorts": [], "page": 0, "search": ""}}),
+        serde_json::json!({"object": table("kinds_view", "view")}),
+        serde_json::json!({"object": table("kinds_view", "table")}),
+        serde_json::json!({"object": table("kinds", "materialized view")}),
+        serde_json::json!({"object": table("missing", "table")}),
+        serde_json::json!({"object": table("=odd", "table")}),
+        serde_json::json!({"sql": "SELECT id, id FROM app.kinds"}),
+        serde_json::json!({"sql": "SELECT * FROM app.kinds WHERE id = {{id}}", "parameters": {"id": {"kind": "integer", "text": "1"}}}),
+        serde_json::json!({"sql": "SELECT * FROM app.kinds WHERE name = {{name}}", "parameters": {"name": {"kind": "text", "text": "=SUM(A1)"}}}),
+        serde_json::json!({"sql": "SELECT * FROM app.kinds WHERE id = {{id}}"}),
+        serde_json::json!({"sql": "SELECT 1 AS `=x`, NULL AS n, 1.5 AS dec_lit, 1e3 AS dbl, CAST(1 AS UNSIGNED) AS u"}),
+        serde_json::json!({"sql": "DELETE FROM app.kinds"}),
+        serde_json::json!({"sql": "SELECT * FROM app.kinds; SELECT 1"}),
+        serde_json::json!({"sql": "SELECT * FROM app.missing"}),
+        serde_json::json!({"sql": "SELECT * FROM app.kinds WHERE name = \"=SUM(A1)\""}),
+    ] {
+        both(fields);
+    }
+}
+
+#[test]
+fn mysql_exports_match_the_go_driver() {
+    exports_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_exports_match_the_go_driver() {
+    exports_match(Flavor::MariaDb);
+}

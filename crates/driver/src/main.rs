@@ -27,6 +27,7 @@ mod migration;
 mod mysql;
 mod mysql_catalog;
 mod mysql_data;
+mod mysql_export;
 mod mysql_schema;
 mod parameters;
 mod policy;
@@ -144,7 +145,8 @@ fn answer(request: &Request) -> ExitCode {
     if let Some(format) = request.export_format() {
         return match runtime.block_on(request.export(format)) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
+            Err(export::Exit::TimeZone) => ExitCode::from(24),
+            Err(export::Exit::Failure) => ExitCode::FAILURE,
         };
     }
     let reply = runtime.block_on(request::run(request));

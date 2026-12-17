@@ -306,7 +306,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P |
 | `native-migration-review`, `native-migration-apply` | P M | P |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P |
-| `native-export-csv`, `native-export-jsonl` | P M S | P (salt okunur) |
+| `native-export-csv`, `native-export-jsonl` | P M S | P, M (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | P (Unix) |
 | `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |
 | `session-activity` (M), `native-postgres-session-activity` (P) | P M | P, M (salt okunur) |
@@ -411,6 +411,10 @@ biçimler:
   Sorgular `FORCE INDEX (PRIMARY)` ile; bileşik anahtarda satır karşılaştırması yerine önek eşitlikleri ve son
   parçada eşitsizlik. İşaretsiz parametre ikili protokolde işaretsiz bayrağıyla gidiyor. Düzen özeti artık `limit`
   ile okunamayan şekli ayırıyor; yoklama ve aktarım bunu Go gibi koruyor (PostgreSQL için de). Go ile aynı.
+- **MySQL `native-export-csv` ve `native-export-jsonl`: bitti** (`mysql_export.rs`). Sorgu her zaman hazırlanmış
+  ikili protokolle, süzgeçsiz ilişki metin protokolüyle, süzgeçli ilişki yine ikili protokolle okunuyor; değerler
+  go-sql-driver'ın verdiği gibi (tamsayı ve kayan sayılar sayı, gerisi bayt), tür adları `typeDatabaseName` ile.
+  TIMESTAMP oturumun sabit saat diliminden UTC'ye taşınıyor; sabit dilim yoksa çıkış kodu 24. Go ile aynı.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin
