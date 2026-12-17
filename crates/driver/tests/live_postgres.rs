@@ -898,7 +898,10 @@ fn object_lookups_and_searches_match_the_go_driver() {
     }
     search("reader", serde_json::json!({"query": "bulk"}));
     run("postgres", "search-objects", serde_json::json!({}));
-    compare_delegated(&cluster, "lookup-object", serde_json::json!({"object": {"schema": "public", "name": "a\u{200b}b"}}));
+    lookup("postgres", "public", "a\u{200b}b", "");
+    lookup("postgres", "public", "a\u{2028}b", "");
+    lookup("postgres", "public", "a\u{85}b", "");
+    lookup("postgres", "public", "a\u{e0041}b", "");
     compare_delegated(&cluster, "search-objects", serde_json::json!({"object_search": {"query": "a", "limit": 1}}));
 }
 
@@ -949,4 +952,34 @@ fn query_plans_match_the_go_driver() {
     ] {
         plan(sql);
     }
+}
+
+#[test]
+fn sql_catalogs_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in BROWSE_FIXTURE {
+        cluster.psql_in("app", sql);
+    }
+    cluster.psql_in("app", "CREATE SCHEMA \"Şema\"; CREATE TABLE \"Şema\".\"Tablo\" (\"sütun\" int, b text)");
+    cluster.psql_in("app", "CREATE TABLE public.\"odd\u{200b}name\" (a int); CREATE TABLE public.oddcol (\"a\u{2028}b\" int, c int)");
+    cluster.psql_in("app", "CREATE SCHEMA closed; CREATE TABLE closed.t (a int); CREATE TABLE public.partial (open int, closed int); GRANT SELECT (open) ON public.partial TO reader");
+    let catalog = |user: &str, fields: serde_json::Value| compare(&cluster, user, "app", "sql-catalog", fields).unwrap();
+    let all = catalog("postgres", serde_json::json!({}));
+    assert!(all.contains("\"sql_catalog\"") && all.contains("\"unqualified_visible\":true") && all.contains("\"truncated\":true"), "{all}");
+    for object in [
+        serde_json::json!({"schema": "Şema", "name": "Tablo"}),
+        serde_json::json!({"schema": "", "name": "v"}),
+        serde_json::json!({"schema": "public", "name": "bad\u{200b}"}),
+        serde_json::json!({"schema": "missing", "name": "x", "kind": "table"}),
+    ] {
+        catalog("postgres", serde_json::json!({"object": object}));
+    }
+    catalog("reader", serde_json::json!({}));
+    // Past the column limit: 4096 columns are kept and the rest truncated.
+    for table in 0..3 {
+        let columns: Vec<String> = (0..1500).map(|index| format!("c{index} int")).collect();
+        cluster.psql_in("app", &format!("CREATE TABLE public.wide{table} ({})", columns.join(", ")));
+    }
+    let wide = catalog("postgres", serde_json::json!({"object": {"schema": "public", "name": "wide2"}}));
+    assert!(wide.contains("\"truncated\":true"), "{wide}");
 }

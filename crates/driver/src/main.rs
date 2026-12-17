@@ -19,6 +19,7 @@ mod postgres;
 mod request;
 mod schema;
 mod source;
+mod sql_catalog;
 mod sql_check;
 mod tls;
 mod values;

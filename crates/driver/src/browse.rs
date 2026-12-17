@@ -74,7 +74,7 @@ fn qualified(object: &Object) -> String {
 }
 
 /// Rows of a catalog query read as text, at most `limit` of them, with whether there were more (`readObjects`).
-async fn text_rows(client: &tokio_postgres::Client, sql: &str, params: &[&str], limit: usize) -> Result<(Vec<Vec<Option<String>>>, bool), Issue> {
+pub(crate) async fn text_rows(client: &tokio_postgres::Client, sql: &str, params: &[&str], limit: usize) -> Result<(Vec<Vec<Option<String>>>, bool), Issue> {
     let statement = client.prepare(sql).await.map_err(session_issue)?;
     let formats = vec![0; statement.columns().len()];
     let stream = client.query_raw_with_result_formats(&statement, params, &formats).await.map_err(session_issue)?;
@@ -131,15 +131,42 @@ pub struct ObjectSearch {
     pub(crate) after: Option<Object>,
 }
 
-/// Whether every character of the name is one this program can classify as Go's `validCatalogIdentifier` does:
-/// letters and digits in any script, and printable ASCII. Names with other characters go to the Go build.
-pub(crate) fn plainly_classified(name: &str) -> bool {
-    name.chars().all(|char| char.is_alphanumeric() || (' '..='~').contains(&char) || char.is_ascii_control())
+/// A name the catalog accepts (`validCatalogIdentifier`): no control or format characters, nor line or paragraph
+/// separators.
+pub(crate) fn valid_catalog_identifier(name: &str) -> bool {
+    !name.is_empty() && name.len() <= IDENTIFIER_LIMIT && !name.chars().any(refused_character)
 }
 
-/// A name the catalog lookup accepts (`validCatalogIdentifier`), for names [`plainly_classified`] accepts.
-fn valid_catalog_identifier(name: &str) -> bool {
-    !name.is_empty() && name.len() <= IDENTIFIER_LIMIT && !name.chars().any(char::is_control)
+/// Go's `unicode.IsControl` or `unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)`, generated from the tables of the
+/// Go release that builds the driver (Unicode 17.0.0).
+fn refused_character(char: char) -> bool {
+    const RANGES: &[(u32, u32)] = &[
+        (0x0, 0x1F),
+        (0x7F, 0x9F),
+        (0xAD, 0xAD),
+        (0x600, 0x605),
+        (0x61C, 0x61C),
+        (0x6DD, 0x6DD),
+        (0x70F, 0x70F),
+        (0x890, 0x891),
+        (0x8E2, 0x8E2),
+        (0x180E, 0x180E),
+        (0x200B, 0x200F),
+        (0x2028, 0x202E),
+        (0x2060, 0x2064),
+        (0x2066, 0x206F),
+        (0xFEFF, 0xFEFF),
+        (0xFFF9, 0xFFFB),
+        (0x110BD, 0x110BD),
+        (0x110CD, 0x110CD),
+        (0x13430, 0x1343F),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0001, 0xE0001),
+        (0xE0020, 0xE007F),
+    ];
+    let code = u32::from(char);
+    RANGES.iter().any(|&(start, end)| (start..=end).contains(&code))
 }
 
 fn sort_key(expression: &str) -> String {

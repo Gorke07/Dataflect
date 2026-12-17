@@ -23,6 +23,7 @@ pub fn answered_here(operation: &str) -> bool {
             | "native-data-snapshot"
             | "lookup-object"
             | "search-objects"
+            | "sql-catalog"
     )
 }
 
@@ -80,12 +81,10 @@ impl Request {
                     && self.browse.is_none()
                     && self.schema_name.is_none()
                     && self.object_search.is_none()
-                    && self
-                        .object
-                        .as_ref()
-                        .is_some_and(|object| crate::browse::plainly_classified(&object.schema) && crate::browse::plainly_classified(&object.name))
+                    && self.object.is_some()
             }
             "search-objects" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none(),
+            "sql-catalog" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none(),
             "open-object" => self.native_postgres() && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
         }
@@ -114,6 +113,8 @@ pub struct Reply {
     schema_names: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<crate::schema::Snapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sql_catalog: Option<crate::sql_catalog::Catalog>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     objects: Vec<crate::browse::Object>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -148,6 +149,10 @@ pub async fn run(request: &Request) -> Reply {
         },
         "explain" => match crate::postgres::explain(&request.source, request.sql.as_deref().unwrap_or_default()).await {
             Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "sql-catalog" => match crate::sql_catalog::sql_catalog(&request.source, &request.object.clone().unwrap_or_default()).await {
+            Ok(catalog) => Reply { sql_catalog: Some(catalog), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
         "objects" => match crate::browse::list_objects(&request.source).await {
@@ -254,8 +259,10 @@ mod tests {
         assert!(parse("search-objects", r#","object_search":{"query":"a","limit":1}"#).is_none());
         assert!(parse("objects", r#","object_search":{}"#).is_none());
         assert!(parse("lookup-object", r#","object":{"schema":"Şema","name":"tablo 1"}"#).is_some());
-        // Names with characters outside letters, digits and printable ASCII are classified by the Go build.
-        assert!(parse("lookup-object", r#","object":{"schema":"s","name":"a\u200bb"}"#).is_none());
+        assert!(parse("lookup-object", r#","object":{"schema":"s","name":"a\u200bb"}"#).is_some());
+        assert!(parse("sql-catalog", "").is_some());
+        assert!(parse("sql-catalog", r#","object":{"schema":"s","name":"n"}"#).is_some());
+        assert!(parse("sql-catalog", r#","sql":"x""#).is_none());
         assert!(parse("lookup-object", "").is_none());
     }
 
