@@ -176,6 +176,6 @@ Cheek), copied unchanged. The licence text is `crates/syntax/grammars/dockerfile
   patches listed in `vendor/gpui/PATCHES.md`. The licence is `vendor/gpui/LICENSE-APACHE`.
 - `vendor/xattr/`: xattr 0.2.3 by Steven Allen, MIT or Apache-2.0, with a one-line Linux patch. Licences are
   `vendor/xattr/LICENSE-MIT` and `vendor/xattr/LICENSE-APACHE`.
-- `vendor/tokio-postgres/`: tokio-postgres 0.7.19 by Steven Fackler, MIT or Apache-2.0, with an added function that
-  asks for each result column in its own format, listed in `vendor/tokio-postgres/PATCH.md`. Licences are
+- `vendor/tokio-postgres/`: tokio-postgres 0.7.19 by Steven Fackler, MIT or Apache-2.0, with two added functions that
+  send text or NULL parameters and ask for each result column in its own format, listed in `vendor/tokio-postgres/PATCH.md`. Licences are
   `vendor/tokio-postgres/LICENSE-MIT` and `vendor/tokio-postgres/LICENSE-APACHE`.

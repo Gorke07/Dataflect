@@ -1515,3 +1515,118 @@ fn query_diagnoses_match_the_go_driver() {
         assert_eq!(have, want, "{request}");
     }
 }
+
+#[test]
+fn bound_and_cursor_queries_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in [
+        "CREATE TABLE public.orders (id int, label text, price numeric, paid bool, made timestamptz, blob bytea)",
+        "INSERT INTO public.orders VALUES (1, 'O''Brien', 9.5, true, '2024-01-01 00:00+00', '\\x00'), (2, 'Ünlü', NULL, false, NULL, NULL)",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let run = |operation: &str, fields: serde_json::Value| compare(&cluster, "postgres", "app", operation, fields).unwrap();
+    let param = |kind: &str, text: &str| serde_json::json!({"kind": kind, "text": text});
+    // Every value kind, typed by the statement or by the cast for untyped projections.
+    let typed = run(
+        "query",
+        serde_json::json!({
+            "sql": "SELECT * FROM orders WHERE id = {{id}} OR label = {{label}} OR price > {{price}} OR paid = {{paid}} OR made IS NOT DISTINCT FROM {{made}}",
+            "parameters": {"id": param("integer", "2"), "label": param("text", "O'Brien"), "price": param("real", "1e1"),
+                "paid": param("boolean", "false"), "made": param("null", "")},
+        }),
+    );
+    assert!(typed.contains("O'Brien") && typed.contains("Ünlü"), "{typed}");
+    let untyped = run(
+        "query",
+        serde_json::json!({
+            "sql": "SELECT {{i}}, {{r}}, {{b}}, {{t}}, {{n}}, {{i}} + 1",
+            "parameters": {"i": param("integer", "-9223372036854775808"), "r": param("real", "0.1"), "b": param("boolean", "true"),
+                "t": param("text", "é"), "n": param("null", "")},
+        }),
+    );
+    assert!(untyped.contains("\"grid\""), "{untyped}");
+    // Names the editor still has to fill in, in order of first use.
+    let required = run("query", serde_json::json!({"sql": "SELECT * FROM orders WHERE id = {{b}} AND label = {{a}} OR id = {{b}}"}));
+    assert!(required.contains(r#""required_parameters":["b","a"]"#), "{required}");
+    for (sql, parameters) in [
+        ("SELECT {{v}}::int", serde_json::json!({"v": param("text", "12")})),
+        ("SELECT {{v}}::int", serde_json::json!({"v": param("text", "twelve")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("integer", " 1")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("integer", "+7")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("integer", "9223372036854775808")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("real", "1e400")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("real", "0x10")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("real", "inf")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("real", "-0")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("real", "1e-320")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("real", "123456789012345678901234567890")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("boolean", "TRUE")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("null", "x")})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("date", "x")})),
+        ("SELECT {{v}}", serde_json::json!({"v": {"kind": "text"}})),
+        ("SELECT {{v}}", serde_json::json!({"v": {"kind": "text", "text": null}})),
+        ("SELECT {{v}}", serde_json::json!({"v": {}})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("text", &"x".repeat(4097))})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("text", "a\u{0}b")})),
+        ("SELECT {{v}}", serde_json::json!({})),
+        ("SELECT {{v}}", serde_json::json!({"v": param("text", "a"), "w": param("text", "b")})),
+        ("SELECT 1", serde_json::json!({"v": param("text", "a")})),
+        ("SELECT 1", serde_json::json!({})),
+        ("SELECT {{v}}; SELECT 2", serde_json::json!({"v": param("text", "a")})),
+        ("SELECT {{v}}, $1", serde_json::json!({"v": param("text", "a")})),
+        ("DELETE FROM orders WHERE id = {{v}}", serde_json::json!({"v": param("integer", "1")})),
+        ("SHOW search_path", serde_json::json!({})),
+        ("SELECT {{v}} FROM orders WHERE blob = {{v}}", serde_json::json!({"v": param("text", "\\x00")})),
+        ("SELECT * FROM orders WHERE id = {{v}}", serde_json::json!({"v": param("text", "1")})),
+        ("SELECT * FROM orders WHERE {{v}} IS NULL", serde_json::json!({"v": param("text", "1")})),
+    ] {
+        run("query", serde_json::json!({"sql": sql, "parameters": parameters}));
+        run("explain", serde_json::json!({"sql": sql, "parameters": parameters}));
+    }
+    let many: Vec<String> = (0..25).map(|index| format!("{{{{p{index}}}}}")).collect();
+    run("query", serde_json::json!({"sql": format!("SELECT {}", many.join(", "))}));
+    let total: serde_json::Map<String, serde_json::Value> = (0..13).map(|index| (format!("p{index}"), param("text", &"x".repeat(4000)))).collect();
+    let names: Vec<String> = (0..13).map(|index| format!("{{{{p{index}}}}}")).collect();
+    run("query", serde_json::json!({"sql": format!("SELECT {}", names.join(", ")), "parameters": total}));
+    // The statement at the cursor, with and without the span the editor expects.
+    let script = "SELECT 1 AS first;\nSELECT label FROM orders WHERE id = {{id}};\n-- note\nSELECT 'é' AS third";
+    let second = script.find("SELECT label").unwrap();
+    let second_end = script.find(";\n-- note").unwrap() + 1;
+    let third = script.find("SELECT 'é'").unwrap();
+    let with_span = run("query", serde_json::json!({"sql": script, "sql_cursor": third + 2, "sql_span": {"start": third, "end": script.len()}}));
+    assert!(with_span.contains("\"sql_span\"") && with_span.contains("third"), "{with_span}");
+    for fields in [
+        serde_json::json!({"sql_cursor": 0}),
+        serde_json::json!({"sql_cursor": 0, "sql_span": {"start": 0, "end": 18}}),
+        serde_json::json!({"sql_cursor": 0, "sql_span": {"start": 0, "end": 17}}),
+        serde_json::json!({"sql_cursor": second}),
+        serde_json::json!({"sql_cursor": second, "parameters": {"id": param("integer", "1")}}),
+        serde_json::json!({"sql_cursor": second, "sql_span": {"start": second, "end": second_end}, "parameters": {"id": param("integer", "1")}}),
+        serde_json::json!({"sql_cursor": second_end + 2}),
+        serde_json::json!({"sql_cursor": script.len()}),
+        serde_json::json!({"sql_cursor": script.len() + 1}),
+        serde_json::json!({"sql_cursor": third + 9}),
+        serde_json::json!({"sql_span": {"start": 0, "end": 1}}),
+    ] {
+        let mut request = fields.clone();
+        request["sql"] = serde_json::json!(script);
+        run("query", request);
+    }
+    for (sql, cursor) in [
+        ("CREATE TABLE x (a int)", 0),
+        ("SELECT (1; 2)", 0),
+        ("\\dt", 0),
+        ("SELECT 1; DELETE FROM orders", 12),
+        ("SELECT 1; TABLE orders", 12),
+        ("SELECT 1; VALUES (1)", 12),
+        ("SELECT 1; SHOW search_path", 12),
+        ("SELECT 1; EXPLAIN SELECT 1", 12),
+        ("SELECT 'open", 0),
+        ("SELECT 1 /* open", 0),
+    ] {
+        run("query", serde_json::json!({"sql": sql, "sql_cursor": cursor}));
+    }
+    // An explain at the cursor still goes to the Go build.
+    compare_delegated(&cluster, "explain", serde_json::json!({"sql": "SELECT 1", "sql_cursor": 0}));
+}

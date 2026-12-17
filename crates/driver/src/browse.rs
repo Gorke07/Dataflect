@@ -383,6 +383,7 @@ pub async fn open_object(source: &Source, object: &Object, browse: Option<&Brows
             })
             .collect::<Result<Vec<_>, _>>()?;
         let (sql, params) = data_query(object, &columns, &settings)?;
+        let params: Vec<Option<&str>> = params.into_iter().map(Some).collect();
         let grid = postgres::collect_grid(client, &sql, &params, PAGE_SIZE, None).await?;
         let _ = client.batch_execute("rollback").await;
         Ok(grid)

@@ -48,6 +48,12 @@ pub struct Request {
     schema_name: Option<String>,
     #[serde(default)]
     object_search: Option<crate::browse::ObjectSearch>,
+    #[serde(default)]
+    sql_cursor: Option<usize>,
+    #[serde(default)]
+    sql_span: Option<crate::spans::Span>,
+    #[serde(default)]
+    parameters: Option<std::collections::BTreeMap<String, crate::parameters::Parameter>>,
 }
 
 impl Request {
@@ -66,6 +72,10 @@ impl Request {
         if self.object_search.is_some() && self.operation != "search-objects" {
             return false;
         }
+        let query = self.operation == "query" || self.operation == "explain";
+        if !query && (self.sql_cursor.is_some() || self.sql_span.is_some() || self.parameters.is_some()) {
+            return false;
+        }
         match self.operation.as_str() {
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
@@ -74,12 +84,14 @@ impl Request {
             }
             // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
             // placeholders, which ask for parameter values first.
+            // An explain at the cursor runs the statement itself in Go; the editor never asks for one.
             "query" | "explain" => {
                 self.native_postgres()
                     && self.object.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
-                    && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{"))
+                    && self.sql.is_some()
+                    && (self.operation == "query" || self.sql_cursor.is_none())
             }
             "native-data-snapshot" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
@@ -157,6 +169,10 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     query_elapsed_ms: Option<u128>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    required_parameters: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sql_span: Option<crate::spans::Span>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
@@ -187,14 +203,21 @@ pub async fn run(request: &Request) -> Reply {
             Ok(()) => Reply { profile_verified: true, ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
-        "query" => match crate::postgres::query(&request.source, request.sql.as_deref().unwrap_or_default()).await {
-            Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
-            Err(issue) => Reply::read_issue(issue),
-        },
-        "explain" => match crate::postgres::explain(&request.source, request.sql.as_deref().unwrap_or_default()).await {
-            Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
-            Err(issue) => Reply::read_issue(issue),
-        },
+        "query" | "explain" => {
+            let text = crate::postgres::QueryText {
+                sql: request.sql.as_deref().unwrap_or_default(),
+                cursor: request.sql_cursor,
+                span: request.sql_span,
+                parameters: request.parameters.as_ref(),
+            };
+            match crate::postgres::run_query(&request.source, &text, request.operation == "explain").await {
+                Ok(crate::postgres::Answer::Preview { grid, elapsed_ms, span }) => {
+                    Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), sql_span: span, ..Reply::default() }
+                }
+                Ok(crate::postgres::Answer::Required { names, span }) => Reply { required_parameters: Some(names), sql_span: span, ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
         "diagnose-query" => match crate::diagnosis::diagnose(&request.source, request.sql.as_deref().unwrap_or_default()).await {
             Ok(diagnosis) => Reply { sql_diagnosis: Some(diagnosis), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
@@ -413,7 +436,16 @@ mod tests {
         }
         assert!(parse("query", r#","sql":"SELECT 1","browse":{}"#).is_none());
         assert!(parse("query", r#","sql":"SELECT 1""#).is_some());
-        assert!(parse("query", r#","sql":"SELECT {{a}}""#).is_none());
+        assert!(parse("query", r#","sql":"SELECT {{a}}""#).is_some());
+        assert!(
+            parse("query", r#","sql":"SELECT {{a}}","parameters":{"a":{"kind":"text","text":"x"}},"sql_cursor":0,"sql_span":{"start":0,"end":14}"#).is_some()
+        );
+        // Go matches field names without case; Rust leaves anything but the exact names to it.
+        assert!(parse("query", r#","sql":"SELECT {{a}}","parameters":{"a":{"Kind":"text"}}"#).is_none());
+        assert!(parse("query", r#","sql":"SELECT 1","sql_cursor":-1"#).is_none());
+        assert!(parse("query", r#","sql":"SELECT 1","query_row_limit":5"#).is_none());
+        assert!(parse("explain", r#","sql":"SELECT 1","sql_cursor":0"#).is_none());
+        assert!(parse("objects", r#","parameters":{}"#).is_none());
         assert!(parse("native-schema-names", "").is_some());
         assert!(parse("native-schema-names", r#","schema_name":"s""#).is_none());
         assert!(parse("native-schema-snapshot", r#","schema_name":"s""#).is_some());

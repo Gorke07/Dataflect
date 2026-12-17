@@ -161,6 +161,13 @@ korunuyor.
      aynı denetimi yapıp uymayan isteği Go'ya bırakıyor. Canlı testte 33 ifade iki kullanıcıyla, bağlantı hataları ve
      katı çözme durumları Go ile bayt bayt aynı. Not: iki sürücü de bağlanırken `standard_conforming_strings=on`
      istediği için Go'daki "unsupported" dalına pratikte hiç düşülmüyor.
+   - **Parametreli sorgu ve imleçteki ifade** (`parameters.rs`, `spans.rs`). `query` artık `{{ad}}` değerleriyle
+     (`text`, `integer`, `real`, `boolean`, `null`) ve `sql_cursor`/`sql_span` ile de Rust'ta; `explain` imleçsiz
+     parametrelerle. Değerler pgx'in Go dizelerinde yaptığı gibi metin biçiminde gidiyor; tamsayı, ondalık ve mantıksal
+     değerler Go'nun ayrıştırdığı değerin metni olarak gönderiliyor ve sunucu aynı değeri okuyor. NULL için vendored
+     tokio-postgres'e ikinci küçük bir fonksiyon eklendi (`PATCH.md`). Değeri verilmemiş adlar `required_parameters`
+     olarak dönüyor. Canlı testte her tür, sınırlar, hatalı değerler, imleç ve span durumları Go ile bayt bayt aynı.
+     Go'da imleçli `explain` ifadenin kendisini çalıştırıyor; uygulama bunu hiç istemediği için Go'ya bırakıldı.
    - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
      olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
      kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı

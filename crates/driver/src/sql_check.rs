@@ -24,6 +24,13 @@ pub fn explain_allowed(statement: &str) -> bool {
     explain_check(statement).is_ok()
 }
 
+/// Whether `statement` passes the check for bound parameters or the statement at the cursor (`boundQuery`,
+/// `cursorQuery`): one read-only SELECT, WITH, VALUES, SHOW or TABLE statement.
+pub fn bound_allowed(statement: &str) -> bool {
+    !statement.contains('\0')
+        && check(statement.as_bytes(), true).is_ok_and(|leading| matches!(leading.as_str(), "SELECT" | "WITH" | "VALUES" | "SHOW" | "TABLE"))
+}
+
 /// The check for a query plan, with the reason for a rejection.
 pub fn explain_check(statement: &str) -> Result<(), Rejection> {
     if statement.contains('\0') {

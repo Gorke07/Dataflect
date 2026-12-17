@@ -439,6 +439,17 @@ impl Client {
         params: &[&str],
         result_formats: &[i16],
     ) -> Result<RowStream, Error> {
+        let params: Vec<Option<&str>> = params.iter().copied().map(Some).collect();
+        query::query_with_result_formats(&self.inner, statement.clone(), &params, result_formats).await
+    }
+
+    /// Like `query_raw_with_result_formats`, with `None` for a NULL parameter.
+    pub async fn query_raw_with_result_formats_nullable(
+        &self,
+        statement: &Statement,
+        params: &[Option<&str>],
+        result_formats: &[i16],
+    ) -> Result<RowStream, Error> {
         query::query_with_result_formats(&self.inner, statement.clone(), params, result_formats).await
     }
 

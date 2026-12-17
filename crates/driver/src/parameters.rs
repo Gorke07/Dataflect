@@ -10,6 +10,118 @@ const MAX_NAME_BYTES: usize = 64;
 /// Occurrences a query may use (`maxQueryParameterOccurrences`).
 const MAX_OCCURRENCES: usize = 128;
 
+/// The longest value (`maxQueryParameterValueBytes`).
+const MAX_VALUE_BYTES: usize = 4096;
+/// All values together (`maxQueryParameterTotalBytes`).
+const MAX_TOTAL_BYTES: usize = 48 * 1024;
+
+/// A parameter value as the editor sends it (`queryParameter`).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parameter {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+/// The statement with `$N` markers, the text sent for each marker (`None` for NULL) and the distinct names in order.
+pub struct Bound {
+    pub sql: String,
+    pub arguments: Vec<Option<String>>,
+    pub required: Vec<String>,
+}
+
+/// `finiteNumber`: a decimal number Go's `ParseFloat` reads as finite, without hexadecimal or underscores.
+fn finite_number(text: &str) -> Option<f64> {
+    if text.contains(['_', 'x', 'X', 'p', 'P']) {
+        return None;
+    }
+    text.parse::<f64>().ok().filter(|number| number.is_finite())
+}
+
+/// `parseQueryParameter`: the text sent for a value of its kind, checked as Go parses it. Integers, reals and
+/// booleans go as the text of the parsed value, which the server reads back as the same value pgx would send.
+fn argument(parameter: &Parameter) -> Result<Option<String>, ()> {
+    let text = parameter.text.as_deref().unwrap_or_default();
+    if text.len() > MAX_VALUE_BYTES || text.contains('\0') {
+        return Err(());
+    }
+    match parameter.kind.as_deref().unwrap_or_default() {
+        "text" => Ok(Some(text.to_owned())),
+        "null" if text.is_empty() => Ok(None),
+        "integer" => text.parse::<i64>().map(|number| Some(number.to_string())).map_err(|_| ()),
+        "real" => finite_number(text).map(|number| Some(number.to_string())).ok_or(()),
+        "boolean" if text == "true" || text == "false" => Ok(Some(text.to_owned())),
+        _ => Err(()),
+    }
+}
+
+/// The cast that keeps a scalar's native type in an otherwise untyped projection; text and NULL are left to the
+/// server's inference.
+fn cast(parameter: Option<&Parameter>) -> &'static str {
+    match parameter.and_then(|parameter| parameter.kind.as_deref()) {
+        Some("integer") => "::bigint",
+        Some("real") => "::double precision",
+        Some("boolean") => "::boolean",
+        _ => "",
+    }
+}
+
+/// `bindQueryParameterSites` for PostgreSQL. Without values it only finds the names; with values every name must
+/// have one and no value may be left over.
+pub fn bind(statement: &str, sites: &[Site], values: Option<&std::collections::BTreeMap<String, Parameter>>) -> Result<Bound, ()> {
+    if sites.is_empty() {
+        if values.is_some_and(|values| !values.is_empty()) {
+            return Err(());
+        }
+        return Ok(Bound { sql: statement.to_owned(), arguments: Vec::new(), required: Vec::new() });
+    }
+    let mut required: Vec<String> = Vec::new();
+    let mut parsed: std::collections::HashMap<&str, Option<String>> = std::collections::HashMap::new();
+    let mut total = 0;
+    for site in sites {
+        if parsed.contains_key(site.name.as_str()) {
+            continue;
+        }
+        if required.len() == MAX_NAMES {
+            return Err(());
+        }
+        required.push(site.name.clone());
+        let Some(values) = values else {
+            parsed.insert(&site.name, None);
+            continue;
+        };
+        let value = values.get(&site.name).ok_or(())?;
+        total += value.text.as_deref().map_or(0, str::len);
+        if total > MAX_TOTAL_BYTES {
+            return Err(());
+        }
+        parsed.insert(&site.name, argument(value)?);
+    }
+    if values.is_some_and(|values| values.len() != required.len()) {
+        return Err(());
+    }
+    let mut sql = String::with_capacity(statement.len());
+    let mut arguments = Vec::new();
+    let mut previous = 0;
+    for (index, site) in sites.iter().enumerate() {
+        sql.push_str(&statement[previous..site.start]);
+        let cast = cast(values.and_then(|values| values.get(&site.name)));
+        if cast.is_empty() {
+            sql.push_str(&marker(index));
+        } else {
+            sql.push_str(&format!("({}{cast})", marker(index)));
+        }
+        if values.is_some() {
+            arguments.push(parsed[site.name.as_str()].clone());
+        }
+        previous = site.end;
+    }
+    sql.push_str(&statement[previous..]);
+    Ok(Bound { sql, arguments, required })
+}
+
 /// One `{{name}}` in the statement, by byte range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Site {

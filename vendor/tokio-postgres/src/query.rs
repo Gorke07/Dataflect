@@ -65,7 +65,7 @@ where
 pub async fn query_with_result_formats(
     client: &InnerClient,
     statement: Statement,
-    params: &[&str],
+    params: &[Option<&str>],
     result_formats: &[i16],
 ) -> Result<RowStream, Error> {
     if params.len() != statement.params().len() {
@@ -77,9 +77,12 @@ pub async fn query_with_result_formats(
             statement.name(),
             std::iter::once(0i16),
             params.iter().copied(),
-            |param: &str, buf| {
-                buf.extend_from_slice(param.as_bytes());
-                Ok::<_, Box<dyn std::error::Error + Sync + Send>>(postgres_protocol::IsNull::No)
+            |param: Option<&str>, buf| match param {
+                Some(param) => {
+                    buf.extend_from_slice(param.as_bytes());
+                    Ok::<_, Box<dyn std::error::Error + Sync + Send>>(postgres_protocol::IsNull::No)
+                }
+                None => Ok(postgres_protocol::IsNull::Yes),
             },
             result_formats.iter().copied(),
             buf,

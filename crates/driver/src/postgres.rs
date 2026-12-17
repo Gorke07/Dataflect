@@ -1,12 +1,15 @@
 //! PostgreSQL connections (`connectWithOptions` in `connections.go`) and the operations answered here.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use tokio_postgres::config::SslMode;
 use tokio_postgres::types::{FromSql, Type};
 
 use crate::issue::Issue;
+use crate::parameters;
 use crate::source::{Source, valid_server_host};
+use crate::spans::{self, Span};
 use crate::ssh;
 use crate::tls::{self, PostgresTls};
 use crate::values::{self, Value};
@@ -280,12 +283,6 @@ pub struct Grid {
     pub hidden_columns: usize,
 }
 
-/// A query preview: the grid and the milliseconds from preparing the statement to the last row.
-pub struct Preview {
-    pub grid: Grid,
-    pub elapsed_ms: u128,
-}
-
 /// A column value as it came from the server, in the format [`values::result_format`] asked for.
 pub(crate) struct Raw<'a>(pub(crate) Option<&'a [u8]>);
 
@@ -305,7 +302,13 @@ impl<'a> FromSql<'a> for Raw<'a> {
 
 /// Run `sql` with text parameters and collect up to `limit` rows into a grid (`collectGridWithBudget`), keeping the
 /// encoded grid within `byte_limit` when there is one.
-pub(crate) async fn collect_grid(client: &tokio_postgres::Client, sql: &str, params: &[&str], limit: usize, byte_limit: Option<usize>) -> Result<Grid, Issue> {
+pub(crate) async fn collect_grid(
+    client: &tokio_postgres::Client,
+    sql: &str,
+    params: &[Option<&str>],
+    limit: usize,
+    byte_limit: Option<usize>,
+) -> Result<Grid, Issue> {
     let statement = client.prepare(sql).await.map_err(session_issue)?;
     // pgx refuses to run a statement with a different number of arguments than it has parameters.
     if statement.params().len() != params.len() {
@@ -329,7 +332,7 @@ pub(crate) async fn collect_grid(client: &tokio_postgres::Client, sql: &str, par
         Some(limit) => Some(limit.checked_sub(crate::json::go_encoded_len(&grid)).ok_or(Issue::Failed)?),
         None => None,
     };
-    let stream = client.query_raw_with_result_formats(&statement, params, &formats).await.map_err(session_issue)?;
+    let stream = client.query_raw_with_result_formats_nullable(&statement, params, &formats).await.map_err(session_issue)?;
     let mut stream = std::pin::pin!(stream);
     let mut collecting = true;
     // Read to the end even after the grid is full: pgx drains the rest when the rows are closed, and an error in a
@@ -364,37 +367,90 @@ pub(crate) async fn collect_grid(client: &tokio_postgres::Client, sql: &str, par
     Ok(grid)
 }
 
-/// `query` without a cursor or parameters (`runQueryRequest`): check the SQL, run it in a read-only transaction and
-/// return the first rows as a preview grid.
-pub async fn query(source: &Source, sql: &str) -> Result<Preview, Issue> {
-    preview(source, sql, false).await
+/// A workspace query or plan request (`runQueryRequest`): the editor's text, the statement at the cursor when one is
+/// given with the span the editor expects, and the values of its `{{name}}` parameters.
+pub struct QueryText<'a> {
+    pub sql: &'a str,
+    pub cursor: Option<usize>,
+    pub span: Option<Span>,
+    pub parameters: Option<&'a BTreeMap<String, parameters::Parameter>>,
 }
 
-/// `explain`: the estimated plan of one SELECT or WITH query, up to 200 rows with no byte budget.
-pub async fn explain(source: &Source, sql: &str) -> Result<Preview, Issue> {
-    preview(source, sql, true).await
+/// What a query request yields: rows, or the parameter names the editor must fill in first.
+pub enum Answer {
+    Preview { grid: Grid, elapsed_ms: u128, span: Option<Span> },
+    Required { names: Vec<String>, span: Option<Span> },
 }
 
-/// `runQueryRequest` for a workspace query or its plan.
-async fn preview(source: &Source, sql: &str, plan: bool) -> Result<Preview, Issue> {
+/// What the statement is checked as (`readQueryPurpose`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Workspace,
+    Explain,
+    Bound,
+    Cursor,
+}
+
+/// `runQueryRequest` for `query` (`plan` false) or `explain` on PostgreSQL.
+pub async fn run_query(source: &Source, request: &QueryText<'_>, plan: bool) -> Result<Answer, Issue> {
     settings(source)?;
+    let sql = request.sql;
     if sql.trim().is_empty() || sql.len() > MAX_SQL_BYTES {
         return Err(Issue::Failed);
     }
     with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
         client.batch_execute("BEGIN READ ONLY").await.map_err(session_issue)?;
-        let allowed = if plan { crate::sql_check::explain_allowed(sql) } else { crate::sql_check::read_query_allowed(sql) };
+        let mut purpose = if plan { Purpose::Explain } else { Purpose::Workspace };
+        let mut statement = sql;
+        let mut span = None;
+        if let Some(cursor) = request.cursor {
+            let standard = client.simple_query("SHOW standard_conforming_strings").await.map_err(session_issue)?;
+            let on = standard.iter().any(|message| matches!(message, tokio_postgres::SimpleQueryMessage::Row(row) if row.get(0) == Some("on")));
+            if !on {
+                return Err(Issue::Failed);
+            }
+            let resolved = spans::at_cursor(sql, cursor).map_err(|_| Issue::Failed)?;
+            if resolved.start >= resolved.end || request.span.is_some_and(|expected| expected != resolved) {
+                return Err(Issue::Failed);
+            }
+            span = Some(resolved);
+            statement = &sql[resolved.start..resolved.end];
+            purpose = Purpose::Cursor;
+        }
+        let mut text = statement.to_owned();
+        let mut arguments = Vec::new();
+        let mut required = Vec::new();
+        if request.parameters.is_some() || statement.contains("{{") {
+            let sites = if statement.contains("{{") { parameters::sites(statement).map_err(|_| Issue::Failed)? } else { Vec::new() };
+            let bound = parameters::bind(statement, &sites, request.parameters).map_err(|()| Issue::Failed)?;
+            (text, arguments, required) = (bound.sql, bound.arguments, bound.required);
+            if purpose == Purpose::Workspace && (!arguments.is_empty() || !required.is_empty()) {
+                purpose = Purpose::Bound;
+            }
+        }
+        let allowed = match purpose {
+            Purpose::Workspace => crate::sql_check::read_query_allowed(&text),
+            Purpose::Explain => crate::sql_check::explain_allowed(&text),
+            Purpose::Bound | Purpose::Cursor => crate::sql_check::bound_allowed(&text),
+        };
         if !allowed {
             return Err(Issue::Failed);
         }
-        let (statement, byte_limit) = if plan { (format!("EXPLAIN {sql}"), None) } else { (sql.to_owned(), Some(QUERY_GRID_BYTES)) };
+        if request.parameters.is_none() && !required.is_empty() {
+            return Ok(Answer::Required { names: required, span });
+        }
+        if purpose == Purpose::Explain {
+            text = format!("EXPLAIN {text}");
+        }
+        let byte_limit = if plan { None } else { Some(QUERY_GRID_BYTES) };
+        let arguments: Vec<Option<&str>> = arguments.iter().map(Option::as_deref).collect();
         let started = Instant::now();
-        let grid = collect_grid(client, &statement, &[], QUERY_ROW_LIMIT, byte_limit).await?;
+        let grid = collect_grid(client, &text, &arguments, QUERY_ROW_LIMIT, byte_limit).await?;
         let elapsed_ms = started.elapsed().as_millis();
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = client.batch_execute("ROLLBACK").await;
-        Ok(Preview { grid, elapsed_ms })
+        Ok(Answer::Preview { grid, elapsed_ms, span })
     })
     .await
 }

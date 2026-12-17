@@ -22,6 +22,7 @@ mod postgres;
 mod request;
 mod schema;
 mod source;
+mod spans;
 mod sql_catalog;
 mod sql_check;
 mod ssh;
