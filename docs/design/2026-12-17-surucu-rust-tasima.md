@@ -472,8 +472,11 @@ biçimler:
   görüntüsünü ve son envanteri alıyor; dökümün geri yüklemenin kabul ettiği SQL alt kümesinde olduğunu doğruluyor ve
   `CYMYSQL1` manifestli arşivi çerçeveliyor. Geri yükleme hiç istemci çalıştırmıyor: arşivi doğruluyor, tam yetkileri
   (`SHOW GRANTS`) denetliyor, tabloları oluşturuyor, satırları tek işlemde, yabancı anahtarları en son ekliyor ve sonucu
-  doğruluyor. Canlı testler yedek baytlarını, ret çıkış kodlarını, inceleme/uygulama yanıtlarını ve geri yüklenen
-  sütunları iki sürümde Go ile karşılaştırıyor.
+  doğruluyor. Canlı testler ~6 MB arşivle (birden çok INSERT, 64 KiB çerçeveler) yedek baytlarını, ret çıkış
+  kodlarını, inceleme/uygulama yanıtlarını (`permissions`, `unsupported` dahil), geri yüklenen sütunları ve satır
+  sağlamasını iki sürümde Go ile karşılaştırıyor. SIGTERM, istemci sertifikalı seçenek dosyası,
+  `created_unrestored`/`unknown`, 512 MiB sınırı ve dökümün stderr uyarısı canlı testte tetiklenmedi; Go ile kod
+  okunarak eşlendi.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

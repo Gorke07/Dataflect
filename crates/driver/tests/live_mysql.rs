@@ -2429,17 +2429,55 @@ fn compare_mysql_restore(server: &Server, input: &[u8], reset: &str) -> serde_js
     const STATE: &str =
         "SELECT COALESCE(GROUP_CONCAT(CONCAT(TABLE_NAME,':',COLUMN_NAME,':',COLUMN_TYPE,':',IS_NULLABLE) ORDER BY TABLE_NAME,ORDINAL_POSITION),'')
         FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='restdest'";
-    let rows = "SELECT IF(EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA='restdest' AND TABLE_NAME='child'),
-        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA='restdest'), -1)";
+    // The constraints and rows of a complete restore, else -1.
+    let rows = |server: &Server| {
+        let complete = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA='restdest' AND TABLE_NAME IN ('parent','child','big')";
+        if server.sql(complete).trim() != "3" {
+            return "-1".to_owned();
+        }
+        server.sql(&format!(
+            "SELECT CONCAT((SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA='restdest'), ' ', {})",
+            recovery_checksum("restdest")
+        ))
+    };
     server.sql(reset);
     let want = run_mysql_restore(&go, input, false);
-    let want_state = (server.sql(STATE), server.sql(rows));
+    let want_state = (server.sql(STATE), rows(server));
     server.sql(reset);
     let have = run_mysql_restore(&common::rust_driver(), input, true);
     assert_eq!(have, want);
-    assert_eq!((server.sql(STATE), server.sql(rows)), want_state);
+    assert_eq!((server.sql(STATE), rows(server)), want_state);
     eprintln!("restore: {want}");
     want
+}
+
+/// The rows of the recovery tables of `database`, as one value.
+fn recovery_checksum(database: &str) -> String {
+    format!(
+        "(SELECT CONCAT_WS(' ',
+          (SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(CRC32(CONCAT_WS('|', id, HEX(name)))), 0)) FROM {database}.parent),
+          (SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(CRC32(CONCAT_WS('|', id, COALESCE(parent_id, 'N'), COALESCE(HEX(note), 'N'),
+             COALESCE(HEX(data), 'N'), amount))), 0)) FROM {database}.child),
+          (SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(CRC32(CONCAT_WS('|', id, HEX(label), HEX(payload)))), 0)) FROM {database}.big)))"
+    )
+}
+
+/// An archive with its manifest edited and the SQL replaced, with a consistent length, size and digest.
+fn rewrite_mysql_archive(archive: &[u8], manifest: &dyn Fn(&mut serde_json::Value), sql: &dyn Fn(&mut Vec<u8>)) -> Vec<u8> {
+    use sha2::Digest;
+    let length = u32::from_be_bytes(archive[8..12].try_into().unwrap()) as usize;
+    let mut fields: serde_json::Value = serde_json::from_slice(&archive[12..12 + length]).unwrap();
+    let mut body = archive[12 + length..].to_vec();
+    sql(&mut body);
+    fields["sql_bytes"] = body.len().into();
+    fields["sha256"] = sha2::Sha256::digest(&body).iter().map(|byte| format!("{byte:02x}")).collect::<String>().into();
+    manifest(&mut fields);
+    let fields = fields.to_string();
+    let mut rewritten = b"CYMYSQL1".to_vec();
+    rewritten.extend_from_slice(&(fields.len() as u32).to_be_bytes());
+    rewritten.extend_from_slice(fields.as_bytes());
+    rewritten.extend_from_slice(&body);
+    rewritten
 }
 
 fn mysql_recovery_matches(flavor: Flavor) {
@@ -2457,14 +2495,38 @@ fn mysql_recovery_matches(flavor: Flavor) {
            CONSTRAINT positive CHECK ((amount >= 0))) ENGINE=InnoDB;
          INSERT INTO recsrc.parent VALUES (1,'one'),(2,'two');
          INSERT INTO recsrc.child (parent_id,note,data,amount) VALUES (1,'it''s;fine',0x00FF10,1.50),(2,NULL,NULL,0),(NULL,'\\\\n','',3);
+         CREATE TABLE recsrc.big (id int PRIMARY KEY, label varchar(200) NOT NULL, payload mediumblob) DEFAULT CHARSET=utf8mb4;
+         INSERT INTO recsrc.big SELECT n, CONCAT('şğü «', n, '» ', REPEAT('é', n % 50)), UNHEX(REPEAT(SHA2(n, 256), 1 + n % 4))
+           FROM (SELECT a.d + 10*b.d + 100*c.d + 1000*e.d + 10000*f.d AS n FROM
+             (SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) a,
+             (SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) b,
+             (SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) c,
+             (SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) e,
+             (SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2) f) digits WHERE n < 25000;
          GRANT ALL ON recsrc.* TO 'app'@'%'; GRANT {fence} ON *.* TO 'app'@'%';
          CREATE DATABASE restmaint;
          CREATE USER 'restorer'@'%' IDENTIFIED BY 'secret';
          GRANT SELECT ON restmaint.* TO 'restorer'@'%';
-         GRANT CREATE, SELECT, INSERT, ALTER, REFERENCES ON restdest.* TO 'restorer'@'%';"
+         GRANT CREATE, SELECT, INSERT, ALTER, REFERENCES ON restdest.* TO 'restorer'@'%';
+         CREATE USER 'wider'@'%' IDENTIFIED BY 'secret';
+         GRANT SELECT ON restmaint.* TO 'wider'@'%';
+         GRANT CREATE, SELECT, INSERT, ALTER, REFERENCES, DROP ON restdest.* TO 'wider'@'%';
+         CREATE USER 'elsewhere'@'%' IDENTIFIED BY 'secret';
+         GRANT SELECT ON restmaint.* TO 'elsewhere'@'%';
+         GRANT CREATE, SELECT, INSERT, ALTER, REFERENCES ON restdest.* TO 'elsewhere'@'%';
+         GRANT SELECT ON recsrc.* TO 'elsewhere'@'%';
+         CREATE USER 'many'@'%' IDENTIFIED BY 'secret';
+         GRANT SELECT ON restmaint.* TO 'many'@'%';
+         GRANT CREATE, SELECT, INSERT, ALTER, REFERENCES ON restdest.* TO 'many'@'%';
+         GRANT SELECT ON recsrc.* TO 'many'@'%';
+         GRANT SELECT ON mysql.* TO 'many'@'%';
+         CREATE USER 'nomaint'@'%' IDENTIFIED BY 'secret';
+         GRANT CREATE, SELECT, INSERT, ALTER, REFERENCES ON restdest.* TO 'nomaint'@'%';"
     ));
     let Some(archive) = compare_mysql_backup(&mysql_backup_request(&server, &|_| {})) else { panic!("the backup failed") };
     assert!(archive.starts_with(b"CYMYSQL1"));
+    // Large enough for several INSERT statements, frames of 64 KiB and the reader's refills.
+    assert!(archive.len() > 4 << 20, "{}", archive.len());
     // Backups the drivers refuse or cannot make.
     let refused: &[Edit] = &[
         &|request| request["source"]["read_only"] = false.into(),
@@ -2477,6 +2539,9 @@ fn mysql_recovery_matches(flavor: Flavor) {
         &|request| request["source"]["database"] = "missing".into(),
         &|request| request["source"]["mysql_session_time_zone"] = "+00:00".into(),
         &|request| request["extra"] = 1.into(),
+        &|request| request["source"]["ssh_bastion"] = "jump".into(),
+        &|request| request["source"]["path"] = "/tmp/x".into(),
+        &|request| request["source"]["client_certificate_pem"] = "x".into(),
     ];
     for edit in refused {
         compare_mysql_backup(&mysql_backup_request(&server, edit));
@@ -2489,10 +2554,14 @@ fn mysql_recovery_matches(flavor: Flavor) {
     let none = |_: &mut serde_json::Value| {};
     let review = compare_mysql_restore(&server, &mysql_restore_input(&server, "restdest", None, &none, &archive), drop);
     let review = review["review"].clone();
-    assert_eq!(review["objects"], 2, "{review}");
+    assert_eq!(review["objects"], 3, "{review}");
     let applied = compare_mysql_restore(&server, &mysql_restore_input(&server, "restdest", Some(&review), &none, &archive), drop);
-    assert_eq!(applied["result"], serde_json::json!({"outcome": "restored", "objects": 2}), "{applied}");
+    assert_eq!(applied["result"], serde_json::json!({"outcome": "restored", "objects": 3}), "{applied}");
     assert_eq!(server.sql("SELECT COUNT(*) FROM restdest.child").trim(), "3");
+    // Every row arrived as it was, multibyte text and binary values included.
+    let restored = server.sql(&format!("SELECT {}", recovery_checksum("restdest")));
+    assert_eq!(restored, server.sql(&format!("SELECT {}", recovery_checksum("recsrc"))));
+    assert!(restored.contains("25000:"), "{restored}");
     // The destination now exists.
     let occupied = compare_mysql_restore(&server, &mysql_restore_input(&server, "restdest", None, &none, &archive), "");
     assert_eq!(occupied["issue"]["code"], "occupied", "{occupied}");
@@ -2500,7 +2569,26 @@ fn mysql_recovery_matches(flavor: Flavor) {
     let mut changed = archive.clone();
     let last = changed.len() - 2;
     changed[last] ^= 1;
+    let other_flavor = if flavor == Flavor::MySql { "mariadb" } else { "mysql" };
+    let flavored = rewrite_mysql_archive(&archive, &|manifest| manifest["flavor"] = other_flavor.into(), &|_| {});
+    let dropping = rewrite_mysql_archive(&archive, &|_| {}, &|sql| sql.extend_from_slice(b"DROP TABLE `parent`;\n"));
+    let commented = rewrite_mysql_archive(&archive, &|_| {}, &|sql| sql.extend_from_slice(b"/*!50000 DROP TABLE `parent` */;\n"));
+    let trailing = rewrite_mysql_archive(&archive, &|_| {}, &|sql| sql.extend_from_slice(b"-- done\n# end"));
+    let unterminated = rewrite_mysql_archive(&archive, &|_| {}, &|sql| sql.extend_from_slice(b"INSERT INTO `parent` VALUES (9,'x"));
+    let collation = rewrite_mysql_archive(&archive, &|manifest| manifest["collation"] = "utf8mb4_nonexistent_ci".into(), &|_| {});
+    let user = |name: &'static str| -> Box<dyn Fn(&mut serde_json::Value)> { Box::new(move |header| header["source"]["user"] = name.into()) };
+    let (wider, elsewhere, many, nomaint) = (user("wider"), user("elsewhere"), user("many"), user("nomaint"));
     let cases: Vec<(Option<&serde_json::Value>, Edit, &[u8])> = vec![
+        (None, &*wider, &archive),
+        (None, &*elsewhere, &archive),
+        (None, &*many, &archive),
+        (None, &*nomaint, &archive),
+        (None, &none, &flavored),
+        (None, &none, &dropping),
+        (None, &none, &commented),
+        (None, &none, &trailing),
+        (None, &none, &unterminated),
+        (None, &none, &collation),
         (Some(&review), &|header| header["review"]["objects"] = 3.into(), &archive),
         (Some(&review), &|header| header["review"]["digest"] = "0".repeat(64).into(), &archive),
         (Some(&review), &|header| header["review"]["environment"] = "staging".into(), &archive),
