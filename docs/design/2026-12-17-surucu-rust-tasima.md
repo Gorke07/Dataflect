@@ -86,7 +86,7 @@ korunuyor.
    isteğe ulaştığını da denetliyor.
 3. PostgreSQL okuma: `objects`, `open-object`, `query`, `native-schema-names`, `native-schema-snapshot`,
    `native-data-snapshot`. **Bitti** (salt okunur, doğrudan TLS bağlantı için). Bu adımın listesinde olmayan diğer
-   okuma işlemleri (`explain`, `sql-catalog`, `columns`, `indexes`, `triggers`,
+   okuma işlemleri (`sql-catalog`, `columns`, `indexes`, `triggers`,
    `constraints`, `definition`, `count-rows`, `session-activity` ve benzerleri) hâlâ Go'da. **Ayrıntı:** imleçsiz ve parametresiz `query`, `objects` ve `open-object` (salt okunur,
    doğrudan TLS) Rust'ta. İmleçli (`cursor`/`sql_span`), parametreli ya da `{{ad}}` içeren sorgular ve eski
    `filters`/`sorts`/`page` alanlarıyla gelen `open-object` istekleri hâlâ Go'ya gidiyor.
@@ -137,6 +137,10 @@ korunuyor.
      `validCatalogIdentifier` denetimi Unicode `Cf`/`Zl`/`Zp` tablolarına bakıyor; bu tabloları kopyalamak yerine harf,
      rakam ve yazdırılabilir ASCII dışında karakter içeren adlar Go'ya bırakılıyor. Canlı testte Türkçe adlar, büyük-küçük
      harf, imleçler, şema süzgeci, 1024 baytlık sınır, NUL ve yetkisiz kullanıcı Go ile bayt bayt aynı.
+   - **Sorgu planı** (`postgres.rs`, `sql_check.rs`). `explain`: sorgu önizlemesiyle aynı yol; Go'nun "single" kontrolü
+     (tek ifade, `INSERT`/`UPDATE`/`DELETE`/`MERGE` ve `FOR SHARE` yok, yalnızca `SELECT` ya da `WITH`), `EXPLAIN` öneki,
+     200 satır ve bayt sınırı yok. Go'nun `TestExplainSQLGuard` testinin PostgreSQL durumları Rust'a çevrildi; canlı testte
+     planlar ve 22 ret ya da sınır durumu Go ile bayt bayt aynı.
    - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
      olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
      kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı

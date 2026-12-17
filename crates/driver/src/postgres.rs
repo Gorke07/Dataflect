@@ -305,17 +305,29 @@ pub(crate) async fn collect_grid(client: &tokio_postgres::Client, sql: &str, par
 /// `query` without a cursor or parameters (`runQueryRequest`): check the SQL, run it in a read-only transaction and
 /// return the first rows as a preview grid.
 pub async fn query(source: &Source, sql: &str) -> Result<Preview, Issue> {
+    preview(source, sql, false).await
+}
+
+/// `explain`: the estimated plan of one SELECT or WITH query, up to 200 rows with no byte budget.
+pub async fn explain(source: &Source, sql: &str) -> Result<Preview, Issue> {
+    preview(source, sql, true).await
+}
+
+/// `runQueryRequest` for a workspace query or its plan.
+async fn preview(source: &Source, sql: &str, plan: bool) -> Result<Preview, Issue> {
     if sql.trim().is_empty() || sql.len() > MAX_SQL_BYTES {
         return Err(Issue::Failed);
     }
     with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
         client.batch_execute("BEGIN READ ONLY").await.map_err(session_issue)?;
-        if !crate::sql_check::read_query_allowed(sql) {
+        let allowed = if plan { crate::sql_check::explain_allowed(sql) } else { crate::sql_check::read_query_allowed(sql) };
+        if !allowed {
             return Err(Issue::Failed);
         }
+        let (statement, byte_limit) = if plan { (format!("EXPLAIN {sql}"), None) } else { (sql.to_owned(), Some(QUERY_GRID_BYTES)) };
         let started = Instant::now();
-        let grid = collect_grid(client, sql, &[], QUERY_ROW_LIMIT, Some(QUERY_GRID_BYTES)).await?;
+        let grid = collect_grid(client, &statement, &[], QUERY_ROW_LIMIT, byte_limit).await?;
         let elapsed_ms = started.elapsed().as_millis();
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = client.batch_execute("ROLLBACK").await;

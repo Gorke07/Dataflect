@@ -1,16 +1,25 @@
-//! The read-only check of a PostgreSQL workspace query (`checkReadQuery` in `query.go`, workspace purpose): a lexer
-//! that skips comments and quoted text and looks at the words.
+//! The read-only check of a PostgreSQL workspace query or query plan (`checkReadQuery` in `query.go`, workspace and
+//! explain purposes): a lexer that skips comments and quoted text and looks at the words.
 //!
 //! The check is a guard in front of a read-only transaction, not the security boundary. A native reply reports
 //! every rejection as `failed`, so only the decision matters, not the message.
 
 /// Whether `statement` passes the workspace check for PostgreSQL.
 pub fn read_query_allowed(statement: &str) -> bool {
-    check(statement.as_bytes()).is_some()
+    check(statement.as_bytes(), false).is_some()
 }
 
-fn check(text: &[u8]) -> Option<()> {
+/// Whether `statement` passes the check for a query plan (`explainQuery`): one SELECT or WITH query.
+pub fn explain_allowed(statement: &str) -> bool {
+    !statement.contains('\0') && check(statement.as_bytes(), true).is_some_and(|leading| leading == "SELECT" || leading == "WITH")
+}
+
+/// The statement's leading word when it passes the check. `single` is Go's check for every purpose but the
+/// workspace: one statement, no writing words, and nothing but a word to start it.
+fn check(text: &[u8], single: bool) -> Option<String> {
     let mut leading: Option<String> = None;
+    let mut previous = String::new();
+    let mut ended = false;
     let mut index = 0;
     while index < text.len() {
         let rest = &text[index..];
@@ -28,9 +37,18 @@ fn check(text: &[u8]) -> Option<()> {
                 return None;
             }
             index += nested_comment_end(rest)?;
+        } else if ended {
+            return None;
         } else if char == b';' {
+            if single && leading.is_none() {
+                return None;
+            }
+            ended = single;
             index += 1;
         } else if char == b'$' {
+            if single && leading.is_none() {
+                return None;
+            }
             let delimiter = dollar_quote_delimiter(rest);
             if delimiter == 0 {
                 index += 1;
@@ -52,16 +70,27 @@ fn check(text: &[u8]) -> Option<()> {
             }
             let escape_string = token == "E" && text.get(index) == Some(&b'\'');
             if leading.is_none() {
-                leading = Some(token);
+                leading = Some(token.clone());
+            }
+            if single {
+                match token.as_str() {
+                    "INSERT" | "UPDATE" | "DELETE" | "MERGE" => return None,
+                    "SHARE" if previous == "FOR" => return None,
+                    _ => {}
+                }
+                previous = token;
             }
             if escape_string {
                 index = escape_string_end(text, index)?;
             }
         } else {
+            if single && leading.is_none() {
+                return None;
+            }
             index += 1;
         }
     }
-    matches!(leading.as_deref(), Some("SELECT" | "WITH" | "SHOW" | "VALUES" | "EXPLAIN" | "TABLE")).then_some(())
+    leading.filter(|leading| matches!(leading.as_str(), "SELECT" | "WITH" | "SHOW" | "VALUES" | "EXPLAIN" | "TABLE"))
 }
 
 /// Go's `strings.ToUpper` of a token; invalid UTF-8 stays as it is, as Go keeps such bytes.
@@ -227,5 +256,31 @@ mod tests {
         ] {
             assert!(!read_query_allowed(sql), "{sql}");
         }
+    }
+
+    /// The PostgreSQL and engine-neutral cases of `TestExplainSQLGuard` in `explain_test.go`.
+    #[test]
+    fn go_explain_guard_cases() {
+        assert!(explain_allowed(r"/* outer /* inner */ tail */ SELECT $tag$;DELETE$tag$, E'\'; UPDATE', column$tag$ FROM sample;"));
+        assert!(explain_allowed("SELECT 'it''s literal; DELETE' FROM sample"));
+        for sql in [
+            "SELECT 1; /* harmless */ DELETE FROM sample",
+            "SELECT 1; SELECT 2",
+            "SELECT 1;;",
+            "; SELECT 1",
+            "EXPLAIN SELECT 1",
+            "SELECT 1\0",
+            "SELECT 'open",
+            "EXPLAIN ANALYZE SELECT 1",
+            "WITH changed AS (UPDATE sample SET id = 1 RETURNING id) SELECT id FROM changed",
+            "SELECT * FROM sample FOR /* comment */ SHARE",
+            "SELECT 1; -- comment\rSELECT 2",
+            "/*!80000 ANALYZE */ SELECT 1",
+            "SELECT 1; /*M! SELECT 2 */",
+        ] {
+            assert!(!explain_allowed(sql), "{sql:?}");
+        }
+        // The workspace check alone takes several statements and writing words in a read-only transaction.
+        assert!(read_query_allowed("SELECT 1; SELECT 2") && read_query_allowed("WITH d AS (DELETE FROM t RETURNING 1) SELECT 1"));
     }
 }

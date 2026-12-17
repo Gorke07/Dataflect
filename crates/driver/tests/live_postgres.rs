@@ -324,9 +324,14 @@ fn query(cluster: &Cluster, database: &str, sql: &str) -> Option<String> {
 
 /// [`query`] with variables added to both drivers' environment.
 fn query_in(cluster: &Cluster, database: &str, sql: &str, env: &[(&str, &str)]) -> Option<String> {
+    sql_operation(cluster, "query", database, sql, env)
+}
+
+/// [`query`] for `operation`, `query` or `explain`.
+fn sql_operation(cluster: &Cluster, operation: &str, database: &str, sql: &str, env: &[(&str, &str)]) -> Option<String> {
     let go = common::go_driver()?;
     let request = serde_json::json!({
-        "operation": "query",
+        "operation": operation,
         "source": {
             "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": database,
             "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
@@ -334,10 +339,10 @@ fn query_in(cluster: &Cluster, database: &str, sql: &str, env: &[(&str, &str)]) 
         "sql": sql,
     })
     .to_string();
-    let args = ["--native-protocol=32", "query"];
+    let args = ["--native-protocol=32", operation];
     let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
     let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, env).0;
-    assert_eq!(have.code, want.code, "{sql}");
+    assert_eq!(have.code, want.code, "{sql}: {} / {}", have.stdout, want.stdout);
     let (have, want) = (without_elapsed(&have.stdout), without_elapsed(&want.stdout));
     assert_eq!(have, want, "{sql}");
     Some(want)
@@ -895,4 +900,53 @@ fn object_lookups_and_searches_match_the_go_driver() {
     run("postgres", "search-objects", serde_json::json!({}));
     compare_delegated(&cluster, "lookup-object", serde_json::json!({"object": {"schema": "public", "name": "a\u{200b}b"}}));
     compare_delegated(&cluster, "search-objects", serde_json::json!({"object_search": {"query": "a", "limit": 1}}));
+}
+
+#[test]
+fn query_plans_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    cluster.psql_in("app", "CREATE TABLE public.items (id int PRIMARY KEY, name text); INSERT INTO public.items SELECT x, 'n' || x FROM generate_series(1, 500) x; ANALYZE public.items");
+    let plan = |sql: &str| sql_operation(&cluster, "explain", "app", sql, &[]);
+    let Some(stdout) = plan("SELECT * FROM public.items WHERE id = 7") else { return };
+    assert!(stdout.contains("Index Scan") && stdout.contains("\"query_elapsed_ms\""), "{stdout}");
+    let wide: Vec<String> = (0..120).map(|index| format!("SELECT {index} AS x")).collect();
+    for sql in [
+        "WITH a AS (SELECT 1 AS x) SELECT * FROM a",
+        // More than 200 plan lines, and long lines past the query preview byte budget.
+        &wide.join(" UNION ALL "),
+        "  /* c */ select name from public.items order by name",
+    ] {
+        assert!(plan(sql).unwrap().contains("\"grid\""), "{sql}");
+    }
+    for (sql, code) in [
+        ("VALUES (1)", "failed"),
+        ("SHOW work_mem", "failed"),
+        ("TABLE public.items", "failed"),
+        ("EXPLAIN SELECT 1", "failed"),
+        ("SELECT 1; SELECT 2", "failed"),
+        ("SELECT * FROM public.missing", "failed"),
+        ("DELETE FROM public.items", "failed"),
+        ("", "failed"),
+    ] {
+        assert_eq!(plan(sql).unwrap(), issue(code), "{sql}");
+    }
+    // The single statement check of a plan: each reply only has to match the Go one.
+    for sql in [
+        "SELECT 1;",
+        "SELECT 1; -- note",
+        "SELECT 1;;",
+        "SELECT 1; /* c */ ",
+        "(SELECT 1)",
+        "SELECT * FROM public.items FOR SHARE",
+        "SELECT * FROM public.items FOR /* c */ SHARE",
+        "SELECT * FROM public.items FOR KEY SHARE",
+        "SELECT * FROM public.items FOR UPDATE",
+        "SELECT 'delete', $$update$$",
+        "WITH d AS (DELETE FROM public.items RETURNING 1) SELECT 1",
+        "SELECT 1 AS merge",
+        "SELECT $1",
+        "SELECT 1 /* unclosed",
+    ] {
+        plan(sql);
+    }
 }

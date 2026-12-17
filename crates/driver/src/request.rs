@@ -15,6 +15,7 @@ pub fn answered_here(operation: &str) -> bool {
         operation,
         "verify-profile"
             | "query"
+            | "explain"
             | "objects"
             | "open-object"
             | "native-schema-names"
@@ -63,7 +64,7 @@ impl Request {
             }
             // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
             // placeholders, which ask for parameter values first.
-            "query" => {
+            "query" | "explain" => {
                 self.native_postgres()
                     && self.object.is_none()
                     && self.browse.is_none()
@@ -142,6 +143,10 @@ pub async fn run(request: &Request) -> Reply {
             Err(issue) => Reply::read_issue(issue),
         },
         "query" => match crate::postgres::query(&request.source, request.sql.as_deref().unwrap_or_default()).await {
+            Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "explain" => match crate::postgres::explain(&request.source, request.sql.as_deref().unwrap_or_default()).await {
             Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
