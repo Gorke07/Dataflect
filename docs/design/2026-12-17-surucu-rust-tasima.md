@@ -168,6 +168,13 @@ korunuyor.
      tokio-postgres'e ikinci küçük bir fonksiyon eklendi (`PATCH.md`). Değeri verilmemiş adlar `required_parameters`
      olarak dönüyor. Canlı testte her tür, sınırlar, hatalı değerler, imleç ve span durumları Go ile bayt bayt aynı.
      Go'da imleçli `explain` ifadenin kendisini çalıştırıyor; uygulama bunu hiç istemediği için Go'ya bırakıldı.
+   - **Betik çalıştırma** (`script.rs`). `native-query-script`: en çok 8 ifade, tekrarlanabilir okumalı salt okunur
+     tek işlemde; önce hepsi hazırlanıyor, sonra sırayla çalışıyor. İfade başına 1 MiB, satır sınırı 50/200/500/1000,
+     zaman sınırı 1–90 saniye. Değeri verilmemiş adlar `required_parameters`; hata kodu ve ifade numarası
+     `query_script_issue`. `DATAFLECT_SQL_SCRIPT_PROGRESS=1` ile hazırlık bitince stderr'e başlama satırı yazılıyor.
+     Go bu isteği her düzeyde katı çözüyor; Rust aynı denetimi yapıp uymayanı Go'ya bırakıyor. Canlı testte sonuçlar,
+     sınırlar, hatalı parametreler, desteklenmeyen ifadeler, bağlantı hataları, SIGTERM (ifade numarasıyla) ve ilerleme
+     satırı Go ile aynı.
    - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
      olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
      kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı
@@ -203,7 +210,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-data-snapshot` | P M | P (salt okunur) |
 | `relation-structure`, `object-relationships` | P M S | P (salt okunur) |
 | `diagnose-query` | P M S | P (salt okunur) |
-| `native-query-script` | P M S | — |
+| `native-query-script` | P M S | P (salt okunur) |
 | `native-data-scan`, `native-data-probe`, `native-data-transfer` | P M | — |
 | `check-row-edits`, `plan`, `apply` | P M | — |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | — |

@@ -29,6 +29,7 @@ pub fn answered_here(operation: &str) -> bool {
             | "session-activity"
             | "native-postgres-session-activity"
             | "diagnose-query"
+            | "native-query-script"
     )
 }
 
@@ -54,6 +55,12 @@ pub struct Request {
     sql_span: Option<crate::spans::Span>,
     #[serde(default)]
     parameters: Option<std::collections::BTreeMap<String, crate::parameters::Parameter>>,
+    #[serde(default)]
+    sql_script: Option<Vec<crate::spans::Span>>,
+    #[serde(default)]
+    query_row_limit: Option<i64>,
+    #[serde(default)]
+    query_timeout_seconds: Option<i64>,
 }
 
 impl Request {
@@ -65,6 +72,10 @@ impl Request {
         if operation == "diagnose-query" && !strict::object(input) {
             return None;
         }
+        // A script request is strict at every level in Go (`decodeNativeQueryScript`).
+        if operation == "native-query-script" && !strict::deep(input) {
+            return None;
+        }
         (request.operation == operation && request.covered()).then_some(request)
     }
 
@@ -73,7 +84,11 @@ impl Request {
             return false;
         }
         let query = self.operation == "query" || self.operation == "explain";
-        if !query && (self.sql_cursor.is_some() || self.sql_span.is_some() || self.parameters.is_some()) {
+        let script = self.operation == "native-query-script";
+        if !query && (self.sql_cursor.is_some() || self.sql_span.is_some()) || !query && !script && self.parameters.is_some() {
+            return false;
+        }
+        if !script && (self.sql_script.is_some() || self.query_row_limit.is_some() || self.query_timeout_seconds.is_some()) {
             return false;
         }
         match self.operation.as_str() {
@@ -107,6 +122,16 @@ impl Request {
             "search-objects" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none(),
             "relation-structure" | "object-relationships" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
+            }
+            "native-query-script" => {
+                self.native_postgres()
+                    && self.sql.is_some()
+                    && self.object.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.object_search.is_none()
+                    && self.sql_script.as_ref().is_some_and(|spans| (1..=crate::script::STATEMENT_LIMIT).contains(&spans.len()))
+                    && self.parameters.as_ref().is_none_or(|values| crate::parameters::valid_script_names(values.keys()))
             }
             "diagnose-query" => {
                 self.native_postgres()
@@ -165,7 +190,11 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     grid: Option<crate::postgres::Grid>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    query_script: Option<Vec<crate::script::ScriptResult>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     native_read_issue: Option<Issue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query_script_issue: Option<crate::script::ScriptIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     query_elapsed_ms: Option<u128>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +245,20 @@ pub async fn run(request: &Request) -> Reply {
                 }
                 Ok(crate::postgres::Answer::Required { names, span }) => Reply { required_parameters: Some(names), sql_span: span, ..Reply::default() },
                 Err(issue) => Reply::read_issue(issue),
+            }
+        }
+        "native-query-script" => {
+            let script = crate::script::ScriptRequest {
+                sql: request.sql.as_deref().unwrap_or_default(),
+                spans: request.sql_script.as_deref().unwrap_or_default(),
+                parameters: request.parameters.as_ref(),
+                row_limit: request.query_row_limit,
+                timeout_seconds: request.query_timeout_seconds,
+            };
+            match crate::script::run(&request.source, &script).await {
+                crate::script::Outcome::Results(results) => Reply { query_script: Some(results), ..Reply::default() },
+                crate::script::Outcome::Required(names) => Reply { required_parameters: Some(names), ..Reply::default() },
+                crate::script::Outcome::Issue(issue) => Reply { query_script_issue: Some(issue), ..Reply::default() },
             }
         }
         "diagnose-query" => match crate::diagnosis::diagnose(&request.source, request.sql.as_deref().unwrap_or_default()).await {
@@ -291,6 +334,68 @@ mod strict {
     use std::fmt;
 
     use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+
+    /// Whether `input` is an object with each key once and no null at any depth.
+    pub fn deep(input: &[u8]) -> bool {
+        let mut deserializer = serde_json::Deserializer::from_slice(input);
+        deserializer.deserialize_map(Deep).is_ok() && deserializer.end().is_ok()
+    }
+
+    struct Deep;
+
+    impl<'de> Visitor<'de> for Deep {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("a value other than null")
+        }
+
+        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_str<E>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element_seed(DeepSeed)?.is_some() {}
+            Ok(())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut seen = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key) {
+                    return Err(de::Error::custom("repeated key"));
+                }
+                map.next_value_seed(DeepSeed)?;
+            }
+            Ok(())
+        }
+    }
+
+    struct DeepSeed;
+
+    impl<'de> de::DeserializeSeed<'de> for DeepSeed {
+        type Value = ();
+
+        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            deserializer.deserialize_any(Deep)
+        }
+    }
 
     /// Whether `input` is such an object.
     pub fn object(input: &[u8]) -> bool {
@@ -381,6 +486,11 @@ mod strict {
         assert!(!object(br#"{"operation":"x","source":{"password":null}}"#));
         assert!(!object(br#"{"operation":"x","source":null}"#));
         assert!(!object(br#"{"operation":"x"} {}"#));
+        assert!(deep(br#"{"a":[{"b":1,"c":"d"}],"e":{"f":true,"g":1.5}}"#));
+        assert!(!deep(br#"{"a":[{"b":1,"b":2}]}"#));
+        assert!(!deep(br#"{"a":[null]}"#));
+        assert!(!deep(br#"{"a":{"b":{"c":null}}}"#));
+        assert!(!deep(br#"[]"#));
     }
 }
 

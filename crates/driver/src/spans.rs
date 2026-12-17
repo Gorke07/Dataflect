@@ -33,7 +33,6 @@ pub enum Scan {
     /// The statement containing this byte offset (`queryAtCursor`).
     Cursor(usize),
     /// Every statement, at most this many (a negative cursor in Go).
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the script run, ported next"))]
     All(usize),
 }
 

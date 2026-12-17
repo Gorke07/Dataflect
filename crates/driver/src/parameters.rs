@@ -102,8 +102,15 @@ pub fn bind(statement: &str, sites: &[Site], values: Option<&std::collections::B
     if values.is_some_and(|values| values.len() != required.len()) {
         return Err(());
     }
+    let sql = rewrite(statement, sites, values);
+    let arguments = if values.is_some() { sites.iter().map(|site| parsed[site.name.as_str()].clone()).collect() } else { Vec::new() };
+    Ok(Bound { sql, arguments, required })
+}
+
+/// `rewriteQueryParameters` for PostgreSQL: each site becomes its `$N` marker, cast for integer, real and boolean
+/// values.
+pub fn rewrite(statement: &str, sites: &[Site], values: Option<&std::collections::BTreeMap<String, Parameter>>) -> String {
     let mut sql = String::with_capacity(statement.len());
-    let mut arguments = Vec::new();
     let mut previous = 0;
     for (index, site) in sites.iter().enumerate() {
         sql.push_str(&statement[previous..site.start]);
@@ -113,13 +120,46 @@ pub fn bind(statement: &str, sites: &[Site], values: Option<&std::collections::B
         } else {
             sql.push_str(&format!("({}{cast})", marker(index)));
         }
-        if values.is_some() {
-            arguments.push(parsed[site.name.as_str()].clone());
-        }
         previous = site.end;
     }
     sql.push_str(&statement[previous..]);
-    Ok(Bound { sql, arguments, required })
+    sql
+}
+
+/// The values of a script's parameters in the order of `required` (`parseNativeScriptParameters`): exactly one
+/// value per name, within the total size.
+pub fn script_values(
+    required: &[String],
+    values: Option<&std::collections::BTreeMap<String, Parameter>>,
+) -> Option<std::collections::HashMap<String, Option<String>>> {
+    if values.map_or(0, std::collections::BTreeMap::len) != required.len() {
+        return None;
+    }
+    let mut parsed = std::collections::HashMap::new();
+    let mut total = 0;
+    for name in required {
+        let value = values?.get(name);
+        total += value.and_then(|value| value.text.as_deref()).map_or(0, str::len);
+        let value = value?;
+        if total > MAX_TOTAL_BYTES {
+            return None;
+        }
+        parsed.insert(name.clone(), argument(value).ok()?);
+    }
+    Some(parsed)
+}
+
+/// `decodeNativeQueryParameters`' rule for a script's parameter names: at most 24, each an ASCII letter or
+/// underscore followed by up to 63 letters, digits or underscores.
+pub fn valid_script_names<'a>(names: impl ExactSizeIterator<Item = &'a String>) -> bool {
+    let count = names.len();
+    let mut names = names;
+    count > 0
+        && count <= MAX_NAMES
+        && names.all(|name| {
+            let bytes = name.as_bytes();
+            !bytes.is_empty() && bytes.len() <= MAX_NAME_BYTES && letter(bytes[0]) && bytes[1..].iter().all(|&byte| letter(byte) || byte.is_ascii_digit())
+        })
 }
 
 /// One `{{name}}` in the statement, by byte range.
@@ -140,10 +180,26 @@ fn letter(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
 
+/// Why the sites of a statement could not be found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SiteError {
+    /// The text does not lex.
+    Lexical,
+    /// More than 128 occurrences (`errQueryParameterOccurrences`).
+    Occurrences,
+    /// A malformed or adjacent `{{name}}`, or `$N` where it is not allowed.
+    Other,
+}
+
 /// The parameter sites of a PostgreSQL statement (`queryParameterSites`), skipping comments and quoted text. A
 /// statement that also uses `$N` cannot use `{{name}}`.
 pub fn sites(statement: &str) -> Result<Vec<Site>, Rejection> {
-    use Rejection::{Lexical, Other};
+    scan_sites(statement, false).map_err(|error| if error == SiteError::Lexical { Rejection::Lexical } else { Rejection::Other })
+}
+
+/// `scanQueryParameterSites`: with `reject_native_bind`, `$N` is refused even without any `{{name}}`.
+pub fn scan_sites(statement: &str, reject_native_bind: bool) -> Result<Vec<Site>, SiteError> {
+    use SiteError::{Lexical, Occurrences, Other};
     let text = statement.as_bytes();
     let mut sites = Vec::new();
     let mut native_bind = false;
@@ -171,7 +227,7 @@ pub fn sites(statement: &str) -> Result<Vec<Site>, Rejection> {
             index += delimiter * 2 + end;
         } else if rest.starts_with(b"{{") {
             if sites.len() == MAX_OCCURRENCES {
-                return Err(Other);
+                return Err(Occurrences);
             }
             let site = site(statement, index).ok_or(Other)?;
             index = site.end;
@@ -189,7 +245,7 @@ pub fn sites(statement: &str) -> Result<Vec<Site>, Rejection> {
             index += 1;
         }
     }
-    if native_bind && !sites.is_empty() {
+    if native_bind && (reject_native_bind || !sites.is_empty()) {
         return Err(Other);
     }
     Ok(sites)
@@ -233,15 +289,7 @@ pub fn discover(statement: &str, sites: &[Site]) -> Result<String, Rejection> {
             names.push(&site.name);
         }
     }
-    let mut sql = String::with_capacity(statement.len());
-    let mut previous = 0;
-    for (index, site) in sites.iter().enumerate() {
-        sql.push_str(&statement[previous..site.start]);
-        sql.push_str(&marker(index));
-        previous = site.end;
-    }
-    sql.push_str(&statement[previous..]);
-    Ok(sql)
+    Ok(rewrite(statement, sites, None))
 }
 
 #[cfg(test)]

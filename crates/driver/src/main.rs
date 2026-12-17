@@ -21,6 +21,7 @@ mod parameters;
 mod postgres;
 mod request;
 mod schema;
+mod script;
 mod source;
 mod spans;
 mod sql_catalog;

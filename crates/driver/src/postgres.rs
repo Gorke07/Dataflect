@@ -310,6 +310,17 @@ pub(crate) async fn collect_grid(
     byte_limit: Option<usize>,
 ) -> Result<Grid, Issue> {
     let statement = client.prepare(sql).await.map_err(session_issue)?;
+    collect_prepared(client, &statement, params, limit, byte_limit).await
+}
+
+/// [`collect_grid`] for a statement prepared before.
+pub(crate) async fn collect_prepared(
+    client: &tokio_postgres::Client,
+    statement: &tokio_postgres::Statement,
+    params: &[Option<&str>],
+    limit: usize,
+    byte_limit: Option<usize>,
+) -> Result<Grid, Issue> {
     // pgx refuses to run a statement with a different number of arguments than it has parameters.
     if statement.params().len() != params.len() {
         return Err(Issue::Failed);
@@ -332,7 +343,7 @@ pub(crate) async fn collect_grid(
         Some(limit) => Some(limit.checked_sub(crate::json::go_encoded_len(&grid)).ok_or(Issue::Failed)?),
         None => None,
     };
-    let stream = client.query_raw_with_result_formats_nullable(&statement, params, &formats).await.map_err(session_issue)?;
+    let stream = client.query_raw_with_result_formats_nullable(statement, params, &formats).await.map_err(session_issue)?;
     let mut stream = std::pin::pin!(stream);
     let mut collecting = true;
     // Read to the end even after the grid is full: pgx drains the rest when the rows are closed, and an error in a

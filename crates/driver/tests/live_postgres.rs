@@ -1630,3 +1630,182 @@ fn bound_and_cursor_queries_match_the_go_driver() {
     // An explain at the cursor still goes to the Go build.
     compare_delegated(&cluster, "explain", serde_json::json!({"sql": "SELECT 1", "sql_cursor": 0}));
 }
+
+/// A reply with each statement's elapsed milliseconds set to zero, since they differ from run to run.
+fn without_script_elapsed(stdout: &str) -> String {
+    let mut text = stdout.to_owned();
+    let mut from = 0;
+    while let Some(found) = text[from..].find("\"query_elapsed_ms\":") {
+        let digits = from + found + "\"query_elapsed_ms\":".len();
+        let end = text[digits..].find(|char: char| !char.is_ascii_digit()).map_or(text.len(), |end| digits + end);
+        text.replace_range(digits..end, "0");
+        from = digits;
+    }
+    text
+}
+
+#[test]
+fn query_scripts_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(go) = common::go_driver() else { return };
+    for sql in [
+        "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+        "CREATE TABLE public.orders (id int, label text)",
+        "INSERT INTO public.orders SELECT x, 'label ' || x FROM generate_series(1, 600) x",
+        "CREATE SCHEMA closed",
+        "CREATE TABLE closed.secret (id int)",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let source = serde_json::json!({
+        "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+        "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+    });
+    let args = ["--native-protocol=32", "native-query-script"];
+    let exchange = |request: &serde_json::Value, answer_here: bool| {
+        let request = request.to_string();
+        let want = common::run_timed(&go, &args, request.as_bytes(), false, None, &[]).0;
+        let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), answer_here, None, &[]).0;
+        assert_eq!(have.code, want.code, "{request}");
+        assert_eq!(without_script_elapsed(&have.stdout), without_script_elapsed(&want.stdout), "{request}");
+        want.stdout
+    };
+    // Statement spans as the editor computes them: each up to and including its semicolon.
+    let spans = |script: &str| -> serde_json::Value {
+        let mut spans = Vec::new();
+        let mut start = None;
+        for (index, char) in script.char_indices() {
+            if start.is_none() && !char.is_whitespace() {
+                start = Some(index);
+            }
+            if char == ';' {
+                spans.push(serde_json::json!({"start": start.take().unwrap(), "end": index + 1}));
+            }
+        }
+        if let Some(start) = start {
+            spans.push(serde_json::json!({"start": start, "end": script.trim_end().len()}));
+        }
+        serde_json::json!(spans)
+    };
+    let script = |sql: &str, extra: serde_json::Value| {
+        let mut request = serde_json::json!({"operation": "native-query-script", "source": source, "sql": sql, "sql_script": spans(sql)});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    let param = |kind: &str, text: &str| serde_json::json!({"kind": kind, "text": text});
+    let ran = exchange(
+        &script(
+            "SELECT 1 AS one; SELECT label FROM orders WHERE id = {{id}}; VALUES ('é')",
+            serde_json::json!({
+                "parameters": {"id": param("integer", "7")},
+            }),
+        ),
+        true,
+    );
+    assert!(ran.contains("\"query_script\"") && ran.contains("label 7") && ran.contains(r#""parameter_names":["id"]"#), "{ran}");
+    let required = exchange(&script("SELECT {{b}}; SELECT {{a}}, {{b}}", serde_json::json!({})), true);
+    assert!(required.contains(r#""required_parameters":["b","a"]"#), "{required}");
+    for (sql, extra) in [
+        ("SELECT * FROM orders", serde_json::json!({"query_row_limit": 500})),
+        ("SELECT * FROM orders", serde_json::json!({"query_row_limit": 1000})),
+        ("SELECT * FROM orders", serde_json::json!({"query_row_limit": 50})),
+        ("SELECT * FROM orders", serde_json::json!({"query_row_limit": 7})),
+        ("SELECT repeat('x', 400000) FROM generate_series(1, 4)", serde_json::json!({})),
+        ("SELECT 1", serde_json::json!({"query_timeout_seconds": 5})),
+        ("SELECT 1", serde_json::json!({"query_timeout_seconds": 91})),
+        ("SELECT 1", serde_json::json!({"query_timeout_seconds": 0})),
+        ("SELECT pg_sleep(3)", serde_json::json!({"query_timeout_seconds": 1})),
+        ("SELECT 1; SELECT 1/0; SELECT 3", serde_json::json!({})),
+        ("SELECT 1; SELECT nope FROM orders", serde_json::json!({})),
+        ("SELECT 1; SELECT * FROM closed.secret", serde_json::json!({})),
+        ("SELECT 1; DELETE FROM orders", serde_json::json!({})),
+        ("SELECT 1; SELECT $1", serde_json::json!({})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": param("text", "x"), "b": param("text", "y")}})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"b": param("text", "y")}})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": param("integer", "x")}})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": {}}})),
+        ("SELECT 1", serde_json::json!({"parameters": {"a": param("text", "x")}})),
+        (
+            "SELECT {{a}}::int + {{b}}, {{c}}",
+            serde_json::json!({"parameters": {
+            "a": param("text", "4"), "b": param("real", "0.5"), "c": param("boolean", "true")}}),
+        ),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": param("null", "")}})),
+        ("SELECT 1; SELECT 2; SELECT 3; SELECT 4; SELECT 5; SELECT 6; SELECT 7; SELECT 8", serde_json::json!({})),
+        ("CREATE TABLE x (a int)", serde_json::json!({})),
+        ("SELECT (1; 2)", serde_json::json!({})),
+        ("SELECT 'open", serde_json::json!({})),
+        ("SHOW search_path; TABLE orders LIMIT 1", serde_json::json!({})),
+    ] {
+        exchange(&script(sql, extra), true);
+    }
+    let many: Vec<String> = (0..25).map(|index| format!("{{{{p{index}}}}}")).collect();
+    exchange(&script(&format!("SELECT {}", many.join(", ")), serde_json::json!({})), true);
+    let occurrences = vec!["{{p}}"; 129].join(", ");
+    exchange(&script(&format!("SELECT {occurrences}"), serde_json::json!({})), true);
+    let half = vec!["{{p}}"; 70].join(", ");
+    exchange(&script(&format!("SELECT {half}; SELECT {half}"), serde_json::json!({})), true);
+    // Spans that do not match the script's statements.
+    let mut wrong = script("SELECT 1; SELECT 2", serde_json::json!({}));
+    wrong["sql_script"] = serde_json::json!([{"start": 0, "end": 18}]);
+    exchange(&wrong, true);
+    wrong["sql_script"] = serde_json::json!([{"start": 10, "end": 18}, {"start": 0, "end": 9}]);
+    exchange(&wrong, true);
+    // Connection failures carry no statement; other users see their own permissions.
+    exchange(&script("SELECT 1", serde_json::json!({"source": {"port": 1}})).tap_source(&source, 1), true);
+    let mut reader = script("SELECT 1; SELECT * FROM closed.secret", serde_json::json!({}));
+    reader["source"]["user"] = serde_json::json!("reader");
+    exchange(&reader, true);
+    reader["source"]["password"] = serde_json::json!("wrong");
+    exchange(&reader, true);
+    // Requests Go decodes as invalid, strictly at every level, go to the Go build.
+    for request in [
+        script("SELECT {{a}}", serde_json::json!({"parameters": {"a": {"kind": "text", "text": null}}})),
+        script("SELECT {{a}}", serde_json::json!({"parameters": {}})),
+        script("SELECT {{a}}", serde_json::json!({"parameters": {"1a": param("text", "x")}})),
+        script("SELECT 1", serde_json::json!({"sql_script": []})),
+        script("SELECT 1", serde_json::json!({"sql_cursor": 0})),
+        script("SELECT 1", serde_json::json!({"query_row_limit": null})),
+        script("SELECT 1; SELECT 2; SELECT 3; SELECT 4; SELECT 5; SELECT 6; SELECT 7; SELECT 8; SELECT 9", serde_json::json!({})),
+    ] {
+        exchange(&request, false);
+    }
+    // A signal during the second statement stops it on the server and names it.
+    let sleeping = script("SELECT 1; SELECT pg_sleep(8)", serde_json::json!({})).to_string();
+    let delay = Some(std::time::Duration::from_millis(1500));
+    let before = cluster.log().matches("canceling statement due to user request").count();
+    let (want, _) = common::run_timed(&go, &args, sleeping.as_bytes(), false, delay, &[]);
+    let (have, _) = common::run_timed(&common::rust_driver(), &args, sleeping.as_bytes(), true, delay, &[]);
+    assert_eq!(have, want);
+    assert!(want.stdout.contains(r#"{"query_script_issue":{"code":"cancelled","statement":2}}"#), "{}", want.stdout);
+    assert_eq!(cluster.log().matches("canceling statement due to user request").count(), before + 2);
+    // With progress asked for, both say on stderr when the statements start.
+    let request = script("SELECT 1", serde_json::json!({})).to_string();
+    for (driver, answer_here) in [(&go, false), (&common::rust_driver(), true)] {
+        let mut command = Command::new(driver);
+        command.args(args).env_clear().env("DATAFLECT_SQL_SCRIPT_PROGRESS", "1");
+        if answer_here {
+            command.env("DATAFLECT_DRIVER_NO_DELEGATION", "1");
+        }
+        let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), request.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.stderr, b"DATAFLECT_SQL_SCRIPT_STARTED\n", "{}", driver.display());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("\"query_script\""));
+    }
+}
+
+trait TapSource {
+    fn tap_source(self, source: &serde_json::Value, port: u16) -> serde_json::Value;
+}
+
+impl TapSource for serde_json::Value {
+    /// The request with the connection's port changed, the rest of the connection kept.
+    fn tap_source(mut self, source: &serde_json::Value, port: u16) -> serde_json::Value {
+        self["source"] = source.clone();
+        self["source"]["port"] = serde_json::json!(port);
+        self
+    }
+}
