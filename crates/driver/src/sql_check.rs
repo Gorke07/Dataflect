@@ -1,0 +1,231 @@
+//! The read-only check of a PostgreSQL workspace query (`checkReadQuery` in `query.go`, workspace purpose): a lexer
+//! that skips comments and quoted text and looks at the words.
+//!
+//! The check is a guard in front of a read-only transaction, not the security boundary. A native reply reports
+//! every rejection as `failed`, so only the decision matters, not the message.
+
+/// Whether `statement` passes the workspace check for PostgreSQL.
+pub fn read_query_allowed(statement: &str) -> bool {
+    check(statement.as_bytes()).is_some()
+}
+
+fn check(text: &[u8]) -> Option<()> {
+    let mut leading: Option<String> = None;
+    let mut index = 0;
+    while index < text.len() {
+        let rest = &text[index..];
+        let char = text[index];
+        if matches!(char, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c') {
+            index += 1;
+        } else if rest.starts_with(b"--") {
+            index = match rest.iter().position(|&byte| byte == b'\r' || byte == b'\n') {
+                Some(newline) => index + newline + 1,
+                None => text.len(),
+            };
+        } else if rest.starts_with(b"/*") {
+            // Executable comments belong to MySQL and MariaDB; they are refused everywhere.
+            if rest.starts_with(b"/*!") || rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"/*M!") {
+                return None;
+            }
+            index += nested_comment_end(rest)?;
+        } else if char == b';' {
+            index += 1;
+        } else if char == b'$' {
+            let delimiter = dollar_quote_delimiter(rest);
+            if delimiter == 0 {
+                index += 1;
+                continue;
+            }
+            let end = find(&rest[delimiter..], &rest[..delimiter])?;
+            index += delimiter * 2 + end;
+        } else if matches!(char, b'\'' | b'"' | b'`') {
+            leading.as_ref()?;
+            index = quoted_end(text, index, char, false)?;
+        } else if keyword_char(char) {
+            let start = index;
+            while index < text.len() && (keyword_char(text[index]) || text[index] == b'$') {
+                index += 1;
+            }
+            let token = upper(&text[start..index]);
+            if token == "INTO" {
+                return None;
+            }
+            let escape_string = token == "E" && text.get(index) == Some(&b'\'');
+            if leading.is_none() {
+                leading = Some(token);
+            }
+            if escape_string {
+                index = escape_string_end(text, index)?;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    matches!(leading.as_deref(), Some("SELECT" | "WITH" | "SHOW" | "VALUES" | "EXPLAIN" | "TABLE")).then_some(())
+}
+
+/// Go's `strings.ToUpper` of a token; invalid UTF-8 stays as it is, as Go keeps such bytes.
+fn upper(token: &[u8]) -> String {
+    String::from_utf8_lossy(token).to_uppercase()
+}
+
+/// `isKeywordChar`: ASCII letters, digits, `_` and any byte of a non-ASCII character.
+fn keyword_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+/// The length of a PostgreSQL block comment at the start of `text`, nested comments included.
+fn nested_comment_end(text: &[u8]) -> Option<usize> {
+    let mut depth = 1;
+    let mut index = 2;
+    while index + 1 < text.len() {
+        match &text[index..index + 2] {
+            b"/*" => {
+                depth += 1;
+                index += 1;
+            }
+            b"*/" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index + 2);
+                }
+                index += 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The length of the dollar-quote delimiter at the start of `text` (`$$` or `$tag$`), or 0 when there is none.
+fn dollar_quote_delimiter(text: &[u8]) -> usize {
+    if text.len() < 2 {
+        return 0;
+    }
+    if text[1] == b'$' {
+        return 2;
+    }
+    if !keyword_char(text[1]) || text[1].is_ascii_digit() {
+        return 0;
+    }
+    for (index, &byte) in text.iter().enumerate().skip(2) {
+        if byte == b'$' {
+            return index + 1;
+        }
+        if !keyword_char(byte) {
+            break;
+        }
+    }
+    0
+}
+
+/// The index after the quoted text that starts at `start`, where a doubled delimiter stands for itself.
+fn quoted_end(text: &[u8], start: usize, delimiter: u8, backslash_escapes: bool) -> Option<usize> {
+    let mut index = start + 1;
+    while index < text.len() {
+        if backslash_escapes && text[index] == b'\\' {
+            index += 1;
+        } else if text[index] == delimiter {
+            if text.get(index + 1) == Some(&delimiter) {
+                index += 1;
+            } else {
+                return Some(index + 1);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The end of an `E'...'` string, including the continuations PostgreSQL joins across a line break
+/// (`postgresEscapeStringEnd`).
+fn escape_string_end(text: &[u8], mut start: usize) -> Option<usize> {
+    loop {
+        let end = quoted_end(text, start, b'\'', true)?;
+        let mut newline = false;
+        let mut next = end;
+        while next < text.len() {
+            let char = text[next];
+            if matches!(char, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'\x0b') {
+                newline = newline || char == b'\r' || char == b'\n';
+                next += 1;
+            } else if text[next..].starts_with(b"--") {
+                match text[next..].iter().position(|&byte| byte == b'\r' || byte == b'\n') {
+                    Some(line_end) => next += line_end,
+                    None => return Some(end),
+                }
+            } else {
+                break;
+            }
+        }
+        if !newline || next == text.len() || text[next] != b'\'' {
+            return Some(end);
+        }
+        start = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_statements_pass() {
+        for sql in [
+            "SELECT 1",
+            "  select 1;",
+            "with a as (select 1) select * from a",
+            "SHOW search_path",
+            "VALUES (1)",
+            "TABLE pg_class",
+            "EXPLAIN SELECT 1",
+            "-- note\nSELECT 1",
+            "/* a /* nested */ comment */ SELECT 1",
+            "SELECT $$it's$$, $tag$x$tag$",
+            "SELECT 'a''b', \"Col\"",
+            "SELECT E'it\\'s'",
+            "SELECT 1; SELECT 2",
+            "SELECT $1",
+        ] {
+            assert!(read_query_allowed(sql), "{sql}");
+        }
+    }
+
+    /// `TestPostgresReadQueriesAcceptDialectQuoting` in `main_test.go`.
+    #[test]
+    fn go_dialect_quoting_cases() {
+        for sql in ["/* outer /* inner */ INTO */ SELECT $$INTO$$", "SELECT $memo$INTO 'literal'$memo$", "SELECT E'it\\'s INTO a literal'"] {
+            assert!(read_query_allowed(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn other_statements_are_refused() {
+        for sql in [
+            "",
+            "   ",
+            "-- only a comment",
+            "INSERT INTO t VALUES (1)",
+            "SELECT 1 INTO t",
+            "select * into t from s",
+            "UPDATE t SET a = 1",
+            "'x' SELECT",
+            "\"t\"",
+            "SELECT /* open",
+            "SELECT $$open",
+            "SELECT 'open",
+            "SELECT E'open\\'",
+            "/*! SELECT 1 */ SELECT 1",
+            "/*M! SELECT 1 */ SELECT 1",
+            "CALL p()",
+            "DO $$ begin end $$",
+        ] {
+            assert!(!read_query_allowed(sql), "{sql}");
+        }
+    }
+}

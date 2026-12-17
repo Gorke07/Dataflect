@@ -42,17 +42,26 @@ const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// (or its exit), because the app reads the protocol banner before it sends the request. `answer_here` stops the
 /// Rust driver from handing the request to the Go build, so a reply proves the Rust code answered it.
 pub fn run(driver: &PathBuf, args: &[&str], stdin: &[u8], answer_here: bool) -> Outcome {
-    run_timed(driver, args, stdin, answer_here, None).0
+    run_timed(driver, args, stdin, answer_here, None, &[]).0
 }
 
 /// [`run`], sending SIGTERM `sigterm_after` the request was written, as the app does when the user cancels. Also
 /// returns how long the run took from the request to the exit.
-pub fn run_timed(driver: &PathBuf, args: &[&str], stdin: &[u8], answer_here: bool, sigterm_after: Option<Duration>) -> (Outcome, Duration) {
+/// `env` adds variables to the cleared environment, such as `TZ` to run in another local zone.
+pub fn run_timed(
+    driver: &PathBuf,
+    args: &[&str],
+    stdin: &[u8],
+    answer_here: bool,
+    sigterm_after: Option<Duration>,
+    env: &[(&str, &str)],
+) -> (Outcome, Duration) {
     let mut command = Command::new(driver);
     command.args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     if answer_here {
         command.env("DATAFLECT_DRIVER_NO_DELEGATION", "1");
     }
+    command.envs(env.iter().copied());
     let mut child = command.spawn().unwrap();
     let mut output = child.stdout.take().unwrap();
     let (first_line, waited) = mpsc::channel();

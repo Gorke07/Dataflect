@@ -21,6 +21,7 @@ tokio-postgres = { version = "0.7.19", default-features = false, features = ["ru
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 x509-parser = "0.18.1"
 base64 = "0.22.1"
+futures-util = { version = "0.3.34", default-features = false }
 
 [dev-dependencies]
 serde_json = "1.0.157"

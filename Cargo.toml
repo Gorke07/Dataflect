@@ -22,3 +22,4 @@ strip = true
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
 gpui = { path = "vendor/gpui" }
+tokio-postgres = { path = "vendor/tokio-postgres" }

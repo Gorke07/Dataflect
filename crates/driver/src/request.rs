@@ -11,7 +11,7 @@ use crate::source::Source;
 /// Operations with at least one case answered here. For any other operation the process is replaced by the Go build
 /// before stdin is read.
 pub fn answered_here(operation: &str) -> bool {
-    matches!(operation, "verify-profile")
+    matches!(operation, "verify-profile" | "query")
 }
 
 /// A request answered here: the operation and its connection.
@@ -20,6 +20,8 @@ pub fn answered_here(operation: &str) -> bool {
 pub struct Request {
     operation: String,
     source: Source,
+    #[serde(default)]
+    sql: Option<String>,
 }
 
 impl Request {
@@ -33,20 +35,32 @@ impl Request {
     fn covered(&self) -> bool {
         match self.operation.as_str() {
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
-            "verify-profile" => self.source.engine == "postgres" && self.source.read_only && self.source.direct_tls(),
+            "verify-profile" => self.native_postgres() && self.sql.is_none(),
+            // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
+            // placeholders, which ask for parameter values first.
+            "query" => self.native_postgres() && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{")),
             _ => false,
         }
     }
+
+    /// The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
+    fn native_postgres(&self) -> bool {
+        self.source.engine == "postgres" && self.source.read_only && self.source.direct_tls()
+    }
 }
 
-/// One JSON reply line. Only the fields of the cases answered here exist; every other field of the Go reply is
-/// omitted there too.
+/// One JSON reply line, with Go's field order. Only the fields of the cases answered here exist; every other field
+/// of the Go reply is omitted there too.
 #[derive(Debug, Default, Serialize, PartialEq, Eq)]
 pub struct Reply {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    native_read_issue: Option<Issue>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     profile_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid: Option<crate::postgres::Grid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_read_issue: Option<Issue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query_elapsed_ms: Option<u128>,
 }
 
 impl Reply {
@@ -59,6 +73,10 @@ pub async fn run(request: &Request) -> Reply {
     match request.operation.as_str() {
         "verify-profile" => match crate::postgres::verify_profile(&request.source).await {
             Ok(()) => Reply { profile_verified: true, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "query" => match crate::postgres::query(&request.source, request.sql.as_deref().unwrap_or_default()).await {
+            Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
         _ => Reply::read_issue(Issue::Failed),

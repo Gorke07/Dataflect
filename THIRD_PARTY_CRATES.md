@@ -626,7 +626,7 @@ Crates marked vendored live in `vendor/`.
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |  |
 | tokio | 1.54.2 | MIT |  |
 | tokio-macros | 2.7.2 | MIT |  |
-| tokio-postgres | 0.7.19 | MIT OR Apache-2.0 |  |
+| tokio-postgres | 0.7.19 | MIT OR Apache-2.0 | vendored |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 |  |
 | tokio-socks | 0.5.3 | MIT |  |
 | tokio-util | 0.7.20 | MIT |  |

@@ -1678,6 +1678,7 @@ name = "driver"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "futures-util",
  "libc",
  "rustls",
  "rustls-native-certs",
@@ -6491,8 +6492,6 @@ dependencies = [
 [[package]]
 name = "tokio-postgres"
 version = "0.7.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe2abe36f278f336bb3c4204c0e700afe15769872a68df39d4c1351e33a2cf69"
 dependencies = [
  "async-trait",
  "byteorder",

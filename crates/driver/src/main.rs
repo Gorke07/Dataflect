@@ -11,10 +11,13 @@
 
 mod delegate;
 mod issue;
+mod json;
 mod postgres;
 mod request;
 mod source;
+mod sql_check;
 mod tls;
+mod values;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -89,9 +92,9 @@ fn answer(request: &Request) -> ExitCode {
         Err(_) => return ExitCode::FAILURE,
     };
     let reply = runtime.block_on(request::run(request));
-    let Ok(mut line) = serde_json::to_vec(&reply) else { return ExitCode::FAILURE };
-    line.push(b'\n');
-    write_stdout(&line)
+    let Ok(mut line) = json::go_encode(&reply) else { return ExitCode::FAILURE };
+    line.push('\n');
+    write_stdout(line.as_bytes())
 }
 
 fn write_stdout(bytes: &[u8]) -> ExitCode {

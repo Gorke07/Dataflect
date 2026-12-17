@@ -68,8 +68,8 @@ fn profile_request(port: u16) -> Vec<u8> {
 fn same_in_time(stdin: &[u8], sigterm_after: Option<std::time::Duration>) -> Option<common::Outcome> {
     let go = common::go_driver()?;
     let args = ["--native-protocol=32", "verify-profile"];
-    let (want, go_time) = common::run_timed(&go, &args, stdin, false, sigterm_after);
-    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, stdin, true, sigterm_after);
+    let (want, go_time) = common::run_timed(&go, &args, stdin, false, sigterm_after, &[]);
+    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, stdin, true, sigterm_after, &[]);
     assert_eq!(have, want, "the Rust driver differs from the Go reference");
     assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
     Some(want)
@@ -100,8 +100,8 @@ fn sigterm_reaches_the_go_build_after_a_handover() {
     let Some(go) = common::go_driver() else { return };
     let args = ["--native-protocol=32", "verify-profile"];
     let delay = Some(std::time::Duration::from_millis(700));
-    let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay);
-    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), false, delay);
+    let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &[]);
+    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), false, delay, &[]);
     assert_eq!(have, want);
     assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
 }

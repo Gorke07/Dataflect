@@ -51,6 +51,9 @@ korunuyor.
   tarandı (820 crate'in hepsi izinli). Yasaklı sürüm ve güvenlik duyurusu denetimi yapılmadı.
 - **SCRAM kanal bağlama.** Rust tarafı bunu sunmuyor; pgx sunucu isterse kullanıyor. Parola doğrulaması doğrulanmış TLS
   oturumunun içinde kalıyor. Kanal bağlamayı zorunlu tutan bir sunucuda ise iki sürücü farklı davranır.
+- **Yerel saat dilimi (Windows).** `timestamptz` değerleri Go'daki gibi sürücünün yerel saat diliminde yazılıyor.
+  Rust bunu Unix'te `localtime_r` ile okuyor; Windows'ta henüz karşılığı yok ve orada `timestamptz` içeren her sorgu
+  `failed` döner. Windows derlemesinden önce Job Object ile birlikte çözülmeli.
 - **Sistem kök sertifikaları.** Go macOS'ta Security.framework ile doğruluyor. Rust `rustls-native-certs` ile
   anahtarlıktaki kökleri okuyup webpki ile doğruluyor. Kurumsal bir kökte ya da kısıtlı bir güven ayarında sonuç
   farklı olabilir.
@@ -82,7 +85,28 @@ korunuyor.
    iptali hem yanıt hem süre olarak (en fazla 1,5 sn fark) Go ile karşılaştırıyor; SIGTERM'in Go'ya devredilen bir
    isteğe ulaştığını da denetliyor.
 3. PostgreSQL okuma: `objects`, `open-object`, `query`, `native-schema-names`, `native-schema-snapshot`,
-   `native-data-snapshot`.
+   `native-data-snapshot`. **Başladı:** imleçsiz ve parametresiz `query` (salt okunur, doğrudan TLS) Rust'ta.
+   İmleçli (`cursor`/`sql_span`), parametreli ya da `{{ad}}` içeren istekler hâlâ Go'ya gidiyor.
+   - **Değerler.** pgx'in database/sql sürücüsü 13 tip için ikili sonuç istiyor (pgx v5.13 `stdlib/sql.go`,
+     `databaseSQLResultFormats`), geri kalanını PostgreSQL'in metni olarak veriyor. Bunlardan yedisi (bool, bytea,
+     float4, float8, date, timestamp, timestamptz) Go'da PostgreSQL metninden farklı yazılıyor. Rust bu yedisini ikili
+     okuyup Go gibi yazıyor (`values.rs`), gerisini metin olarak alıyor. tokio-postgres sütun başına biçim
+     seçtirmediği için `vendor/tokio-postgres` altına küçük bir yamayla alındı (`PATCH.md`).
+   - **Sorgu denetimi.** `checkReadQuery`'nin PostgreSQL çalışma alanı kolu `sql_check.rs`'e taşındı.
+   - **Go testleri.** `TestFormatValuePrintsFloatsInPlainNotation`, `TestBoundedTextCutsOnACharacterBoundary` ve
+     `TestPostgresReadQueriesAcceptDialectQuoting` Rust'a çevrildi.
+   - **Canlı karşılaştırma** (`live_postgres.rs`): yaklaşık 70 ifadelik tip kataloğu (sınır tarihleri, MÖ ve 5 basamaklı
+     yıllar, sonsuzluklar, NaN, -0, uzun ve geçersiz UTF-8 metin, `<>&`, U+2028, kontrol karakterleri); aynı katalog
+     `SQL, DMY`, `iso_8601`, America/New_York ve `extra_float_digits = 0` ayarlı bir veritabanında; enum, domain,
+     composite, enum dizisi ve satır tipi; beş saat diliminde (yaz saati, yarım ve çeyrek saatli dilimler, 1883 ve
+     2300) `timestamptz`; 32'den fazla sütun, 200'den fazla satır, 3 MiB bütçesi, boş sonuç; izinli deyim türleri;
+     sözdizimi, yetki, sıfıra bölme, önizleme dolduktan sonraki satır hatası, yazma ve `INTO` reddi, NUL baytlı SQL.
+     Hepsinde yanıt (geçen süre hariç) Go ile bayt bayt aynı. SIGTERM ile iptalde iki sürücü de sunucuya iptal
+     isteği gönderiyor; bu sunucu günlüğünden denetleniyor.
+   - **Bilinçli fark: istemci kodlaması.** tokio-postgres `client_encoding=UTF8` istiyor, pgx hiçbir şey istemiyor.
+     UTF-8 olmayan (ör. LATIN1) bir veritabanında Go ASCII dışı metni `�` olarak gösterirken Rust doğru gösteriyor.
+     Test bu farkı sabitliyor. Bu fark ileride özet (digest) karşılaştıran işlemlerde de dikkate alınmalı: inceleme
+     ve uygulama farklı sürücülere düşerse özetler tutmayabilir.
 4. PostgreSQL yazma ve inceleme: `apply`, `plan`, `native-sql-write-*`, `native-migration-*`, içe ve dışa aktarma,
    yedek alma ve geri yükleme.
 5. MySQL ve MariaDB için aynı sıra.

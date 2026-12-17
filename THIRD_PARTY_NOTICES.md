@@ -6,14 +6,14 @@ that is not ours and ships in the repository or in a release build.
 ## Rust dependencies
 
 Every third-party crate in `Cargo.lock`, with its version and SPDX licence expression, is in `THIRD_PARTY_CRATES.md`
-(821 crates; the two vendored ones are marked). Regenerate it with `scripts/crate-licenses.py` after a dependency change;
+(820 crates; the three vendored ones are marked). Regenerate it with `scripts/crate-licenses.py` after a dependency change;
 `scripts/check.sh` fails when it is out of date. It is generated from the `license` field of each crate's `Cargo.toml`
 and covers all target platforms. `deny.toml` only allows these licences: MIT, MIT-0, Apache-2.0
 (also with the LLVM exception), BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, Unlicense, CC0-1.0, 0BSD, BSL-1.0
 and MPL-2.0. `cargo deny check` runs in CI and before each release.
 
 The table lists the licence expression each crate declares; it does not reproduce each crate's own licence file. The
-crates' licence files, with their copyright lines, are in the packages on crates.io (and in `vendor/` for the two
+crates' licence files, with their copyright lines, are in the packages on crates.io (and in `vendor/` for the three
 vendored crates). Release artifacts ship the vendored and project licence texts (see `docs/releasing.md`), not the
 licence file of every crate.
 
@@ -176,3 +176,6 @@ Cheek), copied unchanged. The licence text is `crates/syntax/grammars/dockerfile
   patches listed in `vendor/gpui/PATCHES.md`. The licence is `vendor/gpui/LICENSE-APACHE`.
 - `vendor/xattr/`: xattr 0.2.3 by Steven Allen, MIT or Apache-2.0, with a one-line Linux patch. Licences are
   `vendor/xattr/LICENSE-MIT` and `vendor/xattr/LICENSE-APACHE`.
+- `vendor/tokio-postgres/`: tokio-postgres 0.7.19 by Steven Fackler, MIT or Apache-2.0, with an added function that
+  asks for each result column in its own format, listed in `vendor/tokio-postgres/PATCH.md`. Licences are
+  `vendor/tokio-postgres/LICENSE-MIT` and `vendor/tokio-postgres/LICENSE-APACHE`.

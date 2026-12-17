@@ -1,18 +1,24 @@
 //! PostgreSQL connections (`connectWithOptions` in `connections.go`) and the operations answered here.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio_postgres::config::SslMode;
+use tokio_postgres::types::{FromSql, Type};
 
 use crate::issue::Issue;
 use crate::source::{Source, valid_server_host};
 use crate::tls::{self, PostgresTls};
+use crate::values::{self, Value};
 
 /// The `application_name` every connection reports, so administrators can tell Dataflect sessions apart.
 const APPLICATION_NAME: &str = "Dataflect Database Manager";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The budget of an operation without its own limit (`operationTimeout`).
 const DEFAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(12);
+/// How long a finished session waits for the server to see its Terminate message.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a cancel request may take, as pgx's `DeadlineDelay` for read-only connections.
+const CANCEL_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The statement timeout for an operation budget: two seconds under it, but at least half of it.
 fn statement_timeout(budget: Duration) -> Duration {
@@ -41,6 +47,10 @@ fn issue(error: &tokio_postgres::Error, phase: Phase) -> Issue {
     }
 }
 
+fn session_issue(error: tokio_postgres::Error) -> Issue {
+    issue(&error, Phase::Session)
+}
+
 fn has_io_source(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut next = Some(error);
     while let Some(error) = next {
@@ -52,24 +62,65 @@ fn has_io_source(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-/// How long a finished session waits for the server to see its Terminate message.
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+/// The operation budget and SIGTERM, which both stop an operation as the Go driver's context does.
+struct Limits {
+    deadline: Instant,
+    #[cfg(unix)]
+    terminate: Option<tokio::signal::unix::Signal>,
+}
+
+impl Limits {
+    /// Starts listening for SIGTERM now, so a signal during the operation cancels it instead of ending the process.
+    fn new(budget: Duration) -> Self {
+        Self {
+            deadline: Instant::now() + budget,
+            #[cfg(unix)]
+            terminate: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok(),
+        }
+    }
+
+    async fn run<T>(&mut self, work: impl Future<Output = Result<T, Issue>>) -> Result<T, Issue> {
+        #[cfg(unix)]
+        let terminate = async {
+            match self.terminate.as_mut() {
+                Some(signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        tokio::select! {
+            result = tokio::time::timeout_at(self.deadline.into(), work) => result.unwrap_or(Err(Issue::Timeout)),
+            () = terminate => Err(Issue::Cancelled),
+        }
+    }
+}
 
 /// A connected session. [`Session::close`] ends it cleanly; dropping it cuts the connection.
 struct Session {
     client: tokio_postgres::Client,
     connection: tokio::task::JoinHandle<()>,
+    tls: PostgresTls,
 }
 
 impl Session {
     /// Send Terminate and wait briefly for the connection to end, as database/sql does when it closes a connection,
     /// so the server logs an ordinary disconnect.
     async fn close(self) {
-        let Self { client, mut connection } = self;
+        let Self { client, mut connection, .. } = self;
         drop(client);
         if tokio::time::timeout(CLOSE_TIMEOUT, &mut connection).await.is_err() {
             connection.abort();
         }
+    }
+
+    /// Ask the server to stop the running statement on a second connection, as pgx does for a read-only connection
+    /// whose context ends, so the server does not go on working for nobody.
+    async fn cancel(&self) {
+        let token = self.client.cancel_token();
+        let _ = tokio::time::timeout(CANCEL_TIMEOUT, token.cancel_query(self.tls.clone())).await;
     }
 }
 
@@ -93,50 +144,155 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
         .connect_timeout(CONNECT_TIMEOUT);
     // As pgx's connect_timeout, the limit covers TCP, TLS and the login, and running out of it is a timeout.
     let (client, connection) =
-        tokio::time::timeout(CONNECT_TIMEOUT, config.connect(tls)).await.map_err(|_| Issue::Timeout)?.map_err(|error| issue(&error, Phase::Connect))?;
+        tokio::time::timeout(CONNECT_TIMEOUT, config.connect(tls.clone())).await.map_err(|_| Issue::Timeout)?.map_err(|error| issue(&error, Phase::Connect))?;
     let connection = tokio::spawn(async move {
         let _ = connection.await;
     });
-    Ok(Session { client, connection })
+    Ok(Session { client, connection, tls })
 }
 
-/// Run `work` within the operation budget, stopping early on SIGTERM as the Go driver's signal context does.
-async fn bounded<T>(budget: Duration, work: impl Future<Output = Result<T, Issue>>) -> Result<T, Issue> {
-    let terminate = async {
-        #[cfg(unix)]
-        if let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            signal.recv().await;
-            return;
-        }
-        std::future::pending::<()>().await;
-    };
-    tokio::select! {
-        result = tokio::time::timeout(budget, work) => result.unwrap_or(Err(Issue::Timeout)),
-        () = terminate => Err(Issue::Cancelled),
+/// Connect, run `work` on the session within the limits, and close the session. When the limits stop the work,
+/// the server is asked to cancel it first.
+async fn with_session<T>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&Session) -> Result<T, Issue>) -> Result<T, Issue> {
+    let mut limits = Limits::new(budget);
+    let session = limits.run(connect(source, budget)).await?;
+    let result = limits.run(work(&session)).await;
+    if matches!(result, Err(Issue::Timeout | Issue::Cancelled)) {
+        session.cancel().await;
     }
+    session.close().await;
+    result
 }
 
 /// `verify-profile`: connect over verified TLS and confirm that a read-only transaction works
 /// (`connectionDiagnostics`).
 pub async fn verify_profile(source: &Source) -> Result<(), Issue> {
-    let budget = DEFAULT_OPERATION_TIMEOUT;
-    bounded(budget, async {
-        let session = connect(source, budget).await?;
-        let failed = |error: tokio_postgres::Error| issue(&error, Phase::Session);
-        session.client.batch_execute("BEGIN READ ONLY").await.map_err(failed)?;
+    with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        session.client.batch_execute("BEGIN READ ONLY").await.map_err(session_issue)?;
         let row = session
             .client
             .query_one("SELECT current_setting('server_version'), current_database(), current_user, current_setting('transaction_read_only')", &[])
             .await
-            .map_err(failed)?;
-        let read_only: String = row.try_get(3).map_err(failed)?;
+            .map_err(session_issue)?;
+        let read_only: String = row.try_get(3).map_err(session_issue)?;
         if read_only != "on" {
             // "PostgreSQL did not verify the read-only transaction."
             return Err(Issue::Failed);
         }
-        session.client.batch_execute("ROLLBACK").await.map_err(failed)?;
-        session.close().await;
-        Ok(())
+        session.client.batch_execute("ROLLBACK").await.map_err(session_issue)
+    })
+    .await
+}
+
+/// The most columns a grid shows; the rest are counted in `hidden_columns`.
+const COLUMN_LIMIT: usize = 32;
+/// The rows of a query preview.
+const QUERY_ROW_LIMIT: usize = 200;
+/// The encoded size of a query preview grid, kept below the view and CSV limits.
+const QUERY_GRID_BYTES: usize = (3 << 20) - 1024;
+/// The longest SQL a query preview accepts.
+const MAX_SQL_BYTES: usize = 128 * 1024;
+
+/// A result grid (`grid`).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Grid {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+    pub more_rows: bool,
+    pub hidden_columns: usize,
+}
+
+/// A query preview: the grid and the milliseconds from preparing the statement to the last row.
+pub struct Preview {
+    pub grid: Grid,
+    pub elapsed_ms: u128,
+}
+
+/// A column value as it came from the server, in the format [`values::result_format`] asked for.
+struct Raw<'a>(Option<&'a [u8]>);
+
+impl<'a> FromSql<'a> for Raw<'a> {
+    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(Some(raw)))
+    }
+
+    fn from_sql_null(_: &Type) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(None))
+    }
+
+    fn accepts(_: &Type) -> bool {
+        true
+    }
+}
+
+/// `query` without a cursor or parameters (`runQueryRequest`): check the SQL, run it in a read-only transaction and
+/// return the first rows as a preview grid.
+pub async fn query(source: &Source, sql: &str) -> Result<Preview, Issue> {
+    if sql.trim().is_empty() || sql.len() > MAX_SQL_BYTES {
+        return Err(Issue::Failed);
+    }
+    with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        let client = &session.client;
+        client.batch_execute("BEGIN READ ONLY").await.map_err(session_issue)?;
+        if !crate::sql_check::read_query_allowed(sql) {
+            return Err(Issue::Failed);
+        }
+        let started = Instant::now();
+        let statement = client.prepare(sql).await.map_err(session_issue)?;
+        // pgx refuses to run a statement with parameters without their values.
+        if !statement.params().is_empty() {
+            return Err(Issue::Failed);
+        }
+        let columns = statement.columns();
+        if columns.is_empty() {
+            // "This statement did not return any columns."
+            return Err(Issue::Failed);
+        }
+        let types: Vec<u32> = columns.iter().map(|column| column.type_().oid()).collect();
+        let formats: Vec<i16> = types.iter().map(|&oid| values::result_format(oid)).collect();
+        let visible = columns.len().min(COLUMN_LIMIT);
+        let mut grid = Grid {
+            columns: columns[..visible].iter().map(|column| column.name().to_owned()).collect(),
+            rows: Vec::new(),
+            more_rows: false,
+            hidden_columns: columns.len() - visible,
+        };
+        let header = crate::json::go_encoded_len(&grid);
+        let mut remaining = QUERY_GRID_BYTES.checked_sub(header).ok_or(Issue::Failed)?;
+        let stream = client.query_raw_with_result_formats(&statement, &formats).await.map_err(session_issue)?;
+        let mut stream = std::pin::pin!(stream);
+        let mut collecting = true;
+        // Read to the end even after the preview is full: pgx drains the rest, and an error in a later row still
+        // fails the query.
+        while let Some(row) = std::future::poll_fn(|context| futures_util::Stream::poll_next(stream.as_mut(), context)).await {
+            let row = row.map_err(session_issue)?;
+            if !collecting {
+                continue;
+            }
+            if grid.rows.len() == QUERY_ROW_LIMIT {
+                grid.more_rows = true;
+                collecting = false;
+                continue;
+            }
+            let cells = (0..visible)
+                .map(|index| {
+                    let raw: Raw = row.try_get(index).map_err(session_issue)?;
+                    values::cell(types[index], raw.0).map_err(|()| Issue::Failed)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let cost = crate::json::go_encoded_len(&cells) + usize::from(!grid.rows.is_empty());
+            if cost > remaining {
+                grid.more_rows = true;
+                collecting = false;
+                continue;
+            }
+            remaining -= cost;
+            grid.rows.push(cells);
+        }
+        let elapsed_ms = started.elapsed().as_millis();
+        // The Go driver rolls back in a deferred call and ignores its result.
+        let _ = client.batch_execute("ROLLBACK").await;
+        Ok(Preview { grid, elapsed_ms })
     })
     .await
 }
