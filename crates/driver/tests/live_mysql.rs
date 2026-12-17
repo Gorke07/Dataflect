@@ -1082,3 +1082,142 @@ fn mysql_data_snapshots_match_the_go_driver() {
 fn mariadb_data_snapshots_match_the_go_driver() {
     data_snapshots_match(Flavor::MariaDb);
 }
+
+fn data_scans_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    let mut fixture = String::from(
+        "CREATE TABLE app.single (id int PRIMARY KEY, v varchar(10));
+         CREATE TABLE app.pair (a smallint, b bigint, v int, PRIMARY KEY (a, b));
+         CREATE TABLE app.ubig (id bigint unsigned PRIMARY KEY, v int);
+         INSERT INTO app.ubig VALUES (0, 1), (9223372036854775807, 2), (9223372036854775808, 3), (18446744073709551615, 4);
+         CREATE TABLE app.utiny (id tinyint(3) unsigned PRIMARY KEY);
+         INSERT INTO app.utiny VALUES (0), (1), (255);
+         CREATE TABLE app.downward (a int, b int, PRIMARY KEY (a DESC, b DESC));
+         INSERT INTO app.downward VALUES (1, 1), (1, 2), (2, 1);
+         CREATE TABLE app.mixed (a int, b int, PRIMARY KEY (a, b DESC));
+         INSERT INTO app.mixed VALUES (1, 1);
+         CREATE TABLE app.zero (id int(5) zerofill PRIMARY KEY);
+         INSERT INTO app.zero VALUES (1);
+         CREATE TABLE app.texts (id varchar(5) PRIMARY KEY);
+         INSERT INTO app.texts VALUES ('a');
+         CREATE TABLE app.nokey (id int);
+         CREATE TABLE app.empty (id int PRIMARY KEY);",
+    );
+    for id in 1..=23 {
+        fixture.push_str(&format!("INSERT INTO app.single VALUES ({id}, 'r{id}');"));
+    }
+    for a in -2..=2 {
+        for b in [i64::MIN, -1, 0, 5, i64::MAX] {
+            fixture.push_str(&format!("INSERT INTO app.pair VALUES ({a}, {b}, {a});"));
+        }
+    }
+    server.sql(&fixture);
+    let source = server.source();
+    let table = |name: &str| serde_json::json!({"schema": "app", "name": name, "kind": "table"});
+    let run = |operation: &str, fields: serde_json::Value| {
+        let mut request = serde_json::json!({"operation": operation, "source": source.clone()});
+        request.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        same_reply(operation, request)
+    };
+    let Some(_) = run("native-data-scan", serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5}})) else { return };
+    // Every page of each table, following the cursor the first page hands out.
+    for (name, limit) in [("single", 7), ("pair", 4), ("ubig", 1), ("ubig", 3), ("utiny", 2), ("downward", 1), ("empty", 5), ("single", 1024)] {
+        let first = run("native-data-scan", serde_json::json!({"object": table(name), "native_data_scan": {"limit": limit}})).unwrap();
+        let page = &first["native_data_scan"];
+        assert!(page.is_object(), "{name}: {first}");
+        let (through, shape) = (page["through"].clone(), page["shape"].clone());
+        let mut after = page["rows"].as_array().unwrap().last().map(|row| row["key"].clone());
+        let mut more = page["has_more"].as_bool().unwrap();
+        let mut seen = page["rows"].as_array().unwrap().len();
+        while more {
+            let next = run(
+                "native-data-scan",
+                serde_json::json!({"object": table(name), "native_data_scan": {"limit": limit, "after": after, "through": through, "shape": shape}}),
+            )
+            .unwrap();
+            let page = &next["native_data_scan"];
+            assert!(page.is_object(), "{name}: {next}");
+            seen += page["rows"].as_array().unwrap().len();
+            after = page["rows"].as_array().unwrap().last().map(|row| row["key"].clone());
+            more = page["has_more"].as_bool().unwrap();
+        }
+        let _ = seen;
+        // Probes of present and missing rows by the first page's layout.
+        let layout = page["layout_revision"].as_str().unwrap_or_default().to_owned();
+        assert!(name == "empty" || !layout.is_empty(), "{name}: {first}");
+        if let Some(row) = page["rows"].as_array().unwrap().first() {
+            let mut missing = row["key"].clone();
+            missing[0] = match missing[0].as_i64() {
+                Some(0) => serde_json::json!(100),
+                Some(number) => serde_json::json!(number - 1),
+                None => serde_json::json!({"unsigned": "17"}),
+            };
+            let probe = run(
+                "native-data-probe",
+                serde_json::json!({"object": table(name), "native_data_probe": {"layout_revision": layout, "keys": [row["key"], missing]}}),
+            )
+            .unwrap();
+            let revisions = &probe["native_data_probe"]["revisions"];
+            assert!(revisions[0] == row["revision"] && revisions[1].is_null(), "{name} {row} {missing} {probe}");
+            for keys in [
+                serde_json::json!([row["key"], row["key"]]),
+                serde_json::json!([[2147483648i64]]),
+                serde_json::json!([[1, 2, 3]]),
+                serde_json::json!([[{"unsigned": "18446744073709551615"}]]),
+                serde_json::json!([[{"uuid": "00000000-0000-0000-0000-00000000000a"}]]),
+            ] {
+                run("native-data-probe", serde_json::json!({"object": table(name), "native_data_probe": {"layout_revision": layout, "keys": keys}}));
+            }
+            run(
+                "native-data-probe",
+                serde_json::json!({"object": table(name), "native_data_probe": {"layout_revision": "0".repeat(64), "keys": [row["key"]]}}),
+            );
+        }
+    }
+    let shape = "a".repeat(64);
+    for (name, input) in [
+        ("texts", serde_json::json!({"limit": 5})),
+        ("nokey", serde_json::json!({"limit": 5})),
+        ("mixed", serde_json::json!({"limit": 5})),
+        ("zero", serde_json::json!({"limit": 5})),
+        ("missing", serde_json::json!({"limit": 5})),
+        ("single", serde_json::json!({"limit": 0})),
+        ("single", serde_json::json!({"limit": 1025})),
+        ("single", serde_json::json!({"limit": 5, "after": [3], "through": [9], "shape": shape})),
+        ("single", serde_json::json!({"limit": 5, "after": [9], "through": [3], "shape": shape})),
+        ("single", serde_json::json!({"limit": 5, "after": [3], "through": [3, 4], "shape": shape})),
+        (
+            "single",
+            serde_json::json!({"limit": 5, "after": [{"uuid": "00000000-0000-0000-0000-00000000000a"}], "through": [{"uuid": "00000000-0000-0000-0000-00000000000b"}], "shape": shape}),
+        ),
+        ("ubig", serde_json::json!({"limit": 5, "after": [{"unsigned": "3"}], "through": [{"unsigned": "9"}], "shape": shape})),
+        ("texts", serde_json::json!({"limit": 5, "after": [1], "through": [2], "shape": shape})),
+        ("mixed", serde_json::json!({"limit": 5, "after": [1], "through": [2], "shape": shape})),
+    ] {
+        run("native-data-scan", serde_json::json!({"object": table(name), "native_data_scan": input}));
+    }
+    for name in ["mixed", "zero", "texts", "nokey"] {
+        run("native-data-probe", serde_json::json!({"object": table(name), "native_data_probe": {"layout_revision": "0".repeat(64), "keys": [[1]]}}));
+    }
+    // A changed table makes the next page stale.
+    let first = run("native-data-scan", serde_json::json!({"object": table("single"), "native_data_scan": {"limit": 5}})).unwrap();
+    let page = &first["native_data_scan"];
+    server.sql("ALTER TABLE app.single ADD COLUMN extra int");
+    let stale = run(
+        "native-data-scan",
+        serde_json::json!({"object": table("single"),
+        "native_data_scan": {"limit": 5, "after": page["rows"][4]["key"], "through": page["through"], "shape": page["shape"]}}),
+    )
+    .unwrap();
+    assert_eq!(stale["native_data_issue"]["code"], "stale", "{stale}");
+}
+
+#[test]
+fn mysql_data_scans_match_the_go_driver() {
+    data_scans_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_data_scans_match_the_go_driver() {
+    data_scans_match(Flavor::MariaDb);
+}

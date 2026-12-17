@@ -42,7 +42,8 @@ fn base_type(data_type: &str) -> String {
 
 /// `mysqlNativeDataInventory`: the table's columns and primary key, after checking it is a visible InnoDB table
 /// whose columns the catalog shows in full.
-pub(crate) async fn inventory(conn: &mut Conn, object: &Object) -> Result<(Vec<CatalogColumn>, Vec<String>), DataIssue> {
+/// With `ordered`, the primary key must also be a BTREE index in one direction, as a key-order scan needs.
+pub(crate) async fn inventory(conn: &mut Conn, object: &Object, ordered: bool) -> Result<(Vec<CatalogColumn>, Vec<String>), DataIssue> {
     catalog::require_visible(conn, object).await.map_err(unavailable)?;
     // `inspectExportProjection`: the projection takes the table's read lock, then the identity is checked again.
     let rows = conn.query(&format!("SELECT * FROM {} LIMIT 0", catalog::qualified(object))).await.map_err(unavailable)?;
@@ -83,7 +84,7 @@ pub(crate) async fn inventory(conn: &mut Conn, object: &Object) -> Result<(Vec<C
         return Err(DataIssue::Limit);
     }
     verify_columns(conn, object, &columns).await.map_err(unavailable)?;
-    let key = crate::mysql_schema::exact_primary_key(conn, object).await.map_err(|_| DataIssue::UnsupportedKey)?;
+    let key = crate::mysql_schema::primary_key(conn, object, ordered).await.map_err(|_| DataIssue::UnsupportedKey)?;
     Ok((columns, key))
 }
 
@@ -231,8 +232,9 @@ async fn collect_rows(conn: &mut Conn, object: &Object, columns: &[DataColumn], 
 }
 
 /// `nativeDataLayout` for MySQL: a digest of the connection, the table's identity, its creation time and definition
-/// without the `AUTO_INCREMENT` counter, and the columns, or `None` when the shape cannot be read.
-pub(crate) async fn layout(conn: &mut Conn, source: &Source, object: &Object, columns: &[DataColumn]) -> Option<String> {
+/// without the `AUTO_INCREMENT` counter, and the columns. An unreadable shape is `target_unavailable` and an oversized
+/// one `limit`.
+pub(crate) async fn layout(conn: &mut Conn, source: &Source, object: &Object, columns: &[DataColumn]) -> Result<String, DataIssue> {
     let arguments = [object.schema.as_str(), object.name.as_str(), object.schema.as_str(), object.name.as_str()];
     let created = catalog::row(
         conn,
@@ -241,14 +243,14 @@ pub(crate) async fn layout(conn: &mut Conn, source: &Source, object: &Object, co
         &arguments,
     )
     .await
-    .ok()?;
+    .map_err(unavailable)?;
     let physical = created[0].clone();
-    let (ansi_quotes, escape) = catalog::ddl_mode(conn).await.ok()?;
-    let ddl = catalog::create_table(conn, object).await.ok()?;
+    let (ansi_quotes, escape) = catalog::ddl_mode(conn).await.map_err(unavailable)?;
+    let ddl = catalog::create_table(conn, object).await.map_err(unavailable)?;
     if ddl.len() > catalog::DDL_BYTE_LIMIT {
-        return None;
+        return Err(DataIssue::Limit);
     }
-    let definition = crate::mysql_schema::without_auto_increment(&ddl, ansi_quotes, escape)?;
+    let definition = crate::mysql_schema::without_auto_increment(&ddl, ansi_quotes, escape).ok_or(DataIssue::TargetUnavailable)?;
     data::layout_digest(source, object, physical, &definition, columns)
 }
 
@@ -302,7 +304,7 @@ pub async fn data_snapshot(source: &Source, object: &Object) -> Result<Snapshot,
     let deadline = std::time::Instant::now() + BUDGET;
     crate::mysql::run_conn(source, BUDGET, deadline, false, async |conn: &mut Conn| {
         catalog::begin_read_only(conn).await.map_err(|error| if error == Error::Timeout { DataIssue::Cancelled } else { DataIssue::TargetUnavailable })?;
-        let (catalog_columns, key) = inventory(conn, object).await?;
+        let (catalog_columns, key) = inventory(conn, object, false).await?;
         let (columns, primary) = data::data_columns(&catalog_columns, &key, true)?;
         let rows = collect_rows(conn, object, &columns, &primary).await?;
         let mut snapshot = Snapshot { layout_revision: String::new(), columns, rows, deletion_supported: false };

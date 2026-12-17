@@ -629,18 +629,19 @@ pub(crate) struct NullString {
     pub(crate) Valid: bool,
 }
 
-/// `nativeDataLayout`: a digest of the connection, the relation's identity, its catalog shape and the columns, or
-/// `None` when the shape cannot be read.
-pub(crate) async fn layout(client: &Client, source: &Source, object: &Object, columns: &[DataColumn]) -> Option<String> {
-    let (_, rows) = raw_rows(client, LAYOUT, &[&object.schema, &object.name]).await.ok()?;
-    let row = rows.first()?;
-    layout_digest(source, object, text(row, 0), &text(row, 1)?, columns)
+/// `nativeDataLayout`: a digest of the connection, the relation's identity, its catalog shape and the columns.
+/// An unreadable shape is `target_unavailable` and an oversized one `limit`, the issues callers keep.
+pub(crate) async fn layout(client: &Client, source: &Source, object: &Object, columns: &[DataColumn]) -> Result<String, DataIssue> {
+    let (_, rows) = raw_rows(client, LAYOUT, &[&object.schema, &object.name]).await.map_err(unavailable)?;
+    let row = rows.first().ok_or(DataIssue::TargetUnavailable)?;
+    let definition = text(row, 1).ok_or(DataIssue::TargetUnavailable)?;
+    layout_digest(source, object, text(row, 0), &definition, columns)
 }
 
 /// The digest of a relation's layout, from its physical identity and catalog shape.
-pub(crate) fn layout_digest(source: &Source, object: &Object, physical: Option<String>, definition: &str, columns: &[DataColumn]) -> Option<String> {
+pub(crate) fn layout_digest(source: &Source, object: &Object, physical: Option<String>, definition: &str, columns: &[DataColumn]) -> Result<String, DataIssue> {
     if definition.len() > 1 << 20 {
-        return None;
+        return Err(DataIssue::Limit);
     }
     #[derive(Serialize)]
     #[allow(non_snake_case)]
@@ -658,8 +659,8 @@ pub(crate) fn layout_digest(source: &Source, object: &Object, physical: Option<S
         Definition: definition,
         Columns: columns,
     })
-    .ok()?;
-    Some(Sha256::digest(encoded.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
+    .map_err(|_| DataIssue::Failed)?;
+    Ok(Sha256::digest(encoded.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// The relation's physical identity and catalog shape (`nativeDataLayout`).

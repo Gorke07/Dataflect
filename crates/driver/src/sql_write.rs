@@ -776,7 +776,7 @@ async fn transaction(
     let (identity, fields) = lock_target(client, object, apply).await?;
     let (catalog, key) = crate::data::inventory(client, object).await.map_err(target_issue)?;
     let (columns, primary) = crate::data::data_columns(&catalog, &key, false).map_err(target_issue)?;
-    let layout = crate::data::layout(client, source, object, &columns).await.ok_or(Stop::UnsupportedTarget)?;
+    let layout = crate::data::layout(client, source, object, &columns).await.map_err(|_| Stop::UnsupportedTarget)?;
     let compiled = compile(statement, &fields, &columns, &primary)?;
     guard_effects(client, statement, &fields).await?;
     let mut preimages = preimages(client, object, &columns, &primary, &compiled).await?;

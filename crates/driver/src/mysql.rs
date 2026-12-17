@@ -826,6 +826,7 @@ impl Conn {
             let mut types = Vec::with_capacity(arguments.len() * 2);
             let mut values = Vec::new();
             for (index, argument) in arguments.iter().enumerate() {
+                let mut flags = 0;
                 let field = match argument {
                     Typed::Null => {
                         mask[index / 8] |= 1 << (index & 7);
@@ -833,6 +834,11 @@ impl Conn {
                     }
                     Typed::Integer(number) => {
                         values.extend_from_slice(&number.to_le_bytes());
+                        field::LONG_LONG
+                    }
+                    Typed::Unsigned(number) => {
+                        values.extend_from_slice(&number.to_le_bytes());
+                        flags = 0x80;
                         field::LONG_LONG
                     }
                     Typed::Real(number) => {
@@ -849,7 +855,7 @@ impl Conn {
                         field::STRING
                     }
                 };
-                types.extend_from_slice(&[field, 0]);
+                types.extend_from_slice(&[field, flags]);
             }
             data.extend_from_slice(&mask);
             data.push(1);

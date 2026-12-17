@@ -327,16 +327,28 @@ async fn verify_table(
 
 /// `mysqlReadExactPrimaryKey`: the primary key's columns in key order, from `SHOW INDEX`.
 pub(crate) async fn exact_primary_key(conn: &mut Conn, object: &Object) -> Result<Vec<String>, SchemaError> {
+    primary_key(conn, object, false).await
+}
+
+/// `mysqlReadPrimaryKey`: the primary key's columns in key order; when `ordered`, only a BTREE key whose columns all
+/// run in one direction, so its order is the order of the key values.
+pub(crate) async fn primary_key(conn: &mut Conn, object: &Object, ordered: bool) -> Result<Vec<String>, SchemaError> {
     let invalid = || SchemaError::new("The table returned incomplete primary key metadata.");
     let mut rows = conn.query(&format!("SHOW INDEX FROM {} WHERE Key_name = 'PRIMARY'", catalog::qualified(object))).await?;
     let find = |name: &str| rows.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name));
     let (name_column, sequence_column) = (find("Column_name"), find("Seq_in_index"));
+    let (direction_column, type_column) = (find("Collation"), find("Index_type"));
     let mut found = Vec::new();
     while let Some(row) = rows.next().await? {
         found.push(row);
     }
     rows.close().await?;
     let (Some(name_column), Some(sequence_column)) = (name_column, sequence_column) else { return Err(invalid()) };
+    if ordered && (direction_column.is_none() || type_column.is_none()) {
+        return Err(invalid());
+    }
+    let text = |row: &[Option<Vec<u8>>], column: Option<usize>| column.and_then(|column| row[column].clone()).unwrap_or_default();
+    let mut first_direction: Option<Vec<u8>> = None;
     let mut ordinals: BTreeMap<i64, String> = BTreeMap::new();
     let mut seen = HashSet::new();
     for row in found {
@@ -348,6 +360,16 @@ pub(crate) async fn exact_primary_key(conn: &mut Conn, object: &Object) -> Resul
         let Some(name) = name.filter(|name| valid_name(name)) else { return Err(invalid()) };
         if ordinals.contains_key(&sequence) || !(1..=2048).contains(&sequence) || seen.contains(&name) {
             return Err(invalid());
+        }
+        if ordered {
+            let direction = text(&row, direction_column);
+            if text(&row, type_column) != b"BTREE"
+                || (direction != b"A" && direction != b"D")
+                || first_direction.as_ref().is_some_and(|first| *first != direction)
+            {
+                return Err(invalid());
+            }
+            first_direction = Some(direction);
         }
         seen.insert(name.clone());
         ordinals.insert(sequence, name);
@@ -602,7 +624,7 @@ fn type_arguments<'a>(data_type: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// `mysqlAppendTypeNumber`: a number in canonical spelling within the bounds.
-fn type_number(text: &str, lower: i64, upper: i64) -> Option<i64> {
+pub(crate) fn type_number(text: &str, lower: i64, upper: i64) -> Option<i64> {
     let number: i64 = text.parse().ok()?;
     (number >= lower && number <= upper && number.to_string() == text).then_some(number)
 }

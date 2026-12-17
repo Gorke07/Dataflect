@@ -299,7 +299,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `relation-structure`, `object-relationships` | P M S | P, M (salt okunur) |
 | `diagnose-query` | P M S | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der) |
 | `native-query-script` | P M S | P, M (salt okunur) |
-| `native-data-scan`, `native-data-probe` | P M | P (salt okunur) |
+| `native-data-scan`, `native-data-probe` | P M | P, M (salt okunur) |
 | `native-data-transfer` | P M | P |
 | `check-row-edits` | M | — |
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı) |
@@ -406,6 +406,11 @@ biçimler:
   anahtarı, UTC oturumunda ikili protokolle okunan değerlerin parmak izleri (işaretsiz BIGINT, FLOAT'ın 32 bit
   gösterimi, BIT ve ikili sütunlar), `CREATE_TIME` ve `AUTO_INCREMENT=` olmadan tanım ile düzen özeti; silme desteği
   yalnızca MySQL'de ve InnoDB sözlüğünde gelen yabancı anahtar yoksa. Go ile aynı.
+- **MySQL `native-data-scan` ve `native-data-probe`: bitti.** Taramada birincil anahtar tek yönlü bir BTREE olmalı
+  (`SHOW INDEX`, `Collation` A ya da D); anahtar `tinyint`–`bigint` tamsayılar, `bigint unsigned` işaretsiz parça.
+  Sorgular `FORCE INDEX (PRIMARY)` ile; bileşik anahtarda satır karşılaştırması yerine önek eşitlikleri ve son
+  parçada eşitsizlik. İşaretsiz parametre ikili protokolde işaretsiz bayrağıyla gidiyor. Düzen özeti artık `limit`
+  ile okunamayan şekli ayırıyor; yoklama ve aktarım bunu Go gibi koruyor (PostgreSQL için de). Go ile aynı.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

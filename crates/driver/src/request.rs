@@ -238,13 +238,13 @@ impl Request {
                     && (self.operation == "query" || self.sql_cursor.is_none())
             }
             "native-data-scan" => {
-                self.native_postgres()
+                (self.native_postgres() || self.native_mysql())
                     && self.object.is_some()
                     && self.native_data_scan.as_ref().is_some_and(crate::data_scan::ScanInput::decodes)
                     && self.no_other_fields()
             }
             "native-data-probe" => {
-                self.native_postgres()
+                (self.native_postgres() || self.native_mysql())
                     && self.object.is_some()
                     && self.native_data_probe.as_ref().is_some_and(crate::data_scan::ProbeInput::decodes)
                     && self.no_other_fields()

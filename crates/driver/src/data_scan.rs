@@ -1,6 +1,6 @@
-//! `native-data-scan` and `native-data-probe` for PostgreSQL (`native_data_scan.go`, `native_data_probe.go`,
-//! `native_data_key.go`): the rows of a table in primary-key order a page at a time, and the current revision of
-//! chosen rows, both by an integer or UUID primary key with a standard btree index.
+//! `native-data-scan` and `native-data-probe` (`native_data_scan.go`, `native_data_probe.go`, `native_data_key.go`):
+//! the rows of a table in primary-key order a page at a time, and the current revision of chosen rows, both by an
+//! integer primary key with an ordered index; on PostgreSQL the key may also hold UUIDs, on MySQL unsigned integers.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -21,8 +21,8 @@ const OUTPUT_LIMIT: usize = 4 << 20;
 /// The keys a probe may ask for (`nativeDataTransferMaxRows`).
 const MAX_PROBE_KEYS: usize = 50;
 
-/// One part of a primary key (`nativeDataKeyPart`): a signed integer or a canonical UUID. Unsigned parts belong to
-/// MySQL; a request with one is refused here as Go refuses it for PostgreSQL.
+/// One part of a primary key (`nativeDataKeyPart`): a signed integer, a canonical UUID (PostgreSQL) or an unsigned
+/// 64-bit integer (MySQL).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyPart {
     Integer(i64),
@@ -96,9 +96,13 @@ pub(crate) fn same_shape(left: &Key, right: &Key) -> bool {
     left.len() == right.len() && left.iter().zip(right).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b))
 }
 
-/// `supportsEngine` for PostgreSQL: no unsigned part.
-pub(crate) fn postgres_key(key: &Key) -> bool {
-    !key.iter().any(|part| matches!(part, KeyPart::Unsigned(_)))
+/// `supportsEngine`: UUID parts only on PostgreSQL, unsigned ones only on MySQL.
+fn supports(key: &Key, mysql: bool) -> bool {
+    key.iter().all(|part| match part {
+        KeyPart::Uuid(_) => !mysql,
+        KeyPart::Unsigned(_) => mysql,
+        KeyPart::Integer(_) => true,
+    })
 }
 
 /// `compareNativeDataKeys`: part by part, then by length.
@@ -148,13 +152,57 @@ pub(crate) fn identity(key: &Key) -> String {
 /// The range a key column's values take (`nativeDataKeyBounds`).
 #[derive(Clone, Copy)]
 pub(crate) enum Bound {
-    Integer { min: i64, max: i64 },
+    Integer {
+        min: i64,
+        max: i64,
+    },
     Uuid,
+    /// MySQL's `bigint unsigned`, whose values are unsigned key parts.
+    Unsigned,
 }
 
-/// `nativeDataKeyFields` for PostgreSQL: the key's column names and ranges, for a key of `smallint`, `integer`,
-/// `bigint` or `uuid` columns.
+/// `nativeDataScanKeyBounds` for MySQL: the range of an integer column spelled `tinyint` to `bigint`, with an optional
+/// display width and `unsigned`.
+fn mysql_bound(field: &DataColumn) -> Option<Bound> {
+    if field.kind != "integer" {
+        return None;
+    }
+    let (spelling, unsigned) = match field.data_type.strip_suffix(" unsigned") {
+        Some(spelling) => (spelling, true),
+        None => (field.data_type.as_str(), false),
+    };
+    let spelling = match spelling.split_once('(') {
+        Some((name, width)) => {
+            crate::mysql_schema::type_number(width.strip_suffix(')')?, 1, 255)?;
+            name
+        }
+        None => spelling,
+    };
+    let bits = match spelling {
+        "tinyint" => 8,
+        "smallint" => 16,
+        "mediumint" => 24,
+        "int" => 32,
+        "bigint" => 64,
+        _ => return None,
+    };
+    Some(match (unsigned, bits) {
+        (true, 64) => Bound::Unsigned,
+        (true, _) => Bound::Integer { min: 0, max: (1 << bits) - 1 },
+        (false, _) => {
+            let max = i64::MAX >> (64 - bits);
+            Bound::Integer { min: -max - 1, max }
+        }
+    })
+}
+
+/// `nativeDataKeyFields`: the key's column names and ranges. PostgreSQL keys are `smallint`, `integer`, `bigint` or
+/// `uuid` columns; MySQL keys are integer columns.
 pub(crate) fn key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
+    engine_key_fields(columns, primary, false)
+}
+
+fn engine_key_fields(columns: &[DataColumn], primary: &[usize], mysql: bool) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
     if primary.is_empty() || primary.len() > MAX_KEY_PARTS {
         return Err(DataIssue::UnsupportedKey);
     }
@@ -163,6 +211,10 @@ pub(crate) fn key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(V
     for &position in primary {
         let field = &columns[position];
         names.push(field.name.clone());
+        if mysql {
+            bounds.push(mysql_bound(field).ok_or(DataIssue::UnsupportedKey)?);
+            continue;
+        }
         bounds.push(match (field.kind, field.data_type.as_str()) {
             ("uuid", "uuid") => Bound::Uuid,
             ("integer", "smallint") => Bound::Integer { min: i64::from(i16::MIN), max: i64::from(i16::MAX) },
@@ -180,6 +232,7 @@ pub(crate) fn fits(key: &Key, bounds: &[Bound]) -> bool {
         && key.iter().zip(bounds).all(|(part, bound)| match (part, bound) {
             (KeyPart::Uuid(uuid), Bound::Uuid) => canonical_uuid(uuid),
             (KeyPart::Integer(number), Bound::Integer { min, max }) => min <= number && number <= max,
+            (KeyPart::Unsigned(_), Bound::Unsigned) => true,
             _ => false,
         })
 }
@@ -190,6 +243,19 @@ fn read_part(value: Option<String>, bound: Bound) -> Option<KeyPart> {
     match bound {
         Bound::Uuid => canonical_uuid(&value).then_some(KeyPart::Uuid(value)),
         Bound::Integer { min, max } => value.parse::<i64>().ok().filter(|number| min <= *number && *number <= max).map(KeyPart::Integer),
+        Bound::Unsigned => value.parse::<u64>().ok().map(KeyPart::Unsigned),
+    }
+}
+
+/// `nativeDataReadKeyPart` for a value of MySQL's binary protocol: an integer, or the text go-sql-driver gives an
+/// unsigned value beyond `int64`.
+fn read_value_part(value: &crate::mysql::Value, bound: Bound) -> Option<KeyPart> {
+    use crate::mysql::Value;
+    match (value, bound) {
+        (Value::Int(number), Bound::Integer { min, max }) => (min <= *number && *number <= max).then_some(KeyPart::Integer(*number)),
+        (Value::Int(number), Bound::Unsigned) => u64::try_from(*number).ok().map(KeyPart::Unsigned),
+        (Value::Bytes(bytes), _) => read_part(String::from_utf8(bytes.clone()).ok(), bound),
+        _ => None,
     }
 }
 
@@ -220,46 +286,80 @@ pub(crate) async fn verify_index(client: &Client, object: &Object, parts: usize)
     }
 }
 
-/// Bind parameters numbered as `dataBindings` numbers them.
-#[derive(Default)]
+/// Bind parameters as `dataBindings` adds them: numbered text for PostgreSQL, typed `?` values for MySQL.
 struct Binds {
-    values: Vec<String>,
+    mysql: bool,
+    text: Vec<String>,
+    typed: Vec<crate::parameters::Typed>,
 }
 
 impl Binds {
-    fn add(&mut self, value: String) -> String {
-        self.values.push(value);
-        format!("${}", self.values.len())
+    fn new(mysql: bool) -> Self {
+        Self { mysql, text: Vec::new(), typed: Vec::new() }
     }
 
-    /// `bind` for a key part: a UUID stays a text parameter cast at the column, so the index is used.
+    fn add(&mut self, text: String, typed: crate::parameters::Typed) -> String {
+        if self.mysql {
+            self.typed.push(typed);
+            return "?".into();
+        }
+        self.text.push(text);
+        format!("${}", self.text.len())
+    }
+
+    fn integer(&mut self, number: i64) -> String {
+        self.add(number.to_string(), crate::parameters::Typed::Integer(number))
+    }
+
+    /// `bind` for a key part: a UUID stays a text parameter cast at the column, so the index is used; an unsigned
+    /// part keeps the binary protocol's unsigned flag.
     fn part(&mut self, part: &KeyPart) -> String {
+        use crate::parameters::Typed;
         match part {
-            KeyPart::Uuid(uuid) => format!("{}::pg_catalog.text::pg_catalog.uuid", self.add(uuid.clone())),
-            KeyPart::Integer(number) => self.add(number.to_string()),
-            KeyPart::Unsigned(number) => self.add(number.to_string()),
+            KeyPart::Uuid(uuid) => format!("{}::pg_catalog.text::pg_catalog.uuid", self.add(uuid.clone(), Typed::Text(uuid.clone()))),
+            KeyPart::Integer(number) => self.integer(*number),
+            KeyPart::Unsigned(number) => self.add(number.to_string(), Typed::Unsigned(*number)),
         }
     }
 
     fn params(&self) -> Vec<Option<&str>> {
-        self.values.iter().map(|value| Some(value.as_str())).collect()
+        self.text.iter().map(|value| Some(value.as_str())).collect()
     }
 }
 
-/// `nativeDataScanBound` for PostgreSQL: a row comparison for a composite key.
-fn scan_bound(binds: &mut Binds, keys: &[String], values: &Key, operator: &str) -> String {
+/// `nativeDataScanBound`: the keys past `values` by `compare`, and by `last` at the final part. PostgreSQL compares
+/// rows; MySQL and MariaDB use the primary index fully only for prefix equalities ending in one inequality.
+fn scan_bound(binds: &mut Binds, keys: &[String], values: &Key, compare: &str, last: &str) -> String {
     if keys.len() == 1 {
-        return format!("{}{operator}{}", keys[0], binds.part(&values[0]));
+        return format!("{}{last}{}", keys[0], binds.part(&values[0]));
     }
-    let params: Vec<String> = values.iter().map(|part| binds.part(part)).collect();
-    format!("({}){operator}({})", keys.join(","), params.join(","))
+    if !binds.mysql {
+        let params: Vec<String> = values.iter().map(|part| binds.part(part)).collect();
+        return format!("({}){last}({})", keys.join(","), params.join(","));
+    }
+    let mut terms = Vec::with_capacity(keys.len());
+    for (index, name) in keys.iter().enumerate() {
+        let mut prefix: Vec<String> = (0..index).map(|earlier| format!("{}={}", keys[earlier], binds.part(&values[earlier]))).collect();
+        let operator = if index == keys.len() - 1 { last } else { compare };
+        prefix.push(format!("{name}{operator}{}", binds.part(&values[index])));
+        terms.push(format!("({})", prefix.join(" AND ")));
+    }
+    format!("({})", terms.join(" OR "))
 }
 
-/// `nativeDataKeyLookup` for PostgreSQL: the rows with the given keys, at most one more than asked for, and the
-/// statement's parameters.
-pub(crate) fn key_lookup(object: &Object, columns: &[DataColumn], names: &[String], selected: &[Key], lock: bool) -> (String, Vec<String>) {
-    let keys: Vec<String> = names.iter().map(|name| data::quote(name)).collect();
-    let mut binds = Binds::default();
+/// The engine's `nativeDataSelect`, and on MySQL the primary index the key order needs (`nativeMySQLScanIndex`).
+fn select(mysql: bool, object: &Object, columns: &[DataColumn]) -> String {
+    if mysql { format!("{} FORCE INDEX (`PRIMARY`)", crate::mysql_data::select(object, columns)) } else { data::select(object, columns) }
+}
+
+/// The quoted key columns.
+fn quoted(mysql: bool, names: &[String]) -> Vec<String> {
+    names.iter().map(|name| if mysql { crate::mysql::quote(name) } else { data::quote(name) }).collect()
+}
+
+/// `nativeDataKeyLookup`: the rows with the given keys, at most one more than asked for.
+fn lookup_statement(binds: &mut Binds, object: &Object, columns: &[DataColumn], names: &[String], selected: &[Key], lock: bool) -> String {
+    let keys = quoted(binds.mysql, names);
     let matches: Vec<String> = selected
         .iter()
         .map(|key| {
@@ -267,12 +367,30 @@ pub(crate) fn key_lookup(object: &Object, columns: &[DataColumn], names: &[Strin
             format!("({})", parts.join(" AND "))
         })
         .collect();
-    let limit = binds.add((selected.len() + 1).to_string());
-    let mut statement = format!("{} WHERE {} LIMIT {limit}", data::select(object, columns), matches.join(" OR "));
+    let limit = binds.integer(selected.len() as i64 + 1);
+    let mut statement = format!("{} WHERE {} LIMIT {limit}", select(binds.mysql, object, columns), matches.join(" OR "));
     if lock {
         statement.push_str(" FOR UPDATE");
     }
-    (statement, binds.values)
+    statement
+}
+
+/// `nativeDataKeyLookup` for PostgreSQL, and the statement's parameters.
+pub(crate) fn key_lookup(object: &Object, columns: &[DataColumn], names: &[String], selected: &[Key], lock: bool) -> (String, Vec<String>) {
+    let mut binds = Binds::new(false);
+    let statement = lookup_statement(&mut binds, object, columns, names, selected, lock);
+    (statement, binds.text)
+}
+
+/// `nativeDataScanStatement`: the page's rows after `after` through `through` in key order, one more than the page.
+fn scan_statement(binds: &mut Binds, object: &Object, columns: &[DataColumn], keys: &[String], after: Option<&Key>, through: &Key, limit: i64) -> String {
+    let mut conditions = Vec::new();
+    if let Some(after) = after {
+        conditions.push(scan_bound(binds, keys, after, ">", ">"));
+    }
+    conditions.push(scan_bound(binds, keys, through, "<", "<="));
+    let limit = binds.integer(limit + 1);
+    format!("{} WHERE {} ORDER BY {} LIMIT {limit}", select(binds.mysql, object, columns), conditions.join(" AND "), keys.join(","))
 }
 
 /// The scan request (`nativeDataScanRequest`): the page size, and after the first page the range still to read and
@@ -303,14 +421,14 @@ impl ScanInput {
     }
 
     /// `validNativeDataScan` for the scan's own fields.
-    fn valid(&self) -> bool {
+    fn valid(&self, mysql: bool) -> bool {
         if !(1..=MAX_PAGE_ROWS).contains(&self.limit) {
             return false;
         }
         match (&self.after, &self.through, &self.shape) {
             (None, None, None) => true,
             (Some(after), Some(through), Some(shape)) => {
-                same_shape(after, through) && postgres_key(after) && compare(after, through) == Ordering::Less && valid_digest(shape)
+                same_shape(after, through) && supports(after, mysql) && compare(after, through) == Ordering::Less && valid_digest(shape)
             }
             _ => false,
         }
@@ -356,91 +474,174 @@ fn shape(source: &Source, object: &Object, columns: &[DataColumn]) -> Result<Str
     Ok(sha2::Sha256::digest(encoded.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// `native-data-scan` for a table of a read-only PostgreSQL connection.
+/// The page as the walk fills it: each key must follow the last and stay within `through`, and one row past the
+/// page only marks that more follow.
+struct PageFill<'a> {
+    page: &'a mut Scan,
+    last: Option<Key>,
+    through: Key,
+    size: usize,
+}
+
+impl PageFill<'_> {
+    fn accept(&mut self, key: Key, revision: String) -> Result<(), DataIssue> {
+        if self.last.as_ref().is_some_and(|last| compare(last, &key) != Ordering::Less)
+            || compare(&key, &self.through) == Ordering::Greater
+            || self.page.has_more
+        {
+            return Err(DataIssue::UnsupportedKey);
+        }
+        self.last = Some(key.clone());
+        if self.page.rows.len() == self.size {
+            self.page.has_more = true;
+        } else {
+            self.page.rows.push(ScanRow { key, revision });
+        }
+        Ok(())
+    }
+}
+
+/// The first page of a table that fits on it must end at the high-water key it was read through.
+fn first_page_complete(input: &ScanInput, page: &Scan) -> Result<(), DataIssue> {
+    if input.after.is_none()
+        && let Some(through) = &page.through
+        && !page.has_more
+        && page.rows.last().is_none_or(|row| row.key != *through)
+    {
+        return Err(DataIssue::UnsupportedKey);
+    }
+    Ok(())
+}
+
+/// The range to read: from the table's high-water key for a first page, else the request's, which must fit the key.
+fn checked_range(input: &ScanInput, high_water: Option<Key>, bounds: &[Bound]) -> Result<Option<Key>, DataIssue> {
+    match &input.after {
+        None => {
+            if high_water.as_ref().is_some_and(|through| !fits(through, bounds)) {
+                return Err(DataIssue::UnsupportedKey);
+            }
+            Ok(high_water)
+        }
+        Some(after) => {
+            if !fits(after, bounds) || !input.through.as_ref().is_some_and(|through| fits(through, bounds)) {
+                return Err(DataIssue::InvalidRequest);
+            }
+            Ok(input.through.clone())
+        }
+    }
+}
+
+/// The inventory of a continued scan whose table no longer has a usable key or types is `stale`.
+fn scan_inventory_issue(input: &ScanInput, issue: DataIssue) -> DataIssue {
+    match issue {
+        DataIssue::UnsupportedKey | DataIssue::UnsupportedType | DataIssue::Limit if input.shape.is_some() => DataIssue::Stale,
+        issue => issue,
+    }
+}
+
+/// `native-data-scan` for a table of a read-only PostgreSQL or MySQL connection.
 pub async fn scan(source: &Source, object: &Object, input: &ScanInput) -> Result<Scan, DataIssue> {
-    if !valid_table(object) || !input.valid() {
+    let mysql = source.engine == "mysql";
+    if !valid_table(object) || !input.valid(mysql) {
         return Err(DataIssue::InvalidRequest);
     }
+    let page = if mysql { scan_mysql(source, object, input).await? } else { scan_postgres(source, object, input).await? };
+    if crate::json::go_encoded_len(&ScanReply { native_data_scan: &page }) > OUTPUT_LIMIT {
+        return Err(DataIssue::Limit);
+    }
+    Ok(page)
+}
+
+async fn scan_postgres(source: &Source, object: &Object, input: &ScanInput) -> Result<Scan, DataIssue> {
     postgres::settings(source).map_err(|_| DataIssue::TargetUnavailable)?;
-    let page = postgres::with_session(source, data::BUDGET, async |session| {
+    postgres::with_session(source, data::BUDGET, async |session| {
         let client = &session.client;
         client.batch_execute("begin isolation level repeatable read read only").await.map_err(data::unavailable)?;
-        let continuing = input.shape.is_some();
-        let (columns, primary) = match data::inventory(client, object).await.and_then(|(catalog, key)| data::data_columns(&catalog, &key, false)) {
-            Ok(inventory) => inventory,
-            Err(DataIssue::UnsupportedKey | DataIssue::UnsupportedType | DataIssue::Limit) if continuing => return Err(DataIssue::Stale),
-            Err(issue) => return Err(issue),
-        };
+        let (columns, primary) = data::inventory(client, object)
+            .await
+            .and_then(|(catalog, key)| data::data_columns(&catalog, &key, false))
+            .map_err(|issue| scan_inventory_issue(input, issue))?;
         let shape = shape(source, object, &columns)?;
         if input.shape.as_ref().is_some_and(|expected| *expected != shape) {
             return Err(DataIssue::Stale);
         }
         let (names, bounds) = key_fields(&columns, &primary)?;
         verify_index(client, object, names.len()).await?;
-        let keys: Vec<String> = names.iter().map(|name| data::quote(name)).collect();
-        let mut page =
-            Scan { columns: columns.clone(), shape, layout_revision: String::new(), through: input.through.clone(), has_more: false, rows: Vec::new() };
-        match &input.after {
-            None => {
-                page.through = high_water(client, object, &keys, &bounds).await?;
-                if page.through.as_ref().is_some_and(|through| !fits(through, &bounds)) {
-                    return Err(DataIssue::UnsupportedKey);
-                }
-            }
-            Some(after) => {
-                if !fits(after, &bounds) || !input.through.as_ref().is_some_and(|through| fits(through, &bounds)) {
-                    return Err(DataIssue::InvalidRequest);
-                }
-            }
-        }
-        if let Some(through) = page.through.clone() {
-            let mut binds = Binds::default();
-            let mut conditions = Vec::new();
-            if let Some(after) = &input.after {
-                conditions.push(scan_bound(&mut binds, &keys, after, ">"));
-            }
-            conditions.push(scan_bound(&mut binds, &keys, &through, "<="));
-            let limit = binds.add((input.limit + 1).to_string());
-            let statement = format!("{} WHERE {} ORDER BY {} LIMIT {limit}", data::select(object, &columns), conditions.join(" AND "), keys.join(","));
-            let mut last = input.after.clone();
-            let page_size = usize::try_from(input.limit).unwrap_or_default();
-            let (rows, has_more) = (&mut page.rows, &mut page.has_more);
+        let keys = quoted(false, &names);
+        let high_water = if input.after.is_none() { high_water(client, object, &keys, &bounds).await? } else { None };
+        let through = checked_range(input, high_water, &bounds)?;
+        let mut page = Scan { columns: columns.clone(), shape, layout_revision: String::new(), through: through.clone(), has_more: false, rows: Vec::new() };
+        if let Some(through) = through {
+            let mut binds = Binds::new(false);
+            let statement = scan_statement(&mut binds, object, &columns, &keys, input.after.as_ref(), &through, input.limit);
+            let size = usize::try_from(input.limit).unwrap_or_default();
+            let mut fill = PageFill { page: &mut page, last: input.after.clone(), through, size };
             data::walk(client, &statement, &binds.params(), &columns, &primary, &mut |_, row, values| {
                 let mut key = Vec::with_capacity(primary.len());
                 for (index, &position) in primary.iter().enumerate() {
                     key.push(read_part(data::text(values, position), bounds[index]).ok_or(DataIssue::UnsupportedKey)?);
                 }
-                if last.as_ref().is_some_and(|last| compare(last, &key) != Ordering::Less) || compare(&key, &through) == Ordering::Greater || *has_more {
-                    return Err(DataIssue::UnsupportedKey);
-                }
-                last = Some(key.clone());
-                if rows.len() == page_size {
-                    *has_more = true;
-                } else {
-                    rows.push(ScanRow { key, revision: row.revision });
-                }
-                Ok(())
+                fill.accept(key, row.revision)
             })
             .await?;
         }
+        first_page_complete(input, &page)?;
         if input.after.is_none() {
-            if let Some(through) = &page.through
-                && !page.has_more
-                && page.rows.last().is_none_or(|row| row.key != *through)
-            {
-                return Err(DataIssue::UnsupportedKey);
-            }
             // Optional evidence for a later transfer, from the same snapshot; unreadable metadata leaves it out.
             page.layout_revision = data::layout(client, source, object, &columns).await.unwrap_or_default();
         }
         client.batch_execute("rollback").await.map_err(|_| DataIssue::Failed)?;
         Ok(page)
     })
-    .await?;
-    if crate::json::go_encoded_len(&ScanReply { native_data_scan: &page }) > OUTPUT_LIMIT {
-        return Err(DataIssue::Limit);
-    }
-    Ok(page)
+    .await
+}
+
+async fn scan_mysql(source: &Source, object: &Object, input: &ScanInput) -> Result<Scan, DataIssue> {
+    use crate::mysql::Conn;
+    let deadline = std::time::Instant::now() + data::BUDGET;
+    crate::mysql::run_conn(source, data::BUDGET, deadline, true, async |conn: &mut Conn| {
+        crate::mysql_catalog::begin_read_only(conn).await.map_err(begin_issue)?;
+        // The inventory reads the ordered primary key the range proof needs, under the same metadata lock.
+        let (columns, primary) = crate::mysql_data::inventory(conn, object, true)
+            .await
+            .and_then(|(catalog, key)| data::data_columns(&catalog, &key, true))
+            .map_err(|issue| scan_inventory_issue(input, issue))?;
+        let shape = shape(source, object, &columns)?;
+        if input.shape.as_ref().is_some_and(|expected| *expected != shape) {
+            return Err(DataIssue::Stale);
+        }
+        let (names, bounds) = engine_key_fields(&columns, &primary, true)?;
+        let keys = quoted(true, &names);
+        let high_water = if input.after.is_none() { mysql_high_water(conn, object, &keys, &bounds).await? } else { None };
+        let through = checked_range(input, high_water, &bounds)?;
+        let mut page = Scan { columns: columns.clone(), shape, layout_revision: String::new(), through: through.clone(), has_more: false, rows: Vec::new() };
+        if let Some(through) = through {
+            let mut binds = Binds::new(true);
+            let statement = scan_statement(&mut binds, object, &columns, &keys, input.after.as_ref(), &through, input.limit);
+            let size = usize::try_from(input.limit).unwrap_or_default();
+            let mut fill = PageFill { page: &mut page, last: input.after.clone(), through, size };
+            crate::mysql_data::walk(conn, &statement, &binds.typed, &columns, &primary, &mut |_, row, values| {
+                let mut key = Vec::with_capacity(primary.len());
+                for (index, &position) in primary.iter().enumerate() {
+                    key.push(read_value_part(&values[position], bounds[index]).ok_or(DataIssue::UnsupportedKey)?);
+                }
+                fill.accept(key, row.revision)
+            })
+            .await?;
+        }
+        first_page_complete(input, &page)?;
+        if input.after.is_none() {
+            page.layout_revision = crate::mysql_data::layout(conn, source, object, &columns).await.unwrap_or_default();
+        }
+        conn.exec("ROLLBACK").await.map_err(DataIssue::from)?;
+        Ok(page)
+    })
+    .await
+}
+
+/// A failure to begin the transaction is `target_unavailable`, unless the budget ran out.
+fn begin_issue(error: crate::mysql::Error) -> DataIssue {
+    if error == crate::mysql::Error::Timeout { DataIssue::Cancelled } else { DataIssue::TargetUnavailable }
 }
 
 /// `nativeDataScanHighWater`: the last key in index order, or none for an empty table.
@@ -452,6 +653,20 @@ async fn high_water(client: &Client, object: &Object, keys: &[String], bounds: &
     let mut key = Vec::with_capacity(bounds.len());
     for (index, &bound) in bounds.iter().enumerate() {
         key.push(read_part(data::text(row, index), bound).ok_or(DataIssue::UnsupportedKey)?);
+    }
+    Ok(Some(key))
+}
+
+/// `nativeDataScanHighWater` for MySQL, through the primary index.
+async fn mysql_high_water(conn: &mut crate::mysql::Conn, object: &Object, keys: &[String], bounds: &[Bound]) -> Result<Option<Key>, DataIssue> {
+    let descending: Vec<String> = keys.iter().map(|key| format!("{key} DESC")).collect();
+    let statement =
+        format!("SELECT {} FROM {} FORCE INDEX (`PRIMARY`) ORDER BY {} LIMIT 1", keys.join(","), crate::mysql_catalog::qualified(object), descending.join(","));
+    let (rows, _) = crate::mysql::catalog_rows(conn, &statement, &[], 1).await.map_err(|_| DataIssue::TargetUnavailable)?;
+    let Some(row) = rows.into_iter().next() else { return Ok(None) };
+    let mut key = Vec::with_capacity(bounds.len());
+    for (value, &bound) in row.into_iter().zip(bounds) {
+        key.push(read_part(value, bound).ok_or(DataIssue::UnsupportedKey)?);
     }
     Ok(Some(key))
 }
@@ -472,12 +687,12 @@ impl ProbeInput {
             && self.keys.iter().all(|key| (1..=MAX_KEY_PARTS).contains(&key.len()))
     }
 
-    /// `nativeDataProbeKeys`: keys of one shape, each once, in the order asked.
-    fn identities(&self) -> Option<Vec<String>> {
+    /// `nativeDataProbeKeys`: keys of one shape the engine supports, each once, in the order asked.
+    fn identities(&self, mysql: bool) -> Option<Vec<String>> {
         let first = self.keys.first()?;
         let mut order = Vec::with_capacity(self.keys.len());
         for key in &self.keys {
-            if !same_shape(key, first) || !postgres_key(key) {
+            if !same_shape(key, first) || !supports(key, mysql) {
                 return None;
             }
             let identity = identity(key);
@@ -496,22 +711,55 @@ pub struct Probe {
     revisions: Vec<Option<String>>,
 }
 
-/// `native-data-probe` for a table of a read-only PostgreSQL connection.
+/// `nativeTransferInventoryIssue` for a probe's layout: an oversized shape stays `limit`.
+fn probe_layout_issue(issue: DataIssue) -> DataIssue {
+    match issue {
+        DataIssue::Limit | DataIssue::Conflict | DataIssue::InvalidRequest | DataIssue::Cancelled => issue,
+        _ => DataIssue::TargetUnavailable,
+    }
+}
+
+/// The inventory of a probed table that no longer has a usable key or types is `stale`.
+fn probe_inventory_issue(issue: DataIssue) -> DataIssue {
+    match issue {
+        DataIssue::UnsupportedKey | DataIssue::UnsupportedType => DataIssue::Stale,
+        issue => issue,
+    }
+}
+
+/// `native-data-probe` for a table of a read-only PostgreSQL or MySQL connection.
 pub async fn probe(source: &Source, object: &Object, input: &ProbeInput) -> Result<Probe, DataIssue> {
-    let order = match input.identities() {
+    let mysql = source.engine == "mysql";
+    let order = match input.identities(mysql) {
         Some(order) if valid_table(object) && valid_digest(&input.layout_revision) => order,
         _ => return Err(DataIssue::InvalidRequest),
     };
+    let mut captured: HashMap<String, String> = HashMap::new();
+    let mut capture = |identity: &str, revision: String| {
+        if !order.iter().any(|wanted| wanted == identity) {
+            return Err(DataIssue::Conflict);
+        }
+        captured.insert(identity.to_owned(), revision);
+        Ok(())
+    };
+    if mysql {
+        probe_mysql(source, object, input, &mut capture).await?;
+    } else {
+        probe_postgres(source, object, input, &mut capture).await?;
+    }
+    Ok(Probe { revisions: order.iter().map(|identity| captured.get(identity).cloned()).collect() })
+}
+
+type Capture<'a> = dyn FnMut(&str, String) -> Result<(), DataIssue> + 'a;
+
+async fn probe_postgres(source: &Source, object: &Object, input: &ProbeInput, capture: &mut Capture<'_>) -> Result<(), DataIssue> {
     postgres::settings(source).map_err(|_| DataIssue::TargetUnavailable)?;
     postgres::with_session(source, data::BUDGET, async |session| {
         let client = &session.client;
         client.batch_execute("begin isolation level repeatable read read only").await.map_err(data::unavailable)?;
-        let (columns, primary) = match data::inventory(client, object).await.and_then(|(catalog, key)| data::data_columns(&catalog, &key, false)) {
-            Ok(inventory) => inventory,
-            Err(DataIssue::UnsupportedKey | DataIssue::UnsupportedType) => return Err(DataIssue::Stale),
-            Err(issue) => return Err(issue),
-        };
-        let layout = data::layout(client, source, object, &columns).await.ok_or(DataIssue::TargetUnavailable)?;
+        let (columns, primary) =
+            data::inventory(client, object).await.and_then(|(catalog, key)| data::data_columns(&catalog, &key, false)).map_err(probe_inventory_issue)?;
+        let layout = data::layout(client, source, object, &columns).await.map_err(probe_layout_issue)?;
         if layout != input.layout_revision {
             return Err(DataIssue::Stale);
         }
@@ -520,19 +768,42 @@ pub async fn probe(source: &Source, object: &Object, input: &ProbeInput) -> Resu
         if !input.keys.iter().all(|key| fits(key, &bounds)) {
             return Err(DataIssue::InvalidRequest);
         }
-        let (statement, params) = key_lookup(object, &columns, &names, &input.keys, false);
-        let params: Vec<Option<&str>> = params.iter().map(|param| Some(param.as_str())).collect();
-        let mut captured: HashMap<String, String> = HashMap::new();
-        data::walk(client, &statement, &params, &columns, &primary, &mut |identity, row, _| {
-            if !order.iter().any(|wanted| wanted == identity) {
-                return Err(DataIssue::Conflict);
-            }
-            captured.insert(identity.to_owned(), row.revision);
-            Ok(())
-        })
-        .await?;
+        let mut binds = Binds::new(false);
+        let statement = lookup_statement(&mut binds, object, &columns, &names, &input.keys, false);
+        data::walk(client, &statement, &binds.params(), &columns, &primary, &mut |identity, row, _| capture(identity, row.revision)).await?;
         client.batch_execute("rollback").await.map_err(|_| DataIssue::Failed)?;
-        Ok(Probe { revisions: order.iter().map(|identity| captured.get(identity).cloned()).collect() })
+        Ok(())
+    })
+    .await
+}
+
+async fn probe_mysql(source: &Source, object: &Object, input: &ProbeInput, capture: &mut Capture<'_>) -> Result<(), DataIssue> {
+    use crate::mysql::Conn;
+    let deadline = std::time::Instant::now() + data::BUDGET;
+    crate::mysql::run_conn(source, data::BUDGET, deadline, true, async |conn: &mut Conn| {
+        crate::mysql_catalog::begin_read_only(conn).await.map_err(begin_issue)?;
+        let (columns, primary) = crate::mysql_data::inventory(conn, object, false)
+            .await
+            .and_then(|(catalog, key)| data::data_columns(&catalog, &key, true))
+            .map_err(probe_inventory_issue)?;
+        let layout = crate::mysql_data::layout(conn, source, object, &columns).await.map_err(probe_layout_issue)?;
+        if layout != input.layout_revision {
+            return Err(DataIssue::Stale);
+        }
+        // `nativeDataIndexedPrimary`: the lookup relies on the primary index being ordered by the key.
+        let (names, bounds) = engine_key_fields(&columns, &primary, true)?;
+        let ordered = crate::mysql_schema::primary_key(conn, object, true).await.map_err(|_| DataIssue::UnsupportedKey)?;
+        if ordered != names {
+            return Err(DataIssue::UnsupportedKey);
+        }
+        if !input.keys.iter().all(|key| fits(key, &bounds)) {
+            return Err(DataIssue::InvalidRequest);
+        }
+        let mut binds = Binds::new(true);
+        let statement = lookup_statement(&mut binds, object, &columns, &names, &input.keys, false);
+        crate::mysql_data::walk(conn, &statement, &binds.typed, &columns, &primary, &mut |identity, row, _| capture(identity, row.revision)).await?;
+        conn.exec("ROLLBACK").await.map_err(DataIssue::from)?;
+        Ok(())
     })
     .await
 }
