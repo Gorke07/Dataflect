@@ -905,3 +905,53 @@ fn mysql_schema_names_match_the_go_driver() {
 fn mariadb_schema_names_match_the_go_driver() {
     schema_names_match(Flavor::MariaDb);
 }
+
+fn relationships_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(
+        "CREATE TABLE app.parents (a int, b int, PRIMARY KEY (a, b));
+         CREATE TABLE app.children (id int PRIMARY KEY, pa int, pb int, up int,
+           CONSTRAINT `to parent` FOREIGN KEY (pa, pb) REFERENCES parents (a, b) ON DELETE CASCADE,
+           CONSTRAINT self FOREIGN KEY (up) REFERENCES children (id));
+         CREATE TABLE app.grandchildren (id int, child int, CONSTRAINT `g``c` FOREIGN KEY (child) REFERENCES children (id) ON UPDATE SET NULL);
+         CREATE TABLE app.lonely (x int);
+         CREATE VIEW app.v AS SELECT id FROM app.children;
+         CREATE USER 'tabled'@'%' IDENTIFIED BY 'secret';
+         GRANT SELECT ON app.children TO 'tabled'@'%'; GRANT SELECT ON app.parents TO 'tabled'@'%';
+         GRANT SELECT (id, child) ON app.grandchildren TO 'tabled'@'%';
+         CREATE USER 'narrow'@'%' IDENTIFIED BY 'secret';
+         GRANT SELECT (id, pa) ON app.children TO 'narrow'@'%'; GRANT SELECT (a) ON app.parents TO 'narrow'@'%';",
+    );
+    let object = |name: &str, kind: &str| serde_json::json!({"schema": "app", "name": name, "kind": kind});
+    let relationships = |user: &str, item: serde_json::Value| {
+        let mut source = server.source();
+        source["user"] = user.into();
+        same_reply("object-relationships", serde_json::json!({"operation": "object-relationships", "source": source, "object": item}))
+    };
+    let Some(children) = relationships("app", object("children", "table")) else { return };
+    assert_eq!(children["snapshot"]["tables"].as_array().map(Vec::len), Some(3), "{children}");
+    for (user, item) in [
+        ("app", object("parents", "table")),
+        ("app", object("grandchildren", "table")),
+        ("app", object("lonely", "table")),
+        ("app", object("v", "view")),
+        ("app", object("missing", "table")),
+        ("tabled", object("children", "table")),
+        ("tabled", object("parents", "table")),
+        ("narrow", object("children", "table")),
+        ("narrow", object("parents", "table")),
+    ] {
+        let answer = relationships(user, item.clone()).unwrap();
+        assert!(answer["snapshot"].is_object() || answer["error"].is_string(), "{user} {item}: {answer}");
+    }
+}
+
+#[test]
+fn mysql_relationships_match_the_go_driver() {
+    relationships_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_relationships_match_the_go_driver() {
+    relationships_match(Flavor::MariaDb);
+}

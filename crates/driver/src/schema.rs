@@ -833,105 +833,216 @@ const RELATIONSHIP_SIZE: &str = "The selected object's relationship metadata exc
 /// `object-relationships` (`readObjectRelationships`): the selected relation and the tables its foreign keys connect
 /// it to, with those keys.
 pub async fn object_relationships(source: &Source, object: &Object) -> Result<Snapshot, SchemaError> {
+    if source.engine == "mysql" {
+        return object_relationships_mysql(source, object).await;
+    }
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
         execute(client, "begin isolation level repeatable read read only").await?;
         execute(client, "SET LOCAL search_path TO pg_catalog").await?;
         require_visible(client, object).await?;
-        let mut snapshot = Snapshot {
-            engine: "postgres",
-            tables: Vec::new(),
-            schema_name: String::new(),
-            namespaces: Vec::new(),
-            scope_complete: None,
-            relationships_limited: false,
-            migration_relation_names: None,
-        };
-        let mut table_indexes: HashMap<(String, String), usize> = HashMap::new();
-        let mut add_table = |snapshot: &mut Snapshot, peer: Object| -> usize {
-            let key = (peer.schema.clone(), peer.name.clone());
-            if let Some(&index) = table_indexes.get(&key) {
-                return index;
-            }
-            snapshot.tables.push(Table {
-                object: peer,
-                columns: Vec::new(),
-                facets: BTreeMap::new(),
-                foreign_keys: Vec::new(),
-                migration_append: None,
-                migration_indexes: None,
-                limitations: Vec::new(),
-            });
-            table_indexes.insert(key, snapshot.tables.len() - 1);
-            snapshot.tables.len() - 1
-        };
-        add_table(&mut snapshot, object.clone());
-        if object.kind != "view" && object.kind != "materialized view" {
+        let mappings = if object.kind != "view" && object.kind != "materialized view" {
             let statement = format!("{} LIMIT {}", sql::RELATIONSHIPS, RELATIONSHIP_MAPPINGS + 1);
-            let (mappings, _) = rows(client, &statement, &[&object.schema, &object.name], usize::MAX).await?;
-            let mut key_indexes: HashMap<(String, String, String), usize> = HashMap::new();
-            let mut metadata = object.schema.len() + object.name.len() + object.kind.len();
-            for (count, row) in mappings.iter().enumerate() {
-                if count + 1 > RELATIONSHIP_MAPPINGS {
-                    return Err(SchemaError::new(format!("Relationship inspection supports up to {RELATIONSHIP_MAPPINGS} foreign-key column mappings.")));
-                }
-                let source = Object { schema: text(&row[0])?, name: text(&row[1])?, kind: text(&row[2])? };
-                let id = text(&row[3])?;
-                let (name, target_schema, target_name, from) = (text(&row[4])?, text(&row[5])?, text(&row[6])?, text(&row[7])?);
-                let to = row[8].clone();
-                let (on_update, on_delete, match_type, target_kind) = (row[9].clone(), row[10].clone(), row[11].clone(), row[12].clone());
-                let ordinal = integer(&row[13])?;
-                let length = |value: &Option<String>| value.as_ref().map_or(0, String::len);
-                metadata += source.schema.len()
-                    + source.name.len()
-                    + source.kind.len()
-                    + id.len()
-                    + name.len()
-                    + target_schema.len()
-                    + target_name.len()
-                    + from.len()
-                    + length(&on_update)
-                    + length(&on_delete)
-                    + length(&match_type)
-                    + length(&target_kind)
-                    + length(&to);
-                if metadata > RELATIONSHIP_BYTES {
-                    return Err(SchemaError::new(RELATIONSHIP_SIZE));
-                }
-                // PostgreSQL always discloses the constraint with its columns; only MySQL may not.
-                let (Some(on_update), Some(on_delete), Some(match_type)) = (on_update, on_delete, match_type) else {
-                    return Err(SchemaError::new(INCOMPLETE_RELATIONSHIP));
-                };
-                if let Some(kind) = target_kind {
-                    add_table(&mut snapshot, Object { schema: target_schema.clone(), name: target_name.clone(), kind });
-                }
-                let source_index = add_table(&mut snapshot, source.clone());
-                let table = &mut snapshot.tables[source_index];
-                let key = (source.schema, source.name, id);
-                let index = match key_indexes.get(&key) {
-                    Some(&index) => index,
-                    None => {
-                        table.foreign_keys.push(ForeignKey { name, target_schema, target_name, columns: Vec::new(), on_update, on_delete, match_type });
-                        key_indexes.insert(key, table.foreign_keys.len() - 1);
-                        table.foreign_keys.len() - 1
-                    }
-                };
-                let pairs = &mut table.foreign_keys[index].columns;
-                if ordinal != pairs.len() as i64 + 1 {
-                    return Err(SchemaError::new(INCOMPLETE_RELATIONSHIP));
-                }
-                pairs.push(ColumnPair { from, to });
-            }
-        }
-        // `checkedRelationshipSnapshot`.
-        if crate::json::go_encode(&snapshot).map_or(true, |encoded| encoded.len() > RELATIONSHIP_BYTES) {
-            return Err(SchemaError::new(RELATIONSHIP_SIZE));
-        }
+            rows(client, &statement, &[&object.schema, &object.name], usize::MAX).await?.0
+        } else {
+            Vec::new()
+        };
+        let snapshot = relationship_snapshot("postgres", object, &mappings)?;
+        checked_relationships(&snapshot)?;
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = client.batch_execute("rollback").await;
         Ok(snapshot)
     })
     .await
+}
+
+/// `readObjectRelationships` for MySQL.
+async fn object_relationships_mysql(source: &Source, object: &Object) -> Result<Snapshot, SchemaError> {
+    use crate::mysql_catalog as catalog;
+    let deadline = std::time::Instant::now() + DEFAULT_OPERATION_TIMEOUT;
+    crate::mysql::run_conn(source, DEFAULT_OPERATION_TIMEOUT, deadline, false, async |conn: &mut crate::mysql::Conn| {
+        catalog::begin_read_only(conn).await?;
+        catalog::require_visible(conn, object).await?;
+        if object.kind == "view" || object.kind == "materialized view" {
+            let snapshot = relationship_snapshot("mysql", object, &[])?;
+            checked_relationships(&snapshot)?;
+            let _ = conn.exec("ROLLBACK").await;
+            return Ok(snapshot);
+        }
+        let statement = format!("{MYSQL_RELATIONSHIPS} LIMIT {}", RELATIONSHIP_MAPPINGS + 1);
+        let arguments = [object.schema.as_str(), object.name.as_str(), object.schema.as_str(), object.name.as_str()];
+        let (mappings, _) = catalog::rows(conn, &statement, &arguments, usize::MAX).await?;
+        let snapshot = relationship_snapshot("mysql", object, &mappings)?;
+        verify_mysql_mappings(conn, &snapshot.tables).await?;
+        checked_relationships(&snapshot)?;
+        let _ = conn.exec("ROLLBACK").await;
+        Ok(snapshot)
+    })
+    .await
+}
+
+const MYSQL_RELATIONSHIPS: &str = "SELECT k.TABLE_SCHEMA,k.TABLE_NAME,'table',k.CONSTRAINT_NAME,k.CONSTRAINT_NAME,
+	p.TABLE_SCHEMA,p.TABLE_NAME,
+	k.COLUMN_NAME,k.REFERENCED_COLUMN_NAME,r.UPDATE_RULE,r.DELETE_RULE,r.MATCH_OPTION,
+	'table',k.ORDINAL_POSITION
+	FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+	JOIN INFORMATION_SCHEMA.TABLES s ON s.TABLE_SCHEMA=k.TABLE_SCHEMA AND s.TABLE_NAME=k.TABLE_NAME
+		AND BINARY s.TABLE_SCHEMA=BINARY k.TABLE_SCHEMA AND BINARY s.TABLE_NAME=BINARY k.TABLE_NAME
+	JOIN INFORMATION_SCHEMA.TABLES p ON p.TABLE_SCHEMA=k.REFERENCED_TABLE_SCHEMA AND p.TABLE_NAME=k.REFERENCED_TABLE_NAME
+		AND BINARY p.TABLE_SCHEMA=BINARY k.REFERENCED_TABLE_SCHEMA AND BINARY p.TABLE_NAME=BINARY k.REFERENCED_TABLE_NAME
+		AND p.TABLE_SCHEMA=DATABASE() AND BINARY p.TABLE_SCHEMA=BINARY k.TABLE_SCHEMA
+		AND p.TABLE_TYPE IN ('BASE TABLE','SYSTEM VERSIONED')
+	LEFT JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r
+	ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND r.TABLE_NAME=k.TABLE_NAME
+		AND BINARY r.CONSTRAINT_SCHEMA=BINARY k.CONSTRAINT_SCHEMA AND BINARY r.TABLE_NAME=BINARY k.TABLE_NAME
+		AND BINARY r.CONSTRAINT_NAME=BINARY k.CONSTRAINT_NAME
+		AND BINARY r.UNIQUE_CONSTRAINT_SCHEMA=BINARY p.TABLE_SCHEMA AND BINARY r.REFERENCED_TABLE_NAME=BINARY p.TABLE_NAME
+	WHERE k.TABLE_SCHEMA=DATABASE() AND k.REFERENCED_TABLE_NAME IS NOT NULL
+		AND ((BINARY k.TABLE_SCHEMA=BINARY ? AND BINARY k.TABLE_NAME=BINARY ?)
+			OR (BINARY p.TABLE_SCHEMA=BINARY ? AND BINARY p.TABLE_NAME=BINARY ?))
+	ORDER BY k.TABLE_SCHEMA,k.TABLE_NAME,k.CONSTRAINT_NAME,k.ORDINAL_POSITION";
+
+/// `checkedRelationshipSnapshot`.
+fn checked_relationships(snapshot: &Snapshot) -> Result<(), SchemaError> {
+    if crate::json::go_encode(snapshot).map_or(true, |encoded| encoded.len() > RELATIONSHIP_BYTES) {
+        return Err(SchemaError::new(RELATIONSHIP_SIZE));
+    }
+    Ok(())
+}
+
+/// The relationship snapshot of `object` from its foreign-key column mappings (the loop of
+/// `readObjectRelationships`).
+fn relationship_snapshot(engine: &'static str, object: &Object, mappings: &[Vec<Option<String>>]) -> Result<Snapshot, SchemaError> {
+    let mut snapshot = Snapshot {
+        engine,
+        tables: Vec::new(),
+        schema_name: String::new(),
+        namespaces: Vec::new(),
+        scope_complete: None,
+        relationships_limited: false,
+        migration_relation_names: None,
+    };
+    let mut table_indexes: HashMap<(String, String), usize> = HashMap::new();
+    let mut add_table = |snapshot: &mut Snapshot, peer: Object| -> usize {
+        let key = (peer.schema.clone(), peer.name.clone());
+        if let Some(&index) = table_indexes.get(&key) {
+            return index;
+        }
+        snapshot.tables.push(Table {
+            object: peer,
+            columns: Vec::new(),
+            facets: BTreeMap::new(),
+            foreign_keys: Vec::new(),
+            migration_append: None,
+            migration_indexes: None,
+            limitations: Vec::new(),
+        });
+        table_indexes.insert(key, snapshot.tables.len() - 1);
+        snapshot.tables.len() - 1
+    };
+    add_table(&mut snapshot, object.clone());
+    // Each foreign key's index in its table, or `None` for one the server did not disclose.
+    let mut key_indexes: HashMap<(String, String, String), Option<usize>> = HashMap::new();
+    let mut metadata = object.schema.len() + object.name.len() + object.kind.len();
+    for (count, row) in mappings.iter().enumerate() {
+        if count + 1 > RELATIONSHIP_MAPPINGS {
+            return Err(SchemaError::new(format!("Relationship inspection supports up to {RELATIONSHIP_MAPPINGS} foreign-key column mappings.")));
+        }
+        let source = Object { schema: text(&row[0])?, name: text(&row[1])?, kind: text(&row[2])? };
+        let id = text(&row[3])?;
+        let (name, target_schema, target_name, from) = (text(&row[4])?, text(&row[5])?, text(&row[6])?, text(&row[7])?);
+        let to = row[8].clone();
+        let (on_update, on_delete, match_type, target_kind) = (row[9].clone(), row[10].clone(), row[11].clone(), row[12].clone());
+        let ordinal = integer(&row[13])?;
+        let length = |value: &Option<String>| value.as_ref().map_or(0, String::len);
+        metadata += source.schema.len()
+            + source.name.len()
+            + source.kind.len()
+            + id.len()
+            + name.len()
+            + target_schema.len()
+            + target_name.len()
+            + from.len()
+            + length(&on_update)
+            + length(&on_delete)
+            + length(&match_type)
+            + length(&target_kind)
+            + length(&to);
+        if metadata > RELATIONSHIP_BYTES {
+            return Err(SchemaError::new(RELATIONSHIP_SIZE));
+        }
+        let key = (source.schema.clone(), source.name.clone(), id);
+        let known = key_indexes.get(&key).copied();
+        let (Some(on_update), Some(on_delete), Some(match_type)) = (on_update, on_delete, match_type) else {
+            if engine != "mysql" || matches!(known, Some(Some(_))) {
+                return Err(SchemaError::new(INCOMPLETE_RELATIONSHIP));
+            }
+            // Some MySQL-compatible servers disclose the column row without disclosing its constraint. Neither the
+            // edge nor its peer is included.
+            snapshot.relationships_limited = true;
+            key_indexes.insert(key, None);
+            continue;
+        };
+        if known == Some(None) {
+            return Err(SchemaError::new(INCOMPLETE_RELATIONSHIP));
+        }
+        if let Some(kind) = target_kind {
+            add_table(&mut snapshot, Object { schema: target_schema.clone(), name: target_name.clone(), kind });
+        }
+        let source_index = add_table(&mut snapshot, source);
+        let table = &mut snapshot.tables[source_index];
+        let index = match known {
+            Some(Some(index)) => index,
+            _ => {
+                table.foreign_keys.push(ForeignKey { name, target_schema, target_name, columns: Vec::new(), on_update, on_delete, match_type });
+                key_indexes.insert(key, Some(table.foreign_keys.len() - 1));
+                table.foreign_keys.len() - 1
+            }
+        };
+        let pairs = &mut table.foreign_keys[index].columns;
+        if ordinal != pairs.len() as i64 + 1 {
+            return Err(SchemaError::new(INCOMPLETE_RELATIONSHIP));
+        }
+        pairs.push(ColumnPair { from, to });
+    }
+    Ok(snapshot)
+}
+
+/// `verifyMySQLRelationshipMappings`: the catalog can hide single source columns of a foreign key from a user
+/// without a SELECT grant on the table, so its mapping is compared with the table's definition.
+async fn verify_mysql_mappings(conn: &mut crate::mysql::Conn, tables: &[Table]) -> Result<(), SchemaError> {
+    use crate::mysql_catalog as catalog;
+    let sources: Vec<&Table> = tables.iter().filter(|table| !table.foreign_keys.is_empty()).collect();
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = sources.iter().map(|table| table.object.name.as_str()).collect();
+    let (covers_database, covered) = catalog::select_grants(conn, &names).await?;
+    if covers_database {
+        return Ok(());
+    }
+    let mut mode = None;
+    let mut budget = catalog::DDL_BYTE_LIMIT as isize;
+    for table in sources {
+        if covered.contains(&table.object.name) {
+            continue;
+        }
+        let (ansi_quotes, escape_strings) = match mode {
+            Some(mode) => mode,
+            None => *mode.insert(catalog::ddl_mode(conn).await?),
+        };
+        let definition =
+            catalog::create_table(conn, &table.object).await.map_err(wrap("The MySQL connection cannot rule out an incomplete foreign-key mapping"))?;
+        budget -= definition.len() as isize;
+        if budget < 0 {
+            return Err(SchemaError::new("The MySQL foreign-key definitions exceed the relationship verification limit."));
+        }
+        let (keys, _) = catalog::create_table_fields(&definition, ansi_quotes, escape_strings);
+        if table.foreign_keys.iter().any(|key| keys.get(&key.name).copied().unwrap_or(0) != key.columns.len()) {
+            return Err(SchemaError::new("The MySQL connection returned an incomplete foreign-key mapping that could not be verified."));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
