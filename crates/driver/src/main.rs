@@ -46,6 +46,7 @@ mod sql_catalog;
 mod sql_check;
 mod sql_write;
 mod sqlserver;
+mod sqlserver_export;
 mod sqlserver_select;
 mod ssh;
 mod structure;

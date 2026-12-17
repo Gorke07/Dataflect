@@ -354,6 +354,11 @@ impl Time {
         Self { seconds: days_since_1970 * 86_400 + seconds, nanos, offset }
     }
 
+    /// The year of the wall clock.
+    pub(crate) fn year(&self) -> i128 {
+        crate::values::civil_from_days(i128::from(self.seconds.div_euclid(86_400))).0
+    }
+
     /// Go's `Format(time.RFC3339Nano)`.
     pub(crate) fn rfc3339(&self) -> String {
         let days = self.seconds.div_euclid(86_400);

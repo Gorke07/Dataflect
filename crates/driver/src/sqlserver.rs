@@ -32,6 +32,7 @@ pub(crate) fn valid_source(source: &Source) -> bool {
 fn budget(operation: &str) -> Duration {
     match operation {
         "sql-catalog" => Duration::from_secs(2),
+        "native-export-csv" | "native-export-jsonl" => Duration::from_secs(90),
         _ => Duration::from_secs(12),
     }
 }
@@ -787,6 +788,28 @@ pub(crate) async fn select(
             return Err(crate::sqlserver_select::Unsupported.into());
         }
         Ok(answer)
+    })
+    .await
+}
+
+/// An export's session (`streamSQLServerNativeExport`): the table checked before and after `work` streams it.
+pub(crate) async fn export_session(
+    source: &Source,
+    operation: &str,
+    plan: &crate::sqlserver_select::Select,
+    work: impl AsyncFnOnce(&mut Conn, &[ColumnInfo]) -> Result<u32, Failure>,
+) -> Result<u32, Issue> {
+    with_session(source, operation, async |session, _| {
+        let conn = &mut session.conn;
+        let before = select_table(conn, &plan.schema, &plan.name).await?;
+        let object = crate::browse::Object { schema: plan.schema.clone(), name: plan.name.clone(), kind: "table".into() };
+        let columns = browse_columns(conn, &object).await?;
+        let count = work(conn, &columns).await?;
+        // "SQL Server did not return the approved export fields."
+        if select_table(conn, &plan.schema, &plan.name).await? != before {
+            return Err(Issue::Failed.into());
+        }
+        Ok(count)
     })
     .await
 }

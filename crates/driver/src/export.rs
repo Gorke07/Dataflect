@@ -89,6 +89,9 @@ pub async fn run(source: &Source, format: Format, rows: Rows<'_>) -> Result<(), 
     if source.engine == "mysql" {
         return crate::mysql_export::run(source, format, rows).await;
     }
+    if source.engine == "sqlserver" {
+        return crate::sqlserver_export::run(source, format, rows).await;
+    }
     Ok(run_postgres(source, format, rows).await?)
 }
 

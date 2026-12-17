@@ -389,6 +389,11 @@ CREATE TABLE dbo.heap (a int, b nvarchar(10));
 EXEC('CREATE VIEW dbo.active_customers AS SELECT id, email FROM dbo.customers WHERE score > 0');
 EXEC('CREATE VIEW dbo.hidden_view WITH ENCRYPTION AS SELECT id FROM dbo.customers');
 GRANT REFERENCES ON TYPE::dbo.money_code TO app;
+CREATE TABLE dbo.formulas (id int PRIMARY KEY, a nvarchar(40), b varchar(40), d decimal(9,2), e nvarchar(40));
+INSERT INTO dbo.formulas VALUES (1, N'=SUM(A1)', '+1', -5.25, N'line' + NCHAR(13) + NCHAR(10) + N'next'),
+    (2, N'@x', '-y', 0, N'\\back'), (3, N' =1', N'', NULL, N'tab' + NCHAR(9)), (4, NCHAR(8203) + N'=2', 'ok', 1.5, N'<b>&amp;</b>');
+CREATE TABLE dbo.oversized (id int PRIMARY KEY, body nvarchar(max));
+INSERT INTO dbo.oversized VALUES (1, N'small'), (2, REPLICATE(CAST(N'x' AS nvarchar(max)), 300000));
 GRANT VIEW DEFINITION ON dbo.customers TO app;
 GRANT VIEW DEFINITION ON dbo.active_customers TO app;
 ";
@@ -429,7 +434,111 @@ fn sqlserver_reads_match_the_go_driver() {
     catalogs_match(&server);
     browsing_matches(&server);
     selects_match(&server);
+    exports_match(&server);
     structures_match(&server);
+}
+
+/// The file and row count of a complete export, without its frames.
+fn deframe(raw: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let rest = raw.strip_prefix(b"dataflect-database-driver native-protocol=32\n".as_slice())?;
+    let mut rest = rest.strip_prefix(b"CYDBEXP1".as_slice())?;
+    let mut file = Vec::new();
+    loop {
+        let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        rest = &rest[4..];
+        if length == 0 {
+            let count = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
+            return (rest.len() == 4).then_some((file, count));
+        }
+        assert!(length <= 64 * 1024);
+        file.extend_from_slice(rest.get(..length)?);
+        rest = &rest[length..];
+    }
+}
+
+fn exports_match(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let go = go_driver().unwrap();
+    let export = |operation: &str, edit: &dyn Fn(&mut serde_json::Value)| -> (bool, String) {
+        let body = request(operation, port, &ca, edit);
+        let args = ["--native-protocol=32", operation];
+        let want = run(&go, &args, &body, false);
+        let have = run(&rust_driver(), &args, &body, true);
+        // Frame boundaries may differ, and a failed export's partial frames are discarded: the status, and on
+        // success the file and its row count, must match.
+        let request = String::from_utf8_lossy(&body);
+        assert_eq!(have.code, want.code, "request {request}: {}", have.stdout);
+        let (want_file, have_file) = (deframe(&want.raw), deframe(&have.raw));
+        assert_eq!(have_file.is_some(), want_file.is_some(), "request {request}");
+        assert_eq!(have_file, want_file, "request {request}: the Rust export differs from the Go reference");
+        (want.code == Some(0), want_file.map(|(file, _)| String::from_utf8_lossy(&file).into_owned()).unwrap_or_default())
+    };
+    let table = |name: &str| serde_json::json!({"schema": "dbo", "name": name, "kind": "table"});
+    let mut exported = 0;
+    for operation in ["native-export-csv", "native-export-jsonl"] {
+        let relations = [
+            ("paged", None),
+            ("paged", Some(serde_json::json!({"sorts": [{"column": "label", "descending": true}], "filters": [{"column": "label", "value": "row 1"}]}))),
+            ("paged", Some(serde_json::json!({"search": "ROW 11"}))),
+            ("paged", Some(serde_json::json!({"page": 1}))),
+            ("paged", Some(serde_json::json!({"filters": [{"column": "missing", "value": "x"}]}))),
+            ("composite", None),
+            ("keyless", None),
+            ("hidden_key", None),
+            ("code_pages", None),
+            ("customers", None),
+            ("orders", Some(serde_json::json!({"sorts": [{"column": "code"}]}))),
+            ("kinds", None),
+            ("formulas", None),
+            ("oversized", None),
+            ("missing", None),
+        ];
+        for (name, browse) in relations {
+            let (ok, _) = export(operation, &|value| {
+                value["object"] = table(name);
+                if let Some(browse) = &browse {
+                    value["browse"] = browse.clone();
+                }
+            });
+            exported += usize::from(ok);
+        }
+        let statements = [
+            "SELECT id, c_bigint, c_int, c_bit, c_decimal, c_numeric, c_money, c_smallmoney, c_float, c_real, c_date, c_time, c_datetime, c_smalldatetime, c_datetime2, c_dto, c_dto0, c_char, c_varchar, c_text, c_nchar, c_nvarchar, c_ntext, c_varcharmax, c_binary, c_varbinary, c_image, c_rowversion, c_guid FROM dbo.kinds ORDER BY id",
+            "SELECT id, c_bigint, c_bit, c_decimal, c_money, c_smallmoney, c_float, c_real, c_time, c_datetime, c_dto, c_dto0, c_char, c_varchar, c_nchar, c_nvarchar, c_binary, c_varbinary, c_rowversion, c_guid FROM dbo.kinds WHERE id <> 4 ORDER BY id DESC",
+            "SELECT * FROM dbo.code_pages",
+            "SELECT * FROM dbo.formulas",
+            "SELECT COUNT(*) AS total, COUNT_BIG(DISTINCT grp) AS groups FROM dbo.paged",
+            "SELECT grp, COUNT(*) AS c FROM dbo.paged GROUP BY grp ORDER BY c DESC",
+            "SELECT n FROM dbo.paged ORDER BY n OFFSET 3 ROWS FETCH NEXT 4 ROWS ONLY",
+            "SELECT * FROM dbo.oversized",
+            "SELECT n FROM dbo.paged WHERE n > {{floor}}",
+            "DELETE FROM dbo.paged",
+            "   ",
+        ];
+        for statement in statements {
+            let (ok, _) = export(operation, &|value| value["sql"] = statement.into());
+            exported += usize::from(ok);
+        }
+        export(operation, &|value| {
+            value["sql"] = "SELECT n FROM dbo.paged WHERE n > {{floor}}".into();
+            value["parameters"] = serde_json::json!({"floor": {"kind": "integer", "text": "100"}});
+        });
+        export(operation, &|value| {
+            value["sql"] = "SELECT n FROM dbo.paged".into();
+            value["object"] = table("paged");
+        });
+        export(operation, &|value| {
+            value["object"] = serde_json::json!({"schema": "dbo", "name": "item_names", "kind": "view"});
+        });
+    }
+    assert!(exported >= 26, "{exported} exports succeeded");
+    let (ok, csv) = export("native-export-csv", &|value| {
+        value["sql"] = "SELECT id, c_decimal, c_money, c_real, c_dto, c_varbinary, c_guid FROM dbo.kinds WHERE id <> 4 ORDER BY id".into();
+    });
+    assert!(ok && csv.contains("\\Bdeadbeef") && csv.contains("12.3400") && csv.contains("+03:00"), "{csv}");
+    let (ok, jsonl) = export("native-export-jsonl", &|value| value["sql"] = "SELECT * FROM dbo.formulas".into());
+    assert!(ok && jsonl.contains("\\u003cb\\u003e") && jsonl.contains("-5.25"), "{jsonl}");
 }
 
 fn structures_match(server: &Server) {

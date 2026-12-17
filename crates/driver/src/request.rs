@@ -134,7 +134,14 @@ impl Request {
             return None;
         }
         // Go decodes a SQL Server SELECT strictly (`decodeQueryRequest`): only these keys, each once and none null.
-        if matches!(operation, "query" | "explain") && request.source.engine == "sqlserver" && !strict::sqlserver_select(input) {
+        if matches!(operation, "query" | "explain") && request.source.engine == "sqlserver" && !strict::sqlserver(input, &["sql", "parameters"]) {
+            return None;
+        }
+        // And a SQL Server export (`decodeNativeExportRequest`).
+        if matches!(operation, "native-export-csv" | "native-export-jsonl")
+            && request.source.engine == "sqlserver"
+            && !strict::sqlserver(input, &["object", "browse", "sql", "parameters"])
+        {
             return None;
         }
         (request.operation == operation && request.covered()).then_some(request)
@@ -293,7 +300,7 @@ impl Request {
             // A query with parameters, or a relation with the grid's settings. Go reads an empty parameter object as
             // an error; that and other odd requests are left to it.
             "native-export-csv" | "native-export-jsonl" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
                     && self.schema_name.is_none()
                     && self.sql_script.is_none()
                     && match (&self.sql, &self.object) {
@@ -809,9 +816,10 @@ mod strict {
 
     use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 
-    /// A SQL Server SELECT request as `decodeQueryRequest` reads it: `operation`, `source`, `sql` and a non-empty
-    /// `parameters` object, the source with only the fields Go knows and each parameter only `kind` and `text`.
-    pub fn sqlserver_select(input: &[u8]) -> bool {
+    /// A SQL Server request as Go's strict decoders read it: `operation`, `source` and the operation's `fields`, the
+    /// source with only the fields Go knows, and a non-empty `parameters` object whose values have only `kind` and
+    /// `text`.
+    pub fn sqlserver(input: &[u8], fields: &[&str]) -> bool {
         const SOURCE: [&str; 14] = [
             "engine",
             "path",
@@ -829,7 +837,7 @@ mod strict {
             "ssh_bastion",
         ];
         let Ok(serde_json::Value::Object(request)) = serde_json::from_slice::<serde_json::Value>(input) else { return false };
-        if !deep(input) || !request.keys().all(|key| matches!(key.as_str(), "operation" | "source" | "sql" | "parameters")) {
+        if !deep(input) || !request.keys().all(|key| key == "operation" || key == "source" || fields.contains(&key.as_str())) {
             return false;
         }
         // A time zone is only for MySQL sources.

@@ -1071,6 +1071,9 @@ fn bind_operands(index: usize, column: &ColumnInfo, values: &[Operand], args: &m
 
 type Known = HashMap<String, ColumnInfo>;
 
+/// The predicates, the ORDER BY terms and the arguments.
+type BrowseClauses = (Vec<String>, Vec<String>, Vec<(String, Arg)>);
+
 /// The WHERE text, the ORDER BY terms and the arguments.
 type Clauses = (String, Vec<String>, Vec<(String, Arg)>);
 
@@ -1225,7 +1228,7 @@ fn bind_row_limit(plan: &Select, max_rows: i64, order: &[String], args: &mut Vec
 /// `buildSQLServerSelect`.
 pub(crate) fn build(plan: &Select, columns: &[ColumnInfo]) -> Result<Built, Unsupported> {
     if !plan.counts.is_empty() {
-        return build_count(plan, columns);
+        return build_count(plan, columns, false);
     }
     let (known, projected) = select_columns(plan, columns)?;
     if !plan.star && projected.len() > COLUMN_LIMIT {
@@ -1239,7 +1242,7 @@ pub(crate) fn build(plan: &Select, columns: &[ColumnInfo]) -> Result<Built, Unsu
     Ok(Built { statement: with_clauses(statement, &where_text, &order, &suffix), arguments: args, hidden: projected.len() - visible.len(), names: visible })
 }
 
-fn build_count(plan: &Select, columns: &[ColumnInfo]) -> Result<Built, Unsupported> {
+fn build_count(plan: &Select, columns: &[ColumnInfo], export: bool) -> Result<Built, Unsupported> {
     let grouped = !plan.columns.is_empty();
     if plan.counts.is_empty()
         || plan.counts.len() > COUNT_LIMIT
@@ -1286,10 +1289,14 @@ fn build_count(plan: &Select, columns: &[ColumnInfo]) -> Result<Built, Unsupport
         names.push(count.name.clone());
     }
     if grouped {
-        return build_grouped_count(plan, &known, &projections);
+        return build_grouped_count(plan, &known, &projections, export);
     }
     for (projection, name) in projections.iter_mut().zip(&names) {
         projection.push_str(&format!(" AS {}", quote(name)));
+    }
+    if export {
+        // A count is one bounded scalar: the stream keeps its shape guard without the row size guard.
+        projections.push(format!("CAST(0 AS bit) AS {}", quote(EXPORT_SENTINEL)));
     }
     let (where_text, order, mut args) = clauses(plan, &known)?;
     let top = bind_top(plan, 1, &mut args)?;
@@ -1297,7 +1304,7 @@ fn build_count(plan: &Select, columns: &[ColumnInfo]) -> Result<Built, Unsupport
     Ok(Built { statement: with_clauses(statement, &where_text, &order, ""), arguments: args, names, hidden: 0 })
 }
 
-fn build_grouped_count(plan: &Select, known: &Known, counts: &[String]) -> Result<Built, Unsupported> {
+fn build_grouped_count(plan: &Select, known: &Known, counts: &[String], export: bool) -> Result<Built, Unsupported> {
     let (mut inner, mut keys, mut names) = (Vec::new(), Vec::new(), Vec::new());
     let mut fields: Vec<ColumnInfo> = Vec::new();
     let mut add = |expression: String, name: &str, type_id: i64| {
@@ -1339,15 +1346,170 @@ fn build_grouped_count(plan: &Select, known: &Known, counts: &[String]) -> Resul
     let mut filtered = plan.clone();
     filtered.sorts.clear();
     let (where_text, _, mut args) = clauses(&filtered, known)?;
-    let (prefix, suffix) = bind_row_limit(plan, QUERY_LIMIT + 1, &order, &mut args)?;
+    let max_rows = if export { i64::from(crate::export::MAX_ROWS) + 1 } else { QUERY_LIMIT + 1 };
+    let (prefix, suffix) = bind_row_limit(plan, max_rows, &order, &mut args)?;
     let mut relation = format!("SELECT {} FROM {}.{} AS [cy_src]", inner.join(","), quote(&plan.schema), quote(&plan.name));
     if !where_text.is_empty() {
         relation.push_str(&format!(" WHERE {where_text}"));
     }
     let relation = format!("({relation} GROUP BY {}) AS [cy_src]", keys.join(","));
+    if export {
+        let statement = guarded_select(&prefix, &relation, &fields, &names);
+        return Ok(Built { statement: with_clauses(statement, "", &order, &suffix), arguments: args, names, hidden: 0 });
+    }
     let projections: Vec<String> = fields.iter().zip(&names).map(|(field, name)| crate::sqlserver::projection_as(field, name)).collect();
     let statement = format!("SELECT {prefix}{} FROM {relation}", projections.join(","));
     Ok(Built { statement: with_clauses(statement, "", &order, &suffix), arguments: args, names, hidden: 0 })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Exporting (`buildSQLServerExport`).
+
+/// The name of the export's last column, true when a row is too large to export.
+pub(crate) const SENTINEL: &str = EXPORT_SENTINEL;
+const EXPORT_CELL_BYTES: usize = 512 * 1024;
+const EXPORT_ROW_BYTES: usize = 2 * 1024 * 1024;
+
+impl Select {
+    /// Every column of a table, as a relation export reads it.
+    pub(crate) fn star(schema: &str, name: &str) -> Self {
+        Self { schema: schema.to_owned(), name: name.to_owned(), star: true, ..Self::default() }
+    }
+}
+
+/// The grid's settings for a relation export: filters, sorts and a search, from the first page.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExportBrowse {
+    pub(crate) filters: Vec<(String, String)>,
+    pub(crate) sorts: Vec<(String, bool)>,
+    pub(crate) search: String,
+}
+
+impl ExportBrowse {
+    /// `validSQLServerExportBrowse`.
+    pub(crate) fn from_browse(browse: &crate::browse::Browse) -> Option<Self> {
+        let valid_search = |text: &str| text.len() <= 256 && !text.contains('\0');
+        if browse.page != 0 || browse.filters.len() > FILTER_LIMIT || browse.sorts.len() > SORT_LIMIT || !valid_search(&browse.search) {
+            return None;
+        }
+        let mut settings = Self { search: browse.search.clone(), ..Self::default() };
+        for filter in &browse.filters {
+            if !valid_identifier(&filter.column) || filter.value.is_empty() || !valid_search(&filter.value) {
+                return None;
+            }
+            settings.filters.push((filter.column.clone(), filter.value.clone()));
+        }
+        for sort in &browse.sorts {
+            if !valid_identifier(&sort.column) || settings.sorts.iter().any(|(column, _)| *column == sort.column) {
+                return None;
+            }
+            settings.sorts.push((sort.column.clone(), sort.descending));
+        }
+        Some(settings)
+    }
+}
+
+/// `sqlServerExportValue`: the column as the export reads it, text as Unicode and money as a decimal.
+fn export_value(column: &ColumnInfo) -> String {
+    let name = format!("[cy_src].{}", quote(&column.name));
+    match column.type_id {
+        35 | 99 | 167 | 175 | 231 | 239 => format!("CONVERT(nvarchar(max),{name})"),
+        34 | 165 | 173 | 189 => format!("CONVERT(varbinary(max),{name})"),
+        36 => format!("CONVERT(char(36),{name})"),
+        60 => format!("CONVERT(decimal(19,4),{name})"),
+        122 => format!("CONVERT(decimal(10,4),{name})"),
+        _ => name,
+    }
+}
+
+/// `sqlServerGuardedExportSelect`: every value withheld when one is too large, which the sentinel column says.
+fn guarded_select(prefix: &str, relation: &str, fields: &[ColumnInfo], names: &[String]) -> String {
+    let mut projection = Vec::with_capacity(names.len() + 1);
+    let mut sizes = Vec::with_capacity(names.len());
+    let mut conditions = Vec::with_capacity(names.len() + 1);
+    for (field, name) in fields.iter().zip(names) {
+        let value = export_value(field);
+        let size = format!("COALESCE(CONVERT(bigint,DATALENGTH({value})),0)");
+        conditions.push(format!("{size}>{EXPORT_CELL_BYTES}"));
+        sizes.push(size);
+        projection.push(format!("CASE WHEN [cy_guard].[oversized]=0 THEN {value} END AS {}", quote(name)));
+    }
+    conditions.push(format!("({})>{EXPORT_ROW_BYTES}", sizes.join("+")));
+    projection.push(format!("[cy_guard].[oversized] AS {}", quote(EXPORT_SENTINEL)));
+    format!(
+        "SELECT {prefix}{} FROM {relation} CROSS APPLY (VALUES (CAST(CASE WHEN {} THEN 1 ELSE 0 END AS bit))) AS [cy_guard]([oversized])",
+        projection.join(","),
+        conditions.join(" OR ")
+    )
+}
+
+/// `sqlServerExportBrowseClauses`: the grid's filters and search as predicates, its sorts, then the primary key.
+fn export_browse_clauses(browse: &ExportBrowse, known: &Known) -> Result<BrowseClauses, Unsupported> {
+    let mut predicates = Vec::new();
+    let mut args = Vec::new();
+    for (index, (column, value)) in browse.filters.iter().enumerate() {
+        let column = known.get(column).filter(|column| !crate::sqlserver::binary(column.type_id)).ok_or(Unsupported)?;
+        let parameter = format!("term{index}");
+        predicates.push(format!("CHARINDEX(@{parameter},CONVERT(nvarchar(max),[cy_src].{}) COLLATE Latin1_General_100_CI_AS_SC)>0", quote(&column.name)));
+        args.push((parameter, Arg::Text(value.clone())));
+    }
+    if !browse.search.is_empty() {
+        let mut searchable: Vec<&String> = known.iter().filter(|(_, column)| !crate::sqlserver::binary(column.type_id)).map(|(name, _)| name).collect();
+        searchable.sort();
+        if searchable.is_empty() {
+            return Err(Unsupported);
+        }
+        let matches: Vec<String> = searchable
+            .iter()
+            .map(|name| format!("CHARINDEX(@row_search,CONVERT(nvarchar(max),[cy_src].{}) COLLATE Latin1_General_100_CI_AS_SC)>0", quote(name)))
+            .collect();
+        predicates.push(format!("({})", matches.join(" OR ")));
+        args.push(("row_search".into(), Arg::Text(browse.search.clone())));
+    }
+    let mut order = Vec::new();
+    let mut sorted = std::collections::HashSet::new();
+    for (name, descending) in &browse.sorts {
+        let column = known.get(name).filter(|column| !legacy_lob(column.type_id)).ok_or(Unsupported)?;
+        order.push(format!("[cy_src].{}{}", quote(&column.name), if *descending { " DESC" } else { " ASC" }));
+        sorted.insert(column.name.as_str());
+    }
+    let keys: HashMap<i64, &str> = known.values().filter(|column| column.key > 0).map(|column| (column.key, column.name.as_str())).collect();
+    for position in 1..=keys.len() as i64 {
+        let Some(name) = keys.get(&position) else { break };
+        if !sorted.contains(name) {
+            order.push(format!("[cy_src].{} ASC", quote(name)));
+        }
+    }
+    Ok((predicates, order, args))
+}
+
+/// `buildSQLServerExport`: the guarded statement, its arguments and the exported names.
+pub(crate) fn build_export(plan: &Select, columns: &[ColumnInfo], browse: Option<&ExportBrowse>) -> Result<Built, Unsupported> {
+    if !plan.counts.is_empty() {
+        if browse.is_some() {
+            return Err(Unsupported);
+        }
+        return build_count(plan, columns, true);
+    }
+    let (known, names) = select_columns(plan, columns)?;
+    if names.len() > crate::export::MAX_FIELDS {
+        return Err(Unsupported);
+    }
+    let (where_text, order, mut args) = match browse {
+        None => clauses(plan, &known)?,
+        Some(browse) => {
+            if plan.page.is_some() {
+                return Err(Unsupported);
+            }
+            let (predicates, order, args) = export_browse_clauses(browse, &known)?;
+            (predicates.join(" AND "), order, args)
+        }
+    };
+    let (prefix, suffix) = bind_row_limit(plan, i64::from(crate::export::MAX_ROWS) + 1, &order, &mut args)?;
+    let fields: Vec<ColumnInfo> = names.iter().map(|name| known[name].clone()).collect();
+    let relation = format!("{}.{} AS [cy_src]", quote(&plan.schema), quote(&plan.name));
+    let statement = guarded_select(&prefix, &relation, &fields, &names);
+    Ok(Built { statement: with_clauses(statement, &where_text, &order, &suffix), arguments: args, names, hidden: 0 })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
