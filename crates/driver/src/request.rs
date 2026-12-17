@@ -224,6 +224,17 @@ impl Request {
             // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
             // placeholders, which ask for parameter values first.
             // An explain at the cursor runs the statement itself in Go; the editor never asks for one.
+            // MySQL: a whole-text preview without parameter placeholders; a cursor or parameters go to Go.
+            "query" | "explain" if self.source.engine == "mysql" => {
+                self.native_mysql()
+                    && self.object.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{"))
+                    && self.sql_cursor.is_none()
+                    && self.sql_span.is_none()
+                    && self.parameters.is_none()
+            }
             "query" | "explain" => {
                 self.native_postgres()
                     && self.object.is_none()
@@ -457,6 +468,12 @@ pub async fn run(request: &Request) -> Reply {
             Ok(()) => Reply { profile_verified: true, ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
+        "query" | "explain" if request.source.engine == "mysql" => {
+            match crate::mysql::run_query(&request.source, request.sql.as_deref().unwrap_or_default(), request.operation == "explain").await {
+                Ok((grid, elapsed_ms)) => Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
         "query" | "explain" => {
             let text = crate::postgres::QueryText {
                 sql: request.sql.as_deref().unwrap_or_default(),
@@ -834,6 +851,13 @@ mod tests {
             assert!(request(&format!(r#"{{"operation":"verify-profile",{}}}"#, mysql.replace(from, to))).is_none(), "{to}");
         }
         assert!(Request::parse("objects", format!(r#"{{"operation":"objects",{mysql}}}"#).as_bytes()).is_none());
+        // A MySQL preview of the whole text is answered here; placeholders, a cursor or parameters go to Go.
+        let query = |extra: &str| Request::parse("query", format!(r#"{{"operation":"query",{mysql}{extra}}}"#).as_bytes());
+        assert!(query(r#","sql":"SELECT 1""#).is_some());
+        assert!(Request::parse("explain", format!(r#"{{"operation":"explain",{mysql},"sql":"SELECT 1"}}"#).as_bytes()).is_some());
+        assert!(query(r#","sql":"SELECT {{a}}""#).is_none());
+        assert!(query(r#","sql":"SELECT 1","sql_cursor":0"#).is_none());
+        assert!(query(r#","sql":"SELECT 1","parameters":{}"#).is_none());
     }
 
     #[test]

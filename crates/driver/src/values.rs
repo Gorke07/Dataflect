@@ -150,6 +150,28 @@ pub fn format_float(number: f64) -> String {
     format!("{mantissa}e{sign}{digits:0>2}")
 }
 
+/// [`format_float`] for a 32-bit float (`formatFloat(float64(v), 32)`): the shortest digits that read back as the
+/// same `f32`.
+pub fn format_float32(number: f32) -> String {
+    if number.is_nan() {
+        return "NaN".into();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
+    let magnitude = f64::from(number).abs();
+    if magnitude == 0.0 || (1e-4..1e15).contains(&magnitude) {
+        return format!("{number}");
+    }
+    let scientific = format!("{number:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let (sign, digits) = match exponent.strip_prefix('-') {
+        Some(digits) => ('-', digits),
+        None => ('+', exponent),
+    };
+    format!("{mantissa}e{sign}{digits:0>2}")
+}
+
 /// Microseconds since 2000-01-01 00:00:00 UTC as Go's RFC3339Nano in a zone `offset` seconds east of UTC:
 /// fractional seconds without trailing zeros, `Z` for UTC, else the offset in hours and minutes.
 pub(crate) fn rfc3339(micros: i64, offset: i64) -> String {

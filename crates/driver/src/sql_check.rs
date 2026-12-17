@@ -1,5 +1,5 @@
-//! The read-only check of a PostgreSQL workspace query or query plan (`checkReadQuery` in `query.go`, workspace and
-//! explain purposes): a lexer that skips comments and quoted text and looks at the words.
+//! The read-only check of a PostgreSQL or MySQL workspace query or query plan (`checkReadQuery` in `query.go`,
+//! workspace and explain purposes): a lexer that skips comments and quoted text and looks at the words.
 //!
 //! The check is a guard in front of a read-only transaction, not the security boundary. A native reply reports
 //! every rejection as `failed`, so only the decision matters, not the message; only a diagnosis tells text that
@@ -14,9 +14,40 @@ pub enum Rejection {
     Other,
 }
 
+/// How a server reads SQL text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    Postgres,
+    /// MySQL and MariaDB under a session `sql_mode`.
+    MySql {
+        /// A backslash escapes the next character in quoted text (no `NO_BACKSLASH_ESCAPES`).
+        backslash_escapes: bool,
+        /// Double quotes delimit identifiers (`ANSI_QUOTES`), where a backslash is an ordinary character.
+        ansi_quotes: bool,
+    },
+}
+
+impl Dialect {
+    /// The MySQL dialect for a session's `@@sql_mode`.
+    pub fn mysql(mode: &str) -> Self {
+        let modes: Vec<&str> = mode.split(',').collect();
+        Self::MySql { backslash_escapes: !modes.contains(&"NO_BACKSLASH_ESCAPES"), ansi_quotes: modes.contains(&"ANSI_QUOTES") }
+    }
+}
+
 /// Whether `statement` passes the workspace check for PostgreSQL.
 pub fn read_query_allowed(statement: &str) -> bool {
-    check(statement.as_bytes(), false).is_ok()
+    check(statement.as_bytes(), false, Dialect::Postgres).is_ok()
+}
+
+/// Whether `statement` passes the workspace check in `dialect`.
+pub fn read_query_allowed_in(statement: &str, dialect: Dialect) -> bool {
+    check(statement.as_bytes(), false, dialect).is_ok()
+}
+
+/// Whether `statement` is one SELECT or WITH query in `dialect`, as a query plan needs.
+pub fn explain_allowed_in(statement: &str, dialect: Dialect) -> bool {
+    !statement.contains('\0') && check(statement.as_bytes(), true, dialect).is_ok_and(|leading| leading == "SELECT" || leading == "WITH")
 }
 
 /// Whether `statement` passes the check for a query plan (`explainQuery`): one SELECT or WITH query.
@@ -28,7 +59,7 @@ pub fn explain_allowed(statement: &str) -> bool {
 /// `cursorQuery`): one read-only SELECT, WITH, VALUES, SHOW or TABLE statement.
 pub fn bound_allowed(statement: &str) -> bool {
     !statement.contains('\0')
-        && check(statement.as_bytes(), true).is_ok_and(|leading| matches!(leading.as_str(), "SELECT" | "WITH" | "VALUES" | "SHOW" | "TABLE"))
+        && check(statement.as_bytes(), true, Dialect::Postgres).is_ok_and(|leading| matches!(leading.as_str(), "SELECT" | "WITH" | "VALUES" | "SHOW" | "TABLE"))
 }
 
 /// The check for a query plan, with the reason for a rejection.
@@ -36,14 +67,19 @@ pub fn explain_check(statement: &str) -> Result<(), Rejection> {
     if statement.contains('\0') {
         return Err(Rejection::Other);
     }
-    let leading = check(statement.as_bytes(), true)?;
+    let leading = check(statement.as_bytes(), true, Dialect::Postgres)?;
     if leading == "SELECT" || leading == "WITH" { Ok(()) } else { Err(Rejection::Other) }
 }
 
 /// The statement's leading word when it passes the check. `single` is Go's check for every purpose but the
 /// workspace: one statement, no writing words, and nothing but a word to start it.
-fn check(text: &[u8], single: bool) -> Result<String, Rejection> {
+fn check(text: &[u8], single: bool, dialect: Dialect) -> Result<String, Rejection> {
     use Rejection::{Lexical, Other};
+    let postgres = dialect == Dialect::Postgres;
+    let (escapes, ansi_quotes) = match dialect {
+        Dialect::Postgres => (false, false),
+        Dialect::MySql { backslash_escapes, ansi_quotes } => (backslash_escapes, ansi_quotes),
+    };
     let mut leading: Option<String> = None;
     let mut previous = String::new();
     let mut ended = false;
@@ -53,8 +89,9 @@ fn check(text: &[u8], single: bool) -> Result<String, Rejection> {
         let char = text[index];
         if matches!(char, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c') {
             index += 1;
-        } else if rest.starts_with(b"--") {
-            index = match rest.iter().position(|&byte| byte == b'\r' || byte == b'\n') {
+        } else if line_comment(rest, postgres) {
+            let newline = if postgres { rest.iter().position(|&byte| byte == b'\r' || byte == b'\n') } else { rest.iter().position(|&byte| byte == b'\n') };
+            index = match newline {
                 Some(newline) => index + newline + 1,
                 None => text.len(),
             };
@@ -63,7 +100,8 @@ fn check(text: &[u8], single: bool) -> Result<String, Rejection> {
             if rest.starts_with(b"/*!") || rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"/*M!") {
                 return Err(Other);
             }
-            index += nested_comment_end(rest).ok_or(Lexical)?;
+            let end = if postgres { nested_comment_end(rest) } else { find(&rest[2..], b"*/").map(|end| end + 4) };
+            index += end.ok_or(Lexical)?;
         } else if ended {
             return Err(Other);
         } else if char == b';' {
@@ -72,7 +110,7 @@ fn check(text: &[u8], single: bool) -> Result<String, Rejection> {
             }
             ended = single;
             index += 1;
-        } else if char == b'$' {
+        } else if char == b'$' && postgres {
             if single && leading.is_none() {
                 return Err(Other);
             }
@@ -87,17 +125,18 @@ fn check(text: &[u8], single: bool) -> Result<String, Rejection> {
             if leading.is_none() {
                 return Err(Other);
             }
-            index = quoted_end(text, index, char, false).ok_or(Lexical)?;
+            let backslash = escapes && (char == b'\'' || char == b'"' && !ansi_quotes);
+            index = quoted_end(text, index, char, backslash).ok_or(Lexical)?;
         } else if keyword_char(char) {
             let start = index;
-            while index < text.len() && (keyword_char(text[index]) || text[index] == b'$') {
+            while index < text.len() && (keyword_char(text[index]) || postgres && text[index] == b'$') {
                 index += 1;
             }
             let token = upper(&text[start..index]);
             if token == "INTO" {
                 return Err(Other);
             }
-            let escape_string = token == "E" && text.get(index) == Some(&b'\'');
+            let escape_string = postgres && token == "E" && text.get(index) == Some(&b'\'');
             if leading.is_none() {
                 leading = Some(token.clone());
             }
@@ -105,6 +144,7 @@ fn check(text: &[u8], single: bool) -> Result<String, Rejection> {
                 match token.as_str() {
                     "INSERT" | "UPDATE" | "DELETE" | "MERGE" => return Err(Other),
                     "SHARE" if previous == "FOR" => return Err(Other),
+                    "IN" if !postgres && previous == "LOCK" => return Err(Other),
                     _ => {}
                 }
                 previous = token;
@@ -120,6 +160,14 @@ fn check(text: &[u8], single: bool) -> Result<String, Rejection> {
         }
     }
     leading.filter(|leading| matches!(leading.as_str(), "SELECT" | "WITH" | "SHOW" | "VALUES" | "EXPLAIN" | "TABLE")).ok_or(Other)
+}
+
+/// `lineComment`: `--` in PostgreSQL; in MySQL `#`, or `--` followed by a space, a control character or the end.
+fn line_comment(rest: &[u8], postgres: bool) -> bool {
+    if postgres {
+        return rest.starts_with(b"--");
+    }
+    rest.starts_with(b"#") || rest.starts_with(b"--") && rest.get(2).is_none_or(|&byte| byte <= b' ')
 }
 
 /// Go's `strings.ToUpper` of a token; invalid UTF-8 stays as it is, as Go keeps such bytes.
@@ -285,6 +333,37 @@ mod tests {
         ] {
             assert!(!read_query_allowed(sql), "{sql}");
         }
+    }
+
+    /// MySQL quoting and comments, as `checkReadQuery` lexes them for the session's `sql_mode`.
+    #[test]
+    fn mysql_dialect_cases() {
+        let default = Dialect::mysql("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES");
+        let ansi = Dialect::mysql("ANSI_QUOTES");
+        let plain = Dialect::mysql("NO_BACKSLASH_ESCAPES");
+        for (sql, dialect, allowed) in [
+            ("SELECT 'it\\'s INTO'", default, true),
+            ("SELECT 'it\\'s INTO'", plain, false),
+            ("SELECT \"a\\\" INTO\"", default, true),
+            ("SELECT \"a\\\" INTO\"", ansi, false),
+            ("# INTO\nSELECT 1", default, true),
+            ("-- INTO\nSELECT 1", default, true),
+            ("--INTO\nSELECT 1", default, false),
+            ("SELECT 1 --", default, true),
+            ("-- x\rINTO\nSELECT 1", default, true),
+            ("/* /* */ SELECT 1", default, true),
+            ("SELECT $$INTO$$", default, false),
+            ("SELECT `a``INTO`", default, true),
+            ("TABLE t", default, true),
+            ("SELECT * FROM t LOCK IN SHARE MODE", default, true),
+            ("/*!50000 SELECT */ 1", default, false),
+        ] {
+            assert_eq!(read_query_allowed_in(sql, dialect), allowed, "{sql:?} {dialect:?}");
+        }
+        assert!(!explain_allowed_in("SELECT * FROM t LOCK IN SHARE MODE", default));
+        assert!(!explain_allowed_in("SELECT 1; SELECT 2", default));
+        assert!(!explain_allowed_in("SHOW TABLES", default));
+        assert!(explain_allowed_in("WITH a AS (SELECT 1) SELECT * FROM a # tail", default));
     }
 
     /// The PostgreSQL and engine-neutral cases of `TestExplainSQLGuard` in `explain_test.go`.

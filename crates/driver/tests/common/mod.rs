@@ -208,3 +208,11 @@ pub fn client_certificates(dir: &Path) {
         );
     }
 }
+
+/// The reply with the elapsed time, which differs between any two runs, set to 0.
+pub fn without_elapsed(stdout: &str) -> String {
+    let Some(start) = stdout.find("\"query_elapsed_ms\":") else { return stdout.to_owned() };
+    let digits = start + "\"query_elapsed_ms\":".len();
+    let end = stdout[digits..].find(|char: char| !char.is_ascii_digit()).map_or(stdout.len(), |end| digits + end);
+    format!("{}0{}", &stdout[..digits], &stdout[end..])
+}

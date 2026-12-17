@@ -36,6 +36,49 @@ const ERR: u8 = 0xff;
 const COM_QUIT: u8 = 1;
 const COM_QUERY: u8 = 3;
 const COM_PING: u8 = 14;
+const COM_STMT_PREPARE: u8 = 0x16;
+const COM_STMT_EXECUTE: u8 = 0x17;
+const COM_STMT_CLOSE: u8 = 0x19;
+
+/// Column types (`fieldType`).
+pub(crate) mod field {
+    pub(crate) const DECIMAL: u8 = 0;
+    pub(crate) const TINY: u8 = 1;
+    pub(crate) const SHORT: u8 = 2;
+    pub(crate) const LONG: u8 = 3;
+    pub(crate) const FLOAT: u8 = 4;
+    pub(crate) const DOUBLE: u8 = 5;
+    pub(crate) const NULL: u8 = 6;
+    pub(crate) const TIMESTAMP: u8 = 7;
+    pub(crate) const LONG_LONG: u8 = 8;
+    pub(crate) const INT24: u8 = 9;
+    pub(crate) const DATE: u8 = 10;
+    pub(crate) const TIME: u8 = 11;
+    pub(crate) const DATETIME: u8 = 12;
+    pub(crate) const YEAR: u8 = 13;
+    pub(crate) const NEW_DATE: u8 = 14;
+    pub(crate) const VARCHAR: u8 = 15;
+    pub(crate) const BIT: u8 = 16;
+    pub(crate) const VECTOR: u8 = 0xf2;
+    pub(crate) const JSON: u8 = 0xf5;
+    pub(crate) const NEW_DECIMAL: u8 = 0xf6;
+    pub(crate) const ENUM: u8 = 0xf7;
+    pub(crate) const SET: u8 = 0xf8;
+    pub(crate) const TINY_BLOB: u8 = 0xf9;
+    pub(crate) const MEDIUM_BLOB: u8 = 0xfa;
+    pub(crate) const LONG_BLOB: u8 = 0xfb;
+    pub(crate) const BLOB: u8 = 0xfc;
+    pub(crate) const VAR_STRING: u8 = 0xfd;
+    pub(crate) const STRING: u8 = 0xfe;
+    pub(crate) const GEOMETRY: u8 = 0xff;
+}
+
+/// `flagUnsigned`, `flagEnum` and `flagSet`.
+pub(crate) const FLAG_UNSIGNED: u16 = 1 << 5;
+const FLAG_ENUM: u16 = 1 << 8;
+const FLAG_SET: u16 = 1 << 11;
+/// `binaryCollationID`.
+const BINARY_COLLATION: u16 = 63;
 
 const CLIENT_MYSQL: u32 = 1;
 const CLIENT_FOUND_ROWS: u32 = 1 << 1;
@@ -124,6 +167,25 @@ pub(crate) struct Column {
 
 /// One text-protocol row: each value as the server sent it, or `None` for NULL.
 pub(crate) type Row = Vec<Option<Vec<u8>>>;
+
+/// A value of a binary-protocol row, as go-sql-driver hands it to database/sql (`driver.Value`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Value {
+    Null,
+    Int(i64),
+    Float32(f32),
+    Float64(f64),
+    /// Text and binary strings, decimals, and the dates and times go-sql-driver writes as text.
+    Bytes(Vec<u8>),
+}
+
+/// A prepared statement (`mysqlStmt`).
+pub(crate) struct Statement {
+    id: u32,
+    params: usize,
+    /// The columns read at prepare time when MariaDB may skip them at execution.
+    columns: Vec<Column>,
+}
 
 /// An open connection (`mysqlConn`).
 pub(crate) struct Conn {
@@ -697,6 +759,91 @@ impl Conn {
         Ok(Rows { conn: Some(self), columns, done: false })
     }
 
+    /// `readResultSetHeaderPacket` for a prepared statement: the column count and whether metadata follows.
+    async fn read_statement_header(&mut self) -> Result<(usize, bool), Error> {
+        let data = self.read_packet().await?;
+        match data[0] {
+            OK => {
+                self.handle_ok(&data);
+                Ok((0, false))
+            }
+            ERR => Err(decode_error(&data)),
+            LOCAL_IN_FILE => {
+                self.write_packet(&[]).await?;
+                self.read_result_ok().await?;
+                Err(Error::Failed)
+            }
+            _ => {
+                let (count, _, size) = read_lenenc_int(&data);
+                let follows = self.ext_capabilities & CLIENT_CACHE_METADATA == 0 || data.get(size) == Some(&1);
+                Ok((usize::try_from(count).map_err(|_| Error::Failed)?, follows))
+            }
+        }
+    }
+
+    /// `Prepare`: COM_STMT_PREPARE.
+    pub(crate) async fn prepare(&mut self, query: &str) -> Result<Statement, Error> {
+        self.command(COM_STMT_PREPARE, query.as_bytes()).await?;
+        let data = self.read_packet().await?;
+        if data[0] != OK {
+            return Err(decode_error(&data));
+        }
+        let fixed = data.get(1..9).ok_or(Error::Failed)?;
+        let id = u32::from_le_bytes([fixed[0], fixed[1], fixed[2], fixed[3]]);
+        let count = usize::from(u16::from_le_bytes([fixed[4], fixed[5]]));
+        let params = usize::from(u16::from_le_bytes([fixed[6], fixed[7]]));
+        if params > 0 {
+            self.skip_columns(params).await?;
+        }
+        let mut columns = Vec::new();
+        if count > 0 {
+            if self.ext_capabilities & CLIENT_CACHE_METADATA != 0 {
+                columns = self.read_columns(count).await?;
+            } else {
+                self.skip_columns(count).await?;
+            }
+        }
+        Ok(Statement { id, params, columns })
+    }
+
+    /// `stmt.query` without arguments: COM_STMT_EXECUTE and the binary result.
+    pub(crate) async fn execute<'a>(&'a mut self, statement: &'a mut Statement) -> Result<BinaryRows<'a>, Error> {
+        if statement.params != 0 {
+            // "argument count mismatch"
+            return Err(Error::Failed);
+        }
+        self.sequence = 0;
+        if self.closed {
+            return Err(Error::Connection);
+        }
+        let mut data = vec![COM_STMT_EXECUTE];
+        data.extend_from_slice(&statement.id.to_le_bytes());
+        data.push(0);
+        data.extend_from_slice(&1u32.to_le_bytes());
+        self.write_packet(&data).await?;
+        let (count, follows) = self.read_statement_header().await?;
+        if count == 0 {
+            return Ok(BinaryRows { conn: None, columns: Vec::new(), done: true });
+        }
+        let columns = if follows {
+            let columns = self.read_columns(count).await?;
+            statement.columns = columns.clone();
+            columns
+        } else {
+            self.skip_eof().await?;
+            statement.columns.clone()
+        };
+        Ok(BinaryRows { conn: Some(self), columns, done: false })
+    }
+
+    /// `stmt.Close`: COM_STMT_CLOSE, which has no answer.
+    pub(crate) async fn close_statement(&mut self, statement: Statement) -> Result<(), Error> {
+        if self.closed {
+            return Ok(());
+        }
+        self.command(COM_STMT_CLOSE, &statement.id.to_le_bytes()).await
+    }
+
     /// `readResultSetHeaderPacket`: the column count, zero after an OK packet.
     async fn read_result_header(&mut self) -> Result<usize, Error> {
         let data = self.read_packet().await?;
@@ -915,6 +1062,422 @@ impl Rows<'_> {
     }
 }
 
+/// A binary result set (`binaryRows`), read row by row.
+pub(crate) struct BinaryRows<'a> {
+    conn: Option<&'a mut Conn>,
+    pub(crate) columns: Vec<Column>,
+    done: bool,
+}
+
+impl BinaryRows<'_> {
+    /// `binaryRows.readRow`: the next row, or `None` after the last.
+    pub(crate) async fn next(&mut self) -> Result<Option<Vec<Value>>, Error> {
+        if self.done {
+            return Ok(None);
+        }
+        let Some(conn) = self.conn.as_deref_mut() else { return Ok(None) };
+        let data = conn.read_packet().await?;
+        if data[0] != OK {
+            if data[0] == EOF {
+                conn.end_of_rows(&data);
+                self.done = true;
+                if conn.status & STATUS_MORE_RESULTS == 0 {
+                    self.conn = None;
+                }
+                return Ok(None);
+            }
+            self.conn = None;
+            return Err(decode_error(&data));
+        }
+        decode_binary_row(&data, &self.columns).map(Some)
+    }
+
+    /// `Close`: read what is left of this and any further results.
+    pub(crate) async fn close(mut self) -> Result<(), Error> {
+        let Some(conn) = self.conn.take() else { return Ok(()) };
+        if conn.closed {
+            return Err(Error::Connection);
+        }
+        if !self.done {
+            conn.skip_rows().await?;
+        }
+        conn.discard_results().await
+    }
+}
+
+/// The values of one binary row packet.
+fn decode_binary_row(data: &[u8], columns: &[Column]) -> Result<Vec<Value>, Error> {
+    let mut position = 1 + ((columns.len() + 7 + 2) >> 3);
+    let mask = data.get(1..position).ok_or(Error::Failed)?;
+    let mut row = Vec::with_capacity(columns.len());
+    let take = |position: usize, count: usize| data.get(position..position + count).ok_or(Error::Connection);
+    for (index, column) in columns.iter().enumerate() {
+        if (mask[(index + 2) >> 3] >> ((index + 2) & 7)) & 1 == 1 {
+            row.push(Value::Null);
+            continue;
+        }
+        let unsigned = column.flags & FLAG_UNSIGNED != 0;
+        let value = match column.field_type {
+            field::NULL => Value::Null,
+            field::TINY => {
+                let byte = take(position, 1)?[0];
+                position += 1;
+                Value::Int(if unsigned { i64::from(byte) } else { i64::from(byte as i8) })
+            }
+            field::SHORT | field::YEAR => {
+                let bytes = take(position, 2)?;
+                position += 2;
+                let raw = u16::from_le_bytes([bytes[0], bytes[1]]);
+                Value::Int(if unsigned { i64::from(raw) } else { i64::from(raw as i16) })
+            }
+            field::INT24 | field::LONG => {
+                let bytes = take(position, 4)?;
+                position += 4;
+                let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                Value::Int(if unsigned { i64::from(raw) } else { i64::from(raw as i32) })
+            }
+            field::LONG_LONG => {
+                let bytes = take(position, 8)?;
+                position += 8;
+                let raw = u64::from_le_bytes(bytes.try_into().map_err(|_| Error::Failed)?);
+                match i64::try_from(raw) {
+                    Ok(value) if unsigned => Value::Int(value),
+                    Err(_) if unsigned => Value::Bytes(raw.to_string().into_bytes()),
+                    _ => Value::Int(raw as i64),
+                }
+            }
+            field::FLOAT => {
+                let bytes = take(position, 4)?;
+                position += 4;
+                Value::Float32(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            }
+            field::DOUBLE => {
+                let bytes = take(position, 8)?;
+                position += 8;
+                Value::Float64(f64::from_le_bytes(bytes.try_into().map_err(|_| Error::Failed)?))
+            }
+            field::DECIMAL
+            | field::NEW_DECIMAL
+            | field::VARCHAR
+            | field::BIT
+            | field::ENUM
+            | field::SET
+            | field::TINY_BLOB
+            | field::MEDIUM_BLOB
+            | field::LONG_BLOB
+            | field::BLOB
+            | field::VAR_STRING
+            | field::STRING
+            | field::GEOMETRY
+            | field::JSON
+            | field::VECTOR => {
+                let (value, size) = read_lenenc_string(&data[position..])?;
+                position += size;
+                value.map_or(Value::Null, |value| Value::Bytes(value.to_vec()))
+            }
+            field::DATE | field::NEW_DATE | field::TIME | field::TIMESTAMP | field::DATETIME => {
+                let (count, null, size) = read_lenenc_int(&data[position..]);
+                position += size;
+                if null {
+                    row.push(Value::Null);
+                    continue;
+                }
+                let count = usize::try_from(count).map_err(|_| Error::Failed)?;
+                let source = take(position, count)?;
+                let text = if column.field_type == field::TIME {
+                    let length = match column.decimals {
+                        0x00 | 0x1f => 8,
+                        decimals @ 1..=6 => 9 + decimals,
+                        _ => return Err(Error::Failed),
+                    };
+                    format_binary_time(source, length)?
+                } else {
+                    let length = if column.field_type == field::DATE {
+                        10
+                    } else {
+                        match column.decimals {
+                            0x00 | 0x1f => 19,
+                            decimals @ 1..=6 => 20 + decimals,
+                            _ => return Err(Error::Failed),
+                        }
+                    };
+                    format_binary_date_time(source, length)?
+                };
+                position += count;
+                Value::Bytes(text)
+            }
+            // "unknown field type"
+            _ => return Err(Error::Failed),
+        };
+        row.push(value);
+    }
+    Ok(row)
+}
+
+const ZERO_DATE_TIME: &[u8] = b"0000-00-00 00:00:00.000000";
+
+/// Two decimal digits of `value`, as go-sql-driver's `digits10`/`digits01` tables give them.
+fn two_digits(output: &mut Vec<u8>, value: u8) -> Result<(), Error> {
+    if value > 99 {
+        return Err(Error::Failed);
+    }
+    output.push(b'0' + value / 10);
+    output.push(b'0' + value % 10);
+    Ok(())
+}
+
+/// `appendMicrosecs`.
+fn append_microseconds(output: &mut Vec<u8>, source: &[u8], decimals: i32) -> Result<(), Error> {
+    if decimals <= 0 {
+        return Ok(());
+    }
+    if source.is_empty() {
+        output.extend_from_slice(&b".000000"[..decimals as usize + 1]);
+        return Ok(());
+    }
+    let bytes = source.get(..4).ok_or(Error::Failed)?;
+    let micros = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let mut digits = Vec::with_capacity(6);
+    for part in [micros / 10000, (micros % 10000) / 100, micros % 100] {
+        two_digits(&mut digits, u8::try_from(part).map_err(|_| Error::Failed)?)?;
+    }
+    output.push(b'.');
+    output.extend_from_slice(&digits[..(decimals as usize).min(6)]);
+    Ok(())
+}
+
+/// `formatBinaryDateTime`.
+fn format_binary_date_time(source: &[u8], length: u8) -> Result<Vec<u8>, Error> {
+    if source.is_empty() {
+        return Ok(ZERO_DATE_TIME[..usize::from(length)].to_vec());
+    }
+    if !matches!(length, 10 | 19 | 21..=26) || !matches!(source.len(), 4 | 7 | 11) {
+        return Err(Error::Failed);
+    }
+    let mut output = Vec::with_capacity(usize::from(length));
+    let year = u16::from_le_bytes([source[0], source[1]]);
+    two_digits(&mut output, u8::try_from(year / 100).map_err(|_| Error::Failed)?)?;
+    two_digits(&mut output, (year % 100) as u8)?;
+    output.push(b'-');
+    two_digits(&mut output, source[2])?;
+    output.push(b'-');
+    two_digits(&mut output, source[3])?;
+    if length == 10 {
+        return Ok(output);
+    }
+    if source.len() == 4 {
+        output.extend_from_slice(&ZERO_DATE_TIME[10..usize::from(length)]);
+        return Ok(output);
+    }
+    output.push(b' ');
+    two_digits(&mut output, source[4])?;
+    output.push(b':');
+    two_digits(&mut output, source[5])?;
+    output.push(b':');
+    two_digits(&mut output, source[6])?;
+    append_microseconds(&mut output, &source[7..], i32::from(length) - 20)?;
+    Ok(output)
+}
+
+/// `formatBinaryTime`.
+fn format_binary_time(source: &[u8], length: u8) -> Result<Vec<u8>, Error> {
+    if source.is_empty() {
+        return Ok(ZERO_DATE_TIME[11..11 + usize::from(length)].to_vec());
+    }
+    if !matches!(length, 8 | 10..=15) || !matches!(source.len(), 8 | 12) {
+        return Err(Error::Failed);
+    }
+    let mut output = Vec::with_capacity(usize::from(length) + 2);
+    if source[0] == 1 {
+        output.push(b'-');
+    }
+    let days = u32::from_le_bytes([source[1], source[2], source[3], source[4]]);
+    let hours = i64::from(days) * 24 + i64::from(source[5]);
+    if hours >= 100 {
+        output.extend_from_slice(hours.to_string().as_bytes());
+    } else {
+        two_digits(&mut output, hours as u8)?;
+    }
+    output.push(b':');
+    two_digits(&mut output, source[6])?;
+    output.push(b':');
+    two_digits(&mut output, source[7])?;
+    append_microseconds(&mut output, &source[8..], i32::from(length) - 9)?;
+    Ok(output)
+}
+
+impl Column {
+    /// Whether go-sql-driver names the column type as binary (`typeDatabaseName`), which `formatValue` shows in hex:
+    /// BIT, the BLOB types and BINARY and VARBINARY.
+    fn binary(&self) -> bool {
+        let binary = self.charset == BINARY_COLLATION;
+        match self.field_type {
+            field::BIT => true,
+            field::BLOB | field::TINY_BLOB | field::MEDIUM_BLOB | field::LONG_BLOB | field::VARCHAR | field::VAR_STRING => binary,
+            field::STRING => binary && self.flags & (FLAG_ENUM | FLAG_SET) == 0,
+            _ => false,
+        }
+    }
+}
+
+/// The grid cell of a binary-protocol value (`formatGridValue`).
+fn grid_cell(value: &Value, column: &Column) -> crate::values::Value {
+    use crate::values::{Value as Cell, binary_preview, bounded_text, format_float, format_float32};
+    match value {
+        Value::Null => Cell { kind: "null", text: String::new() },
+        Value::Int(number) => Cell { kind: "text", text: number.to_string() },
+        Value::Float32(number) => Cell { kind: "text", text: format_float32(*number) },
+        Value::Float64(number) => Cell { kind: "text", text: format_float(*number) },
+        Value::Bytes(bytes) if column.binary() => binary_preview(bytes),
+        Value::Bytes(bytes) => bounded_text(bytes),
+    }
+}
+
+/// `mysqlServerFlavor`: `mysql` for MySQL 8.4 or later 8.x Community, Enterprise or Homebrew builds, `mariadb` for
+/// MariaDB 11.8 or later 11.x, else nothing.
+fn server_flavor(version: &str, comment: &str) -> Option<&'static str> {
+    // `mysqlBackupVersion`: the first `major.minor.patch` in the text.
+    let numbers = |text: &str| -> Option<(u64, u64)> {
+        let bytes = text.as_bytes();
+        let digits = |from: usize| bytes[from..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+        let mut start = 0;
+        while start < bytes.len() {
+            if bytes[start].is_ascii_digit() && (start == 0 || !bytes[start - 1].is_ascii_digit()) {
+                let major = digits(start);
+                let dot = start + major;
+                if bytes.get(dot) == Some(&b'.') {
+                    let minor = digits(dot + 1);
+                    let second = dot + 1 + minor;
+                    if minor > 0 && bytes.get(second) == Some(&b'.') && digits(second + 1) > 0 {
+                        // `strconv.Atoi` of an out-of-range number gives 0.
+                        let value = |from: usize, count: usize| text[from..from + count].parse().unwrap_or(0);
+                        return Some((value(start, major), value(dot + 1, minor)));
+                    }
+                }
+            }
+            start += 1;
+        }
+        None
+    };
+    if version.to_lowercase().contains("mariadb") {
+        return numbers(version).filter(|&(major, minor)| major == 11 && minor >= 8).map(|_| "mariadb");
+    }
+    numbers(version).filter(|&(major, minor)| major == 8 && minor >= 4)?;
+    let comment = comment.to_lowercase();
+    (comment.contains("mysql community server") || comment.contains("mysql enterprise server") || comment == "homebrew").then_some("mysql")
+}
+
+/// `setMySQLPreviewDeadline`: a server-side limit just inside the time left, unless the session's own is lower.
+async fn set_preview_deadline(conn: &mut Conn, flavor: &str, deadline: tokio::time::Instant) -> Result<(), Error> {
+    let variable = if flavor == "mariadb" { "max_statement_time" } else { "max_execution_time" };
+    let mut rows = conn.query(&format!("SELECT @@session.{variable}")).await?;
+    let row = rows.next().await?.ok_or(Error::Failed)?;
+    rows.close().await?;
+    let current: f64 = row
+        .first()
+        .and_then(|value| value.as_deref())
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .and_then(|value| value.parse().ok())
+        .ok_or(Error::Failed)?;
+    let budget = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if budget.is_zero() {
+        return Err(Error::Timeout);
+    }
+    let budget = budget - budget.min(Duration::from_millis(250)).min(budget / 10);
+    let milliseconds = budget.as_millis().max(1);
+    let (limit, requested) = if flavor == "mariadb" {
+        (format!("{}.{:03}", milliseconds / 1000, milliseconds % 1000), milliseconds as f64 / 1000.0)
+    } else {
+        (milliseconds.to_string(), milliseconds as f64)
+    };
+    if current > 0.0 && current <= requested {
+        return Ok(());
+    }
+    conn.exec(&format!("SET SESSION {variable} = {limit}")).await
+}
+
+/// `query` and `explain` for MySQL and MariaDB (`runQueryRequest` without a cursor or parameters): the statement
+/// in a read-only transaction, prepared and run with the binary protocol, and its first rows as a grid.
+pub async fn run_query(source: &Source, sql: &str, plan: bool) -> Result<(crate::postgres::Grid, u128), Issue> {
+    use crate::postgres::{COLUMN_LIMIT, Grid, MAX_SQL_BYTES, QUERY_GRID_BYTES, QUERY_ROW_LIMIT};
+    const BUDGET: Duration = Duration::from_secs(12);
+    let settings = settings(source)?;
+    if sql.trim().is_empty() || sql.len() > MAX_SQL_BYTES {
+        return Err(Issue::Failed);
+    }
+    let deadline = tokio::time::Instant::now() + BUDGET;
+    let mut conn: Option<Conn> = None;
+    let work = async {
+        conn = Some(Conn::connect(source, &settings, BUDGET).await?);
+        let session = conn.as_mut().ok_or(Error::Failed)?;
+        session.exec("START TRANSACTION READ ONLY").await?;
+        let mut rows = session.query("SELECT @@session.sql_mode, VERSION(), @@version_comment").await?;
+        let row = rows.next().await?.ok_or(Error::Failed)?;
+        rows.close().await?;
+        let [Some(mode), Some(version), Some(comment)] = row.as_slice() else { return Err(Error::Failed) };
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let dialect = crate::sql_check::Dialect::mysql(&text(mode));
+        let allowed = if plan { crate::sql_check::explain_allowed_in(sql, dialect) } else { crate::sql_check::read_query_allowed_in(sql, dialect) };
+        if !allowed {
+            return Err(Error::Failed);
+        }
+        let statement = if plan { format!("EXPLAIN {sql}") } else { sql.to_owned() };
+        if let Some(flavor) = server_flavor(&text(version), &text(comment)) {
+            set_preview_deadline(session, flavor, deadline).await?;
+        }
+        let started = std::time::Instant::now();
+        let mut prepared = session.prepare(&statement).await?;
+        let grid = {
+            let mut rows = session.execute(&mut prepared).await?;
+            if rows.columns.is_empty() {
+                // "This statement did not return any columns."
+                return Err(Error::Failed);
+            }
+            let columns = rows.columns.clone();
+            let visible = columns.len().min(COLUMN_LIMIT);
+            let mut grid = Grid {
+                columns: columns[..visible].iter().map(|column| column.name.clone()).collect(),
+                rows: Vec::new(),
+                more_rows: false,
+                hidden_columns: columns.len() - visible,
+            };
+            let mut remaining = if plan { None } else { Some(QUERY_GRID_BYTES.checked_sub(crate::json::go_encoded_len(&grid)).ok_or(Error::Failed)?) };
+            while let Some(row) = rows.next().await? {
+                if grid.rows.len() == QUERY_ROW_LIMIT {
+                    grid.more_rows = true;
+                    break;
+                }
+                let cells: Vec<_> = row.iter().zip(&columns).take(visible).map(|(value, column)| grid_cell(value, column)).collect();
+                if let Some(remaining) = remaining.as_mut() {
+                    let cost = crate::json::go_encoded_len(&cells) + usize::from(!grid.rows.is_empty());
+                    if cost > *remaining {
+                        grid.more_rows = true;
+                        break;
+                    }
+                    *remaining -= cost;
+                }
+                grid.rows.push(cells);
+            }
+            // Closing a clipped stream can surface a server error from unread rows.
+            rows.close().await?;
+            grid
+        };
+        let elapsed = started.elapsed().as_millis();
+        session.close_statement(prepared).await?;
+        // The Go driver rolls back in a deferred call and ignores its result.
+        let _ = session.exec("ROLLBACK").await;
+        Ok((grid, elapsed))
+    };
+    let result = match tokio::time::timeout_at(deadline, work).await {
+        Ok(result) => result,
+        Err(_) => Err(Error::Timeout),
+    };
+    if let Some(conn) = conn {
+        conn.close().await;
+    }
+    result.map_err(Issue::from)
+}
+
 /// `verify-profile` for MySQL and MariaDB (`connectionDiagnostics`): connect, ping, and read the server, database
 /// and user in a read-only transaction.
 pub async fn verify_profile(source: &Source) -> Result<(), Issue> {
@@ -998,6 +1561,40 @@ mod tests {
             187, 168, 88, 162, 249, 57, 35, 85, 79, 238, 167, 106, 68, 117, 56, 135, 171, 47, 20, 14, 133, 79, 15, 229, 124, 160, 176, 100, 138, 14,
         ];
         assert_eq!(sign_ed25519(b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "foobar"), expected);
+    }
+
+    #[test]
+    fn binary_dates_and_times_follow_go() {
+        // go-sql-driver's TestFormatBinaryDateTime and TestFormatBinaryTime cases.
+        let date_time = |source: &[u8], length| String::from_utf8(format_binary_date_time(source, length).unwrap()).unwrap();
+        assert_eq!(date_time(&[], 19), "0000-00-00 00:00:00");
+        assert_eq!(date_time(&[], 10), "0000-00-00");
+        assert_eq!(date_time(&[222, 7, 3, 15], 10), "2014-03-15");
+        assert_eq!(date_time(&[222, 7, 3, 15], 19), "2014-03-15 00:00:00");
+        assert_eq!(date_time(&[222, 7, 3, 15, 11, 22, 33], 19), "2014-03-15 11:22:33");
+        assert_eq!(date_time(&[222, 7, 3, 15, 11, 22, 33, 64, 226, 1, 0], 26), "2014-03-15 11:22:33.123456");
+        assert_eq!(date_time(&[222, 7, 3, 15, 11, 22, 33, 64, 226, 1, 0], 23), "2014-03-15 11:22:33.123");
+        assert_eq!(date_time(&[222, 7, 3, 15, 11, 22, 33], 22), "2014-03-15 11:22:33.00");
+        let time = |source: &[u8], length| String::from_utf8(format_binary_time(source, length).unwrap()).unwrap();
+        assert_eq!(time(&[], 8), "00:00:00");
+        assert_eq!(time(&[], 15), "00:00:00.000000");
+        assert_eq!(time(&[0, 0, 0, 0, 0, 1, 2, 3], 8), "01:02:03");
+        assert_eq!(time(&[1, 2, 0, 0, 0, 1, 2, 3], 8), "-49:02:03");
+        assert_eq!(time(&[0, 5, 0, 0, 0, 1, 2, 3, 64, 226, 1, 0], 15), "121:02:03.123456");
+        assert_eq!(time(&[0, 0, 0, 0, 0, 1, 2, 3, 64, 226, 1, 0], 12), "01:02:03.123");
+    }
+
+    #[test]
+    fn server_flavors_follow_go() {
+        assert_eq!(server_flavor("8.4.13", "Homebrew"), Some("mysql"));
+        assert_eq!(server_flavor("8.4.3", "MySQL Community Server - GPL"), Some("mysql"));
+        assert_eq!(server_flavor("9.1.0", "MySQL Community Server - GPL"), None);
+        assert_eq!(server_flavor("8.0.40", "MySQL Community Server - GPL"), None);
+        assert_eq!(server_flavor("8.4.2-2", "Percona Server (GPL)"), None);
+        assert_eq!(server_flavor("11.8.10-MariaDB", "Homebrew"), Some("mariadb"));
+        assert_eq!(server_flavor("5.5.5-11.8.2-MariaDB-log", ""), None);
+        assert_eq!(server_flavor("11.4.5-MariaDB", ""), None);
+        assert_eq!(server_flavor("v.8.4.1", "homebrew"), Some("mysql"));
     }
 
     #[test]

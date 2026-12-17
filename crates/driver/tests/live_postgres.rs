@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{certificates, checked, client_certificates, same};
+use common::{certificates, checked, client_certificates, same, without_elapsed};
 
 fn postgres_bin() -> Option<PathBuf> {
     let candidates = std::env::var_os("DATAFLECT_TEST_POSTGRES_BIN")
@@ -259,14 +259,6 @@ const VALUES: &[&str] = &[
     "E'ctrl\\x01\\x1f'",
     "'日本語'",
 ];
-
-/// The reply with the elapsed time, which differs between any two runs, set to 0.
-fn without_elapsed(stdout: &str) -> String {
-    let Some(start) = stdout.find("\"query_elapsed_ms\":") else { return stdout.to_owned() };
-    let digits = start + "\"query_elapsed_ms\":".len();
-    let end = stdout[digits..].find(|char: char| !char.is_ascii_digit()).map_or(stdout.len(), |end| digits + end);
-    format!("{}0{}", &stdout[..digits], &stdout[end..])
-}
 
 /// The Go reply to a query, after checking the Rust driver answers it the same without the Go build.
 fn query(cluster: &Cluster, database: &str, sql: &str) -> Option<String> {

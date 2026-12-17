@@ -333,13 +333,13 @@ pub async fn verify_profile(source: &Source) -> Result<(), Issue> {
 }
 
 /// The most columns a grid shows; the rest are counted in `hidden_columns`.
-const COLUMN_LIMIT: usize = 32;
+pub(crate) const COLUMN_LIMIT: usize = 32;
 /// The rows of a query preview.
-const QUERY_ROW_LIMIT: usize = 200;
+pub(crate) const QUERY_ROW_LIMIT: usize = 200;
 /// The encoded size of a query preview grid, kept below the view and CSV limits.
-const QUERY_GRID_BYTES: usize = (3 << 20) - 1024;
+pub(crate) const QUERY_GRID_BYTES: usize = (3 << 20) - 1024;
 /// The longest SQL a query preview accepts.
-const MAX_SQL_BYTES: usize = 128 * 1024;
+pub(crate) const MAX_SQL_BYTES: usize = 128 * 1024;
 
 /// A result grid (`grid`).
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
