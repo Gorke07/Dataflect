@@ -357,6 +357,42 @@ DENY SELECT ON dbo.hidden_key (k) TO app;
 GRANT SHOWPLAN TO app;
 ";
 
+const STRUCTURE_FIXTURE: &str = "
+SET QUOTED_IDENTIFIER ON;
+CREATE TABLE dbo.customers (
+    id int IDENTITY PRIMARY KEY,
+    region char(2) NOT NULL,
+    code dbo.money_code,
+    label sysname NULL,
+    email varchar(200) NULL CONSTRAINT df_email DEFAULT ('none@example.com'),
+    score decimal(9,3) NOT NULL DEFAULT 0,
+    ratio float(24), created datetime2(3) DEFAULT SYSUTCDATETIME(), offset_at datetimeoffset(0), clock time(5),
+    blob varbinary(max), photo varbinary(16), wide nvarchar(max), doubled AS (score * 2) PERSISTED,
+    CONSTRAINT uq_customer UNIQUE (region, code),
+    CONSTRAINT ck_score CHECK (score >= 0 AND region <> N'XX')
+);
+CREATE INDEX ix_customer_email ON dbo.customers (email DESC) INCLUDE (score, created) WHERE email IS NOT NULL;
+CREATE INDEX ix_disabled ON dbo.customers (ratio);
+ALTER INDEX ix_disabled ON dbo.customers DISABLE;
+CREATE TABLE dbo.orders (
+    order_id int NOT NULL, line int NOT NULL, customer int NOT NULL REFERENCES dbo.customers (id) ON DELETE CASCADE,
+    region char(2) NOT NULL, code nvarchar(12) NOT NULL, parent_id int NULL, parent_line int NULL,
+    CONSTRAINT pk_orders PRIMARY KEY (order_id, line),
+    CONSTRAINT fk_order_customer_code FOREIGN KEY (region, code) REFERENCES dbo.customers (region, code),
+    CONSTRAINT fk_parent FOREIGN KEY (parent_id, parent_line) REFERENCES dbo.orders (order_id, line)
+);
+CREATE TABLE dbo.audit (id int PRIMARY KEY, order_id int, line int, secret_note nvarchar(20),
+    CONSTRAINT fk_audit_order FOREIGN KEY (order_id, line) REFERENCES dbo.orders (order_id, line) ON DELETE SET NULL ON UPDATE SET DEFAULT);
+DENY SELECT ON dbo.audit (secret_note) TO app;
+CREATE TABLE dbo.lonely (id int PRIMARY KEY);
+CREATE TABLE dbo.heap (a int, b nvarchar(10));
+EXEC('CREATE VIEW dbo.active_customers AS SELECT id, email FROM dbo.customers WHERE score > 0');
+EXEC('CREATE VIEW dbo.hidden_view WITH ENCRYPTION AS SELECT id FROM dbo.customers');
+GRANT REFERENCES ON TYPE::dbo.money_code TO app;
+GRANT VIEW DEFINITION ON dbo.customers TO app;
+GRANT VIEW DEFINITION ON dbo.active_customers TO app;
+";
+
 const WIDE_FIXTURE: &str = "
 CREATE USER app FOR LOGIN app;
 ALTER ROLE db_datareader ADD MEMBER app;
@@ -384,12 +420,65 @@ fn sqlserver_reads_match_the_go_driver() {
     server.exec("master", FIXTURE);
     server.exec("app", APP_FIXTURE);
     server.exec("app", BROWSE_FIXTURE);
+    // An alias type must exist before the batch that uses it is compiled.
+    server.exec("app", "CREATE TYPE dbo.money_code FROM nvarchar(12) NOT NULL;");
+    server.exec("app", STRUCTURE_FIXTURE);
     server.exec("wide", WIDE_FIXTURE);
     server.exec("odd", ODD_FIXTURE);
     connections_match(&server);
     catalogs_match(&server);
     browsing_matches(&server);
     selects_match(&server);
+    structures_match(&server);
+}
+
+fn structures_match(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let run = |operation: &str, schema: &str, name: &str, kind: &str| {
+        let body = request(operation, port, &ca, |value| value["object"] = serde_json::json!({"schema": schema, "name": name, "kind": kind}));
+        compare(operation, &body, true).unwrap()
+    };
+    let customers = run("relation-structure", "dbo", "customers", "table");
+    assert!(customers.contains("[dbo].[money_code]") && customers.contains("ix_customer_email") && customers.contains("CHECK"), "{customers}");
+    let orders = run("object-relationships", "dbo", "orders", "table");
+    assert!(orders.contains("fk_parent") && orders.contains("CASCADE"), "{orders}");
+    for (schema, name, kind) in [
+        ("dbo", "orders", "table"),
+        ("dbo", "audit", "table"),
+        ("dbo", "lonely", "table"),
+        ("dbo", "heap", "table"),
+        ("dbo", "kinds", "table"),
+        ("dbo", "items", "table"),
+        ("dbo", "partial", "table"),
+        ("dbo", "secret", "table"),
+        ("dbo", "hidden_key", "table"),
+        ("dbo", "active_customers", "view"),
+        ("dbo", "hidden_view", "view"),
+        ("dbo", "item_names", "view"),
+        ("dbo", "customers", "view"),
+        ("dbo", "missing", "table"),
+        ("şema", "Ürün", "table"),
+        ("Sales Data", "Order] Lines", "table"),
+        ("dbo", "customers", "index"),
+        ("dbo", "", "table"),
+    ] {
+        run("relation-structure", schema, name, kind);
+        run("object-relationships", schema, name, kind);
+    }
+    run("object-relationships", "dbo", "customers", "table");
+    run("object-relationships", "dbo", "active_customers", "view");
+    let view = run("relation-structure", "dbo", "active_customers", "view");
+    assert!(view.contains("\"definition\""), "{view}");
+    // With the database's definitions visible the relationships are complete.
+    server.exec("app", "GRANT VIEW DEFINITION TO app;");
+    for name in ["customers", "orders", "audit", "lonely"] {
+        let snapshot = run("object-relationships", "dbo", name, "table");
+        if name == "orders" {
+            assert!(!snapshot.contains("relationships_limited"), "{snapshot}");
+        }
+        run("relation-structure", "dbo", name, "table");
+    }
 }
 
 fn selects_match(server: &Server) {

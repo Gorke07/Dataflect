@@ -326,7 +326,7 @@ impl Request {
                     && self.object.is_none()
             }
             "relation-structure" | "object-relationships" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -675,6 +675,18 @@ pub async fn run(request: &Request) -> Reply {
                 Err(stop) => {
                     Reply { native_migration_issue: Some(stop), change_outcome_unknown: stop == crate::migration::Stop::CommitUnconfirmed, ..Reply::default() }
                 }
+            }
+        }
+        "relation-structure" if request.source.engine == "sqlserver" => {
+            match crate::sqlserver::relation_structure(&request.source, &request.object.clone().unwrap_or_default()).await {
+                Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
+        "object-relationships" if request.source.engine == "sqlserver" => {
+            match crate::sqlserver::object_relationships(&request.source, &request.object.clone().unwrap_or_default()).await {
+                Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
             }
         }
         "relation-structure" => match if request.source.engine == "mysql" {

@@ -9,67 +9,67 @@ use crate::postgres::{self, DEFAULT_OPERATION_TIMEOUT};
 use crate::schema::{SchemaError, boolean, execute, integer, require_visible, rows, text};
 use crate::source::Source;
 
-const ROW_LIMIT: usize = 200;
-const SECTION_BYTES: usize = 256 * 1024;
-const TEXT_BYTES: usize = 4096;
-const VIEW_BYTES: usize = 16 * 1024;
+pub(crate) const ROW_LIMIT: usize = 200;
+pub(crate) const SECTION_BYTES: usize = 256 * 1024;
+pub(crate) const TEXT_BYTES: usize = 4096;
+pub(crate) const VIEW_BYTES: usize = 16 * 1024;
 const INVALID_METADATA: &str = "The database returned invalid relation structure metadata.";
 
 /// `relationStructure`.
 #[derive(Debug, Serialize)]
 pub struct Structure {
-    relation: Object,
-    columns: Vec<StructureColumn>,
-    constraints: Vec<Constraint>,
-    indexes: Vec<IndexPart>,
+    pub(crate) relation: Object,
+    pub(crate) columns: Vec<StructureColumn>,
+    pub(crate) constraints: Vec<Constraint>,
+    pub(crate) indexes: Vec<IndexPart>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    definition: Option<Text>,
-    columns_truncated: bool,
-    constraints_truncated: bool,
-    indexes_truncated: bool,
+    pub(crate) definition: Option<Text>,
+    pub(crate) columns_truncated: bool,
+    pub(crate) constraints_truncated: bool,
+    pub(crate) indexes_truncated: bool,
 }
 
 /// `structureText`.
 #[derive(Debug, Serialize)]
-struct Text {
-    text: String,
-    truncated: bool,
+pub(crate) struct Text {
+    pub(crate) text: String,
+    pub(crate) truncated: bool,
 }
 
 #[derive(Debug, Serialize)]
-struct StructureColumn {
-    name: String,
-    data_type: String,
-    nullable: bool,
+pub(crate) struct StructureColumn {
+    pub(crate) name: String,
+    pub(crate) data_type: String,
+    pub(crate) nullable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    default: Option<Text>,
-    primary_key: i64,
-    identity: bool,
-    generated: bool,
+    pub(crate) default: Option<Text>,
+    pub(crate) primary_key: i64,
+    pub(crate) identity: bool,
+    pub(crate) generated: bool,
 }
 
 #[derive(Debug, Serialize)]
-struct Constraint {
-    name: String,
-    kind: String,
-    definition: Text,
+pub(crate) struct Constraint {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) definition: Text,
 }
 
 #[derive(Debug, Serialize)]
-struct IndexPart {
-    name: String,
-    kind: String,
-    method: String,
-    position: i64,
-    key_part: Text,
-    details: String,
+pub(crate) struct IndexPart {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) method: String,
+    pub(crate) position: i64,
+    pub(crate) key_part: Text,
+    pub(crate) details: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    predicate: Option<Text>,
+    pub(crate) predicate: Option<Text>,
 }
 
 /// `clipStructureText`: at most `limit` bytes, cut at a character boundary. The client encoding is UTF-8, so the text
 /// is always valid.
-fn clip(text: String, limit: usize) -> Text {
+pub(crate) fn clip(text: String, limit: usize) -> Text {
     if text.len() <= limit {
         return Text { text, truncated: false };
     }

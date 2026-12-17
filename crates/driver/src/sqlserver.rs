@@ -818,3 +818,608 @@ async fn read_showplan(conn: &mut Conn, batch: &str) -> Result<crate::postgres::
     }
     Ok(grid)
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Relation structure (`sqlServerStructure`) and relationships (`sqlServerRelationships`).
+
+fn int(value: &tds::Value) -> Result<i64, Failure> {
+    match value {
+        tds::Value::Int(number) => Ok(*number),
+        _ => Err(Issue::Failed.into()),
+    }
+}
+
+fn flag(value: &tds::Value) -> Result<bool, Failure> {
+    match value {
+        tds::Value::Bool(flag) => Ok(*flag),
+        tds::Value::Int(number @ (0 | 1)) => Ok(*number == 1),
+        _ => Err(Issue::Failed.into()),
+    }
+}
+
+/// A NULL as `None`, as `sql.NullString` scans it.
+fn nullable_text(value: &tds::Value) -> Result<Option<String>, Failure> {
+    match value {
+        tds::Value::Null => Ok(None),
+        other => scan_text(other.clone()).map(Some),
+    }
+}
+
+fn nullable_flag(value: &tds::Value) -> Result<Option<bool>, Failure> {
+    match value {
+        tds::Value::Null => Ok(None),
+        other => flag(other).map(Some),
+    }
+}
+
+fn text(value: &tds::Value) -> Result<String, Failure> {
+    nullable_text(value)?.ok_or(Failure::Issue(Issue::Failed))
+}
+
+/// Whether an object can be opened as a relation: a valid name, and a table or a view.
+pub(crate) fn valid_relation(object: &crate::browse::Object, views: bool) -> bool {
+    valid_identifier(&object.schema) && valid_identifier(&object.name) && (object.kind == "table" || views && object.kind == "view")
+}
+
+const STRUCTURE_UNREADABLE_COLUMNS: &str = "EXISTS (
+	SELECT 1 FROM sys.columns AS c WHERE c.object_id=o.object_id
+	  AND (c.is_hidden=1 OR CASE WHEN HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','SELECT',QUOTENAME(c.name),'COLUMN')=1 THEN 0 ELSE 1 END=1))";
+
+const STRUCTURE_COLUMN_JOINS: &str = " JOIN sys.columns AS c ON c.object_id=o.object_id
+	LEFT JOIN sys.computed_columns AS cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id
+	LEFT JOIN sys.default_constraints AS dc ON dc.object_id=c.default_object_id AND dc.parent_object_id=o.object_id
+	LEFT JOIN sys.types AS t ON t.user_type_id=c.user_type_id
+	LEFT JOIN sys.schemas AS ts ON ts.schema_id=t.schema_id
+	LEFT JOIN sys.indexes AS ix ON ix.object_id=o.object_id AND ix.is_primary_key=1
+	LEFT JOIN sys.index_columns AS ic ON ic.object_id=ix.object_id AND ic.index_id=ix.index_id
+		AND ic.column_id=c.column_id AND ic.key_ordinal>0";
+
+fn structure_columns_sql() -> String {
+    format!(
+        "SELECT TOP (201) o.object_id,c.name,t.name,ts.name,CAST(CASE WHEN c.user_type_id<>c.system_type_id THEN 1 ELSE 0 END AS bit),
+	c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,
+	CAST(CASE WHEN c.is_computed=1 OR c.generated_always_type<>0 THEN 1 ELSE 0 END AS bit),
+	COALESCE(ic.key_ordinal,0),
+	CAST(CASE WHEN c.default_object_id<>0 OR c.is_computed=1 THEN 1 ELSE 0 END AS bit),
+	LEFT(CASE WHEN c.is_computed=1 THEN
+		CASE WHEN NOT {STRUCTURE_UNREADABLE_COLUMNS} THEN cc.definition END
+		ELSE COALESCE(dc.definition,OBJECT_DEFINITION(NULLIF(c.default_object_id,0)))
+	END,4097),
+	CAST(CASE WHEN c.is_hidden=0 AND {SELECT_PERMISSION} THEN 1 ELSE 0 END AS bit){RELATION_JOIN}{STRUCTURE_COLUMN_JOINS}{USER_RELATIONS}{EXACT_OBJECT}{} ORDER BY c.column_id",
+        readable_relation()
+    )
+}
+
+fn structure_on_id() -> String {
+    format!("{USER_RELATIONS}{EXACT_OBJECT} AND o.object_id=@object_id{}", readable_relation())
+}
+
+/// A section of a structure within 200 entries and 256 KiB of JSON (`sqlServerStructureSection`).
+struct Section<T> {
+    rows: Vec<T>,
+    size: usize,
+    truncated: bool,
+}
+
+impl<T: serde::Serialize> Section<T> {
+    fn new() -> Self {
+        Self { rows: Vec::new(), size: 0, truncated: false }
+    }
+
+    fn append(&mut self, value: T) -> bool {
+        let encoded = crate::json::go_encoded_len(&value);
+        if self.rows.len() == crate::structure::ROW_LIMIT || self.size + encoded + 1 > crate::structure::SECTION_BYTES {
+            self.truncated = true;
+            return false;
+        }
+        self.size += encoded + 1;
+        self.rows.push(value);
+        true
+    }
+}
+
+/// `sqlServerStructureText`: NUL shown as U+FFFD and the text clipped, either marking it truncated.
+fn structure_text(text: &str, limit: usize) -> crate::structure::Text {
+    let clean = text.replace('\0', "\u{fffd}");
+    let changed = clean != text;
+    let mut value = crate::structure::clip(clean, limit);
+    value.truncated |= changed;
+    value
+}
+
+/// `sqlServerStructureType`: the declared type, or empty when it cannot be shown faithfully.
+fn structure_type(name: &str, schema: &str, alias: bool, length: i64, precision: i64, scale: i64) -> String {
+    if !valid_identifier(name) {
+        return String::new();
+    }
+    if alias {
+        // sysname is SQL Server's built-in Unicode identifier type.
+        if schema == "sys" && name == "sysname" {
+            return name.to_owned();
+        }
+        let qualified = format!("{}.{}", quote(schema), quote(name));
+        if !valid_identifier(schema) || qualified.len() > 512 {
+            return String::new();
+        }
+        return qualified;
+    }
+    match name {
+        "binary" | "varbinary" | "char" | "varchar" | "nchar" | "nvarchar" => {
+            if length == -1 && matches!(name, "varbinary" | "varchar" | "nvarchar") {
+                return format!("{name}(max)");
+            }
+            let mut length = length;
+            if name == "nchar" || name == "nvarchar" {
+                if length % 2 != 0 {
+                    return String::new();
+                }
+                length /= 2;
+            }
+            if !(1..=8000).contains(&length) {
+                return String::new();
+            }
+            format!("{name}({length})")
+        }
+        "decimal" | "numeric" if (1..=38).contains(&precision) && (0..=precision).contains(&scale) => format!("{name}({precision},{scale})"),
+        "decimal" | "numeric" => String::new(),
+        "datetime2" | "datetimeoffset" | "time" if (0..=7).contains(&scale) => format!("{name}({scale})"),
+        "datetime2" | "datetimeoffset" | "time" => String::new(),
+        "float" if (1..=53).contains(&precision) => format!("{name}({precision})"),
+        "float" => String::new(),
+        _ => name.to_owned(),
+    }
+}
+
+/// `relation-structure`: a table's columns, index parts and constraints, or a view's columns and definition.
+pub(crate) async fn relation_structure(source: &Source, object: &crate::browse::Object) -> Result<crate::structure::Structure, Issue> {
+    use crate::structure::{Constraint, IndexPart, Structure, StructureColumn, TEXT_BYTES, VIEW_BYTES};
+    if !valid_relation(object, true) {
+        return Err(Issue::Failed);
+    }
+    with_session(source, "relation-structure", async |session, _| {
+        let conn = &mut session.conn;
+        let kind = if object.kind == "view" { "V" } else { "U" };
+        let mut arguments = vec![("schema", tds::Param::Text(&object.schema)), ("name", tds::Param::Text(&object.name)), ("kind", tds::Param::Text(kind))];
+        let (found, _) = rows(conn, &structure_columns_sql(), &arguments, usize::MAX).await?;
+        let mut columns = Section::new();
+        let mut object_id = 0;
+        for row in &found {
+            let [
+                id,
+                name,
+                type_name,
+                type_schema,
+                alias,
+                length,
+                precision,
+                scale,
+                nullable,
+                identity,
+                generated,
+                primary_key,
+                has_expression,
+                expression,
+                visible,
+            ] = row.as_slice()
+            else {
+                return Err(Issue::Failed.into());
+            };
+            let id = int(id)?;
+            // "The SQL Server relation structure could not be verified."
+            if id <= 0 || object_id != 0 && object_id != id {
+                return Err(Issue::Failed.into());
+            }
+            object_id = id;
+            let name = text(name)?;
+            let (type_name, type_schema) = (nullable_text(type_name)?, nullable_text(type_schema)?.unwrap_or_default());
+            let (alias, length, precision, scale) = (flag(alias)?, int(length)?, int(precision)?, int(scale)?);
+            let (nullable, identity, generated, primary_key) = (flag(nullable)?, flag(identity)?, flag(generated)?, int(primary_key)?);
+            let (has_expression, expression, visible) = (flag(has_expression)?, nullable_text(expression)?, flag(visible)?);
+            let Some(type_name) = type_name.filter(|_| visible && valid_identifier(&name)) else {
+                columns.truncated = true;
+                continue;
+            };
+            let data_type = structure_type(&type_name, &type_schema, alias, length, precision, scale);
+            if data_type.is_empty() {
+                columns.truncated = true;
+                continue;
+            }
+            let mut column = StructureColumn { name, data_type, nullable, default: None, primary_key, identity, generated };
+            match expression.filter(|expression| !expression.is_empty()) {
+                Some(expression) => column.default = Some(structure_text(&expression, TEXT_BYTES)),
+                None if has_expression => columns.truncated = true,
+                None => {}
+            }
+            if !columns.append(column) {
+                break;
+            }
+        }
+        if columns.rows.is_empty() {
+            return Err(Issue::Failed.into());
+        }
+        let mut structure = Structure {
+            relation: object.clone(),
+            columns: columns.rows,
+            constraints: Vec::new(),
+            indexes: Vec::new(),
+            definition: None,
+            columns_truncated: columns.truncated,
+            constraints_truncated: false,
+            indexes_truncated: false,
+        };
+        arguments.push(("object_id", tds::Param::Int(object_id)));
+        if object.kind == "view" {
+            // NULL without enough visibility of the definition, or for an encrypted one.
+            let sql = format!("SELECT LEFT(OBJECT_DEFINITION(o.object_id),16385){RELATION_JOIN}{}", structure_on_id());
+            let (found, _) = rows(conn, &sql, &arguments, usize::MAX).await?;
+            let definition = found.first().and_then(|row| row.first()).ok_or(Failure::Issue(Issue::Failed))?;
+            if let Some(definition) = nullable_text(definition)?.filter(|definition| !definition.is_empty()) {
+                structure.definition = Some(structure_text(&definition, VIEW_BYTES));
+            }
+            return Ok(structure);
+        }
+        // Index predicates and constraint expressions can name columns the login cannot read.
+        if structure.columns_truncated {
+            (structure.indexes_truncated, structure.constraints_truncated) = (true, true);
+            return Ok(structure);
+        }
+        let all_readable = format!(" AND NOT {STRUCTURE_UNREADABLE_COLUMNS}");
+        let sql = format!(
+            "SELECT TOP (201) ix.index_id,ix.name,ix.type,ix.is_primary_key,ix.is_unique,
+	ix.is_disabled,ix.has_filter,LEFT(ix.filter_definition,4097),
+	c.name,ic.is_descending_key,ic.is_included_column{RELATION_JOIN}
+	JOIN sys.indexes AS ix ON ix.object_id=o.object_id AND ix.index_id>0 AND ix.is_hypothetical=0
+	LEFT JOIN sys.index_columns AS ic ON ic.object_id=ix.object_id AND ic.index_id=ix.index_id
+		AND ic.column_id>0 AND (ic.key_ordinal>0 OR ic.is_included_column=1)
+	LEFT JOIN sys.columns AS c ON c.object_id=ic.object_id AND c.column_id=ic.column_id{}{all_readable}
+	ORDER BY ix.is_primary_key DESC,ix.index_id,ic.is_included_column,ic.key_ordinal,ic.index_column_id",
+            structure_on_id()
+        );
+        let (found, _) = rows(conn, &sql, &arguments, usize::MAX).await?;
+        let mut indexes = Section::new();
+        let (mut last_id, mut position) = (0, 0);
+        for (count, row) in found.iter().enumerate() {
+            if count + 1 > crate::structure::ROW_LIMIT {
+                indexes.truncated = true;
+                break;
+            }
+            let [id, name, index_type, primary, unique, disabled, filtered, predicate, column, descending, included] = row.as_slice() else {
+                return Err(Issue::Failed.into());
+            };
+            let (id, name, index_type) = (int(id)?, text(name)?, int(index_type)?);
+            let (primary, unique, disabled, filtered) = (flag(primary)?, flag(unique)?, flag(disabled)?, flag(filtered)?);
+            let (predicate, column) = (nullable_text(predicate)?, nullable_text(column)?);
+            let (descending, included) = (nullable_flag(descending)?, nullable_flag(included)?);
+            if id != last_id {
+                (last_id, position) = (id, 0);
+            }
+            if id < 1 || !valid_identifier(&name) {
+                return Err(Issue::Failed.into());
+            }
+            let method = match index_type {
+                1 => "clustered",
+                2 => "nonclustered",
+                _ => {
+                    indexes.truncated = true;
+                    continue;
+                }
+            };
+            let predicate = predicate.filter(|predicate| !predicate.is_empty());
+            if filtered && predicate.is_none() {
+                indexes.truncated = true;
+                continue;
+            }
+            let (Some(column), Some(descending), Some(included)) = (column.filter(|column| valid_identifier(column)), descending, included) else {
+                return Err(Issue::Failed.into());
+            };
+            let kind = if primary {
+                "Primary"
+            } else if unique {
+                "Unique"
+            } else {
+                "Index"
+            };
+            let mut details = vec![if included {
+                "Included"
+            } else if descending {
+                "Descending"
+            } else {
+                "Ascending"
+            }];
+            if disabled {
+                details.push("Disabled");
+            }
+            let mut part = IndexPart {
+                name,
+                kind: kind.into(),
+                method: method.into(),
+                position: 0,
+                key_part: structure_text(&quote(&column), TEXT_BYTES),
+                details: String::new(),
+                predicate: None,
+            };
+            if filtered {
+                details.push("Partial");
+                part.predicate = predicate.map(|predicate| structure_text(&predicate, TEXT_BYTES));
+            }
+            part.details = details.join(", ");
+            position += 1;
+            part.position = position;
+            if !indexes.append(part) {
+                break;
+            }
+        }
+        let sql = format!("{CONSTRAINT_QUERY}{}{all_readable} ORDER BY CONVERT(varbinary(256),q.name)", structure_on_id());
+        let (found, _) = rows(conn, &sql, &arguments, usize::MAX).await?;
+        let mut constraints = Section::new();
+        for (count, row) in found.iter().enumerate() {
+            if count + 1 > crate::structure::ROW_LIMIT {
+                constraints.truncated = true;
+                break;
+            }
+            let [name, kind, definition] = row.as_slice() else { return Err(Issue::Failed.into()) };
+            let (name, kind, definition) = (text(name)?, text(kind)?, nullable_text(definition)?);
+            let Some(definition) = definition.filter(|definition| valid_identifier(&name) && !definition.is_empty()) else {
+                constraints.truncated = true;
+                continue;
+            };
+            if !constraints.append(Constraint { name, kind, definition: structure_text(&definition, TEXT_BYTES) }) {
+                break;
+            }
+        }
+        (structure.indexes, structure.indexes_truncated) = (indexes.rows, indexes.truncated);
+        (structure.constraints, structure.constraints_truncated) = (constraints.rows, constraints.truncated);
+        Ok(structure)
+    })
+    .await
+}
+
+// The referential action names come from their codes: the catalog's own descriptions carry a fixed collation that
+// cannot be joined with names in the database's.
+const CONSTRAINT_QUERY: &str = "SELECT TOP (201) q.name,q.kind,LEFT(q.definition,4097) FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id
+	CROSS APPLY (
+		SELECT kc.name,CASE WHEN kc.type='PK' THEN 'Primary key' ELSE 'Unique' END AS kind,
+			(CASE WHEN kc.type='PK' THEN N'PRIMARY KEY (' ELSE N'UNIQUE (' END + key_parts.names + N')') AS definition
+		FROM sys.key_constraints AS kc
+		JOIN sys.indexes AS ix ON ix.object_id=kc.parent_object_id AND ix.index_id=kc.unique_index_id
+		CROSS APPLY (
+			SELECT STRING_AGG(CONVERT(nvarchar(max),QUOTENAME(c.name)),N', ') WITHIN GROUP (ORDER BY ic.key_ordinal) AS names
+			FROM sys.index_columns AS ic JOIN sys.columns AS c ON c.object_id=ic.object_id AND c.column_id=ic.column_id
+			WHERE ic.object_id=ix.object_id AND ic.index_id=ix.index_id AND ic.key_ordinal>0
+		) AS key_parts
+		WHERE kc.parent_object_id=o.object_id AND kc.type IN ('PK','UQ')
+		UNION ALL
+		SELECT fk.name,'Foreign key',
+			CASE WHEN parts.total>0 AND parts.total=parts.visible AND target.type='U' AND target.is_ms_shipped=0 THEN
+				N'FOREIGN KEY (' + parts.local_names + N') REFERENCES ' + QUOTENAME(ns.name) + N'.' + QUOTENAME(target.name) +
+				N' (' + parts.target_names + N') ON DELETE ' + CASE fk.delete_referential_action WHEN 0 THEN N'NO ACTION' WHEN 1 THEN N'CASCADE'
+	WHEN 2 THEN N'SET NULL' WHEN 3 THEN N'SET DEFAULT' END +
+				N' ON UPDATE ' + CASE fk.update_referential_action WHEN 0 THEN N'NO ACTION' WHEN 1 THEN N'CASCADE'
+	WHEN 2 THEN N'SET NULL' WHEN 3 THEN N'SET DEFAULT' END
+			END
+		FROM sys.foreign_keys AS fk
+		LEFT JOIN sys.objects AS target ON target.object_id=fk.referenced_object_id
+		LEFT JOIN sys.schemas AS ns ON ns.schema_id=target.schema_id
+		CROSS APPLY (
+			SELECT COUNT(*) AS total,
+				SUM(CASE WHEN rc.is_hidden=0 AND
+					HAS_PERMS_BY_NAME(QUOTENAME(rns.name)+N'.'+QUOTENAME(ro.name),'OBJECT','SELECT',QUOTENAME(rc.name),'COLUMN')=1
+					THEN 1 ELSE 0 END) AS visible,
+				STRING_AGG(CONVERT(nvarchar(max),QUOTENAME(lc.name)),N', ') WITHIN GROUP (ORDER BY fc.constraint_column_id) AS local_names,
+				STRING_AGG(CONVERT(nvarchar(max),QUOTENAME(rc.name)),N', ') WITHIN GROUP (ORDER BY fc.constraint_column_id) AS target_names
+			FROM sys.foreign_key_columns AS fc
+			JOIN sys.columns AS lc ON lc.object_id=fc.parent_object_id AND lc.column_id=fc.parent_column_id
+			LEFT JOIN sys.columns AS rc ON rc.object_id=fc.referenced_object_id AND rc.column_id=fc.referenced_column_id
+			LEFT JOIN sys.objects AS ro ON ro.object_id=fc.referenced_object_id
+			LEFT JOIN sys.schemas AS rns ON rns.schema_id=ro.schema_id
+			WHERE fc.constraint_object_id=fk.object_id
+		) AS parts
+		WHERE fk.parent_object_id=o.object_id
+		UNION ALL
+		SELECT ck.name,'Check',CONVERT(nvarchar(max),N'CHECK ') + ck.definition
+		FROM sys.check_constraints AS ck WHERE ck.parent_object_id=o.object_id
+	) AS q";
+
+const RELATIONSHIP_MAPPING_LIMIT: usize = 1000;
+const RELATIONSHIP_BYTE_LIMIT: usize = 256 * 1024;
+
+fn relationship_sql() -> String {
+    format!(
+        "WITH focal AS (
+	SELECT o.object_id FROM sys.tables AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id{USER_RELATIONS}{EXACT_OBJECT} AND DB_ID()>4 AND o.is_external=0{}
+)
+SELECT TOP ({}) focal.object_id,
+	CONVERT(bit,CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW DEFINITION')=1
+	  AND NOT EXISTS (SELECT 1 FROM sys.database_permissions AS p JOIN sys.user_token AS u ON u.principal_id=p.grantee_principal_id
+	    WHERE p.state='D' AND p.permission_name IN ('VIEW DEFINITION','VIEW SECURITY DEFINITION','CONTROL')) THEN 1 ELSE 0 END),
+	COALESCE(f.object_id,0), COALESCE(k.constraint_column_id,0), m.key_parts, readable.allowed,
+	CASE WHEN readable.allowed=1 THEN ss.name END, CASE WHEN readable.allowed=1 THEN src.name END,
+	CASE WHEN readable.allowed=1 THEN ds.name END, CASE WHEN readable.allowed=1 THEN dst.name END,
+	CASE WHEN readable.allowed=1 THEN f.name END,
+	CASE WHEN readable.allowed=1 THEN sc.name END, CASE WHEN readable.allowed=1 THEN dc.name END,
+	COALESCE(f.update_referential_action,-1), COALESCE(f.delete_referential_action,-1)
+FROM focal
+LEFT JOIN sys.foreign_keys AS f ON f.parent_object_id=focal.object_id OR f.referenced_object_id=focal.object_id
+LEFT JOIN sys.foreign_key_columns AS k ON k.constraint_object_id=f.object_id
+	AND k.parent_object_id=f.parent_object_id AND k.referenced_object_id=f.referenced_object_id
+LEFT JOIN sys.tables AS src ON src.object_id=f.parent_object_id AND src.is_ms_shipped=0 AND src.is_external=0
+LEFT JOIN sys.schemas AS ss ON ss.schema_id=src.schema_id AND ss.name NOT IN (N'sys',N'INFORMATION_SCHEMA')
+LEFT JOIN sys.columns AS sc ON sc.object_id=src.object_id AND sc.column_id=k.parent_column_id AND sc.is_hidden=0
+LEFT JOIN sys.tables AS dst ON dst.object_id=f.referenced_object_id AND dst.is_ms_shipped=0 AND dst.is_external=0
+LEFT JOIN sys.schemas AS ds ON ds.schema_id=dst.schema_id AND ds.name NOT IN (N'sys',N'INFORMATION_SCHEMA')
+LEFT JOIN sys.columns AS dc ON dc.object_id=dst.object_id AND dc.column_id=k.referenced_column_id AND dc.is_hidden=0
+OUTER APPLY (SELECT COUNT(*) AS key_parts FROM sys.index_columns AS ic
+	WHERE ic.object_id=dst.object_id AND ic.index_id=f.key_index_id AND ic.key_ordinal>0) AS m
+CROSS APPLY (VALUES (CONVERT(bit,CASE WHEN sc.column_id IS NOT NULL AND dc.column_id IS NOT NULL
+	AND HAS_PERMS_BY_NAME(QUOTENAME(ss.name)+N'.'+QUOTENAME(src.name),'OBJECT','SELECT',QUOTENAME(sc.name),'COLUMN')=1
+	AND HAS_PERMS_BY_NAME(QUOTENAME(ds.name)+N'.'+QUOTENAME(dst.name),'OBJECT','SELECT',QUOTENAME(dc.name),'COLUMN')=1
+	THEN 1 ELSE 0 END))) AS readable(allowed)
+ORDER BY f.object_id,k.constraint_column_id",
+        readable_relation(),
+        RELATIONSHIP_MAPPING_LIMIT + 1
+    )
+}
+
+fn relationship_action(action: i64) -> &'static str {
+    match action {
+        0 => "NO ACTION",
+        1 => "CASCADE",
+        2 => "SET NULL",
+        3 => "SET DEFAULT",
+        _ => "",
+    }
+}
+
+/// One foreign key as its rows arrive (`sqlServerRelationshipEdge`).
+#[derive(Default)]
+struct Edge {
+    id: i64,
+    parts: i64,
+    count: i64,
+    /// Source, target, name, update and delete actions.
+    identity: Option<(crate::browse::Object, crate::browse::Object, String, i64, i64)>,
+    columns: Vec<crate::schema::ColumnPair>,
+    withheld: bool,
+}
+
+/// `object-relationships`: the foreign keys into and out of a table, each whole or not at all.
+pub(crate) async fn object_relationships(source: &Source, object: &crate::browse::Object) -> Result<crate::schema::Snapshot, Issue> {
+    use crate::schema::{ColumnPair, ForeignKey, Snapshot, Table};
+    if !valid_relation(object, false) {
+        return Err(Issue::Failed);
+    }
+    with_session(source, "object-relationships", async |session, _| {
+        let arguments = [("schema", tds::Param::Text(&object.schema)), ("name", tds::Param::Text(&object.name)), ("kind", tds::Param::Text("U"))];
+        let (found, _) = rows(&mut session.conn, &relationship_sql(), &arguments, usize::MAX).await?;
+        let mut snapshot = Snapshot {
+            engine: "sqlserver",
+            tables: Vec::new(),
+            schema_name: String::new(),
+            namespaces: Vec::new(),
+            scope_complete: None,
+            relationships_limited: false,
+            migration_relation_names: None,
+        };
+        let add_table = |snapshot: &mut Snapshot, item: &crate::browse::Object| -> usize {
+            if let Some(index) = snapshot.tables.iter().position(|table| table.object == *item) {
+                return index;
+            }
+            snapshot.tables.push(Table {
+                object: item.clone(),
+                columns: Vec::new(),
+                facets: Default::default(),
+                foreign_keys: Vec::new(),
+                migration_append: None,
+                migration_indexes: None,
+                limitations: Vec::new(),
+            });
+            snapshot.tables.len() - 1
+        };
+        add_table(&mut snapshot, object);
+        let flush = |snapshot: &mut Snapshot, edge: &Edge| {
+            if edge.id == 0 {
+                return;
+            }
+            let Some((source, target, name, update, delete)) = edge.identity.as_ref().filter(|_| !edge.withheld && edge.count == edge.parts) else {
+                snapshot.relationships_limited = true;
+                return;
+            };
+            let index = add_table(snapshot, source);
+            add_table(snapshot, target);
+            snapshot.tables[index].foreign_keys.push(ForeignKey {
+                name: name.clone(),
+                target_schema: target.schema.clone(),
+                target_name: target.name.clone(),
+                columns: edge.columns.clone(),
+                on_update: relationship_action(*update).into(),
+                on_delete: relationship_action(*delete).into(),
+                match_type: "NONE".into(),
+            });
+        };
+        let incomplete = || Failure::Issue(Issue::Failed);
+        let mut edge = Edge::default();
+        let (mut focal, mut metadata_bytes, mut seen_empty) = (0, 0, false);
+        for (index, row) in found.iter().enumerate() {
+            if index + 1 > RELATIONSHIP_MAPPING_LIMIT {
+                // "Relationship inspection supports up to 1000 foreign-key column mappings."
+                return Err(incomplete());
+            }
+            let [current, complete, id, order, parts, readable, source_schema, source_name, target_schema, target_name, name, from, to, update, delete] =
+                row.as_slice()
+            else {
+                return Err(incomplete());
+            };
+            let (current, complete, id, order, parts, readable) = (int(current)?, flag(complete)?, int(id)?, int(order)?, int(parts)?, flag(readable)?);
+            let names = [source_schema, source_name, target_schema, target_name, name, from, to].map(nullable_text);
+            let (update, delete) = (int(update)?, int(delete)?);
+            if current <= 0 || focal != 0 && current != focal {
+                return Err(incomplete());
+            }
+            focal = current;
+            snapshot.relationships_limited |= !complete;
+            if id == 0 && index == 0 {
+                if order != 0 || parts != 0 || readable {
+                    return Err(incomplete());
+                }
+                // The placeholder for a readable table without foreign keys.
+                seen_empty = true;
+                continue;
+            }
+            if seen_empty || id <= 0 || id < edge.id {
+                return Err(incomplete());
+            }
+            if id != edge.id {
+                flush(&mut snapshot, &edge);
+                edge = Edge { id, parts, ..Edge::default() };
+            }
+            edge.count += 1;
+            if !readable || order != edge.count || parts != edge.parts || parts <= 0 || parts > RELATIONSHIP_MAPPING_LIMIT as i64 || order > parts {
+                edge.withheld = true;
+                continue;
+            }
+            let mut fields = Vec::with_capacity(7);
+            for field in names {
+                let field = field?;
+                if !field.as_deref().is_some_and(valid_identifier) {
+                    edge.withheld = true;
+                }
+                let field = field.unwrap_or_default();
+                metadata_bytes += field.len();
+                fields.push(field);
+            }
+            if metadata_bytes > RELATIONSHIP_BYTE_LIMIT {
+                // "The selected object's relationship metadata exceeds 256 KiB."
+                return Err(incomplete());
+            }
+            let [source_schema, source_name, target_schema, target_name, name, from, to] = <[String; 7]>::try_from(fields).map_err(|_| incomplete())?;
+            let identity = (
+                crate::browse::Object { schema: source_schema, name: source_name, kind: "table".into() },
+                crate::browse::Object { schema: target_schema, name: target_name, kind: "table".into() },
+                name,
+                update,
+                delete,
+            );
+            if identity.0 != *object && identity.1 != *object
+                || relationship_action(update).is_empty()
+                || relationship_action(delete).is_empty()
+                || !edge.columns.is_empty() && edge.identity.as_ref() != Some(&identity)
+                || edge.columns.iter().any(|pair| pair.from == from || pair.to.as_deref() == Some(to.as_str()))
+            {
+                edge.withheld = true;
+            }
+            if !edge.withheld {
+                edge.identity = Some(identity);
+                edge.columns.push(ColumnPair { from, to: Some(to) });
+            }
+        }
+        if focal == 0 {
+            return Err(Issue::Failed.into());
+        }
+        flush(&mut snapshot, &edge);
+        if crate::json::go_encoded_len(&snapshot) > RELATIONSHIP_BYTE_LIMIT {
+            return Err(incomplete());
+        }
+        Ok(snapshot)
+    })
+    .await
+}
