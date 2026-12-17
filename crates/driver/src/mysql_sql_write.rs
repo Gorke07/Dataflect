@@ -213,7 +213,7 @@ async fn guard_effects(conn: &mut Conn, statement: &Statement, columns: &[DataCo
     if fields.iter().any(|field| field.Generated) {
         return Err(Stop::UnsupportedTarget);
     }
-    let protected = protected_columns(conn, statement, columns).await.map_err(|_| Stop::UnsupportedTarget)?;
+    let protected = protected_columns(conn, &statement.object, columns).await.map_err(|_| Stop::UnsupportedTarget)?;
     if statement.assignments.iter().any(|assignment| protected.contains(&assignment.name)) {
         return Err(Stop::UnsupportedTarget);
     }
@@ -222,8 +222,8 @@ async fn guard_effects(conn: &mut Conn, statement: &Statement, columns: &[DataCo
 
 /// `nativeDataProtectedColumns` for MySQL: every indexed column, since an inbound foreign key can be hidden by
 /// privileges, after refusing a table with an `ON UPDATE` column (`verifyNativeDataMySQLColumns`).
-async fn protected_columns(conn: &mut Conn, statement: &Statement, columns: &[DataColumn]) -> Result<HashSet<String>, Error> {
-    let table = catalog::qualified(&statement.object);
+pub(crate) async fn protected_columns(conn: &mut Conn, object: &crate::browse::Object, columns: &[DataColumn]) -> Result<HashSet<String>, Error> {
+    let table = catalog::qualified(object);
     let header = |names: &[mysql::Column], want: &str| names.iter().position(|column| column.name.eq_ignore_ascii_case(want));
     {
         let mut rows = conn.query(&format!("SHOW FULL COLUMNS FROM {table}")).await?;

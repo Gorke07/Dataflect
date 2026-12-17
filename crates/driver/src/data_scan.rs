@@ -97,7 +97,7 @@ pub(crate) fn same_shape(left: &Key, right: &Key) -> bool {
 }
 
 /// `supportsEngine`: UUID parts only on PostgreSQL, unsigned ones only on MySQL.
-fn supports(key: &Key, mysql: bool) -> bool {
+pub(crate) fn supports(key: &Key, mysql: bool) -> bool {
     key.iter().all(|part| match part {
         KeyPart::Uuid(_) => !mysql,
         KeyPart::Unsigned(_) => mysql,
@@ -163,7 +163,7 @@ pub(crate) enum Bound {
 
 /// `nativeDataScanKeyBounds` for MySQL: the range of an integer column spelled `tinyint` to `bigint`, with an optional
 /// display width and `unsigned`.
-fn mysql_bound(field: &DataColumn) -> Option<Bound> {
+pub(crate) fn mysql_bound(field: &DataColumn) -> Option<Bound> {
     if field.kind != "integer" {
         return None;
     }
@@ -202,7 +202,7 @@ pub(crate) fn key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(V
     engine_key_fields(columns, primary, false)
 }
 
-fn engine_key_fields(columns: &[DataColumn], primary: &[usize], mysql: bool) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
+pub(crate) fn engine_key_fields(columns: &[DataColumn], primary: &[usize], mysql: bool) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
     if primary.is_empty() || primary.len() > MAX_KEY_PARTS {
         return Err(DataIssue::UnsupportedKey);
     }
@@ -373,6 +373,19 @@ fn lookup_statement(binds: &mut Binds, object: &Object, columns: &[DataColumn], 
         statement.push_str(" FOR UPDATE");
     }
     statement
+}
+
+/// `nativeDataKeyLookup` for MySQL, and the statement's arguments.
+pub(crate) fn mysql_key_lookup(
+    object: &Object,
+    columns: &[DataColumn],
+    names: &[String],
+    selected: &[Key],
+    lock: bool,
+) -> (String, Vec<crate::parameters::Typed>) {
+    let mut binds = Binds::new(true);
+    let statement = lookup_statement(&mut binds, object, columns, names, selected, lock);
+    (statement, binds.typed)
 }
 
 /// `nativeDataKeyLookup` for PostgreSQL, and the statement's parameters.

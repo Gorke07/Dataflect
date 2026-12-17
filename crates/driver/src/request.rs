@@ -247,9 +247,9 @@ impl Request {
                     && self.native_import.is_some()
                     && self.no_other_fields()
             }
-            // A transfer between PostgreSQL tables over TLS, with no other field. Keys Go cannot decode are left to it.
+            // A transfer between PostgreSQL or MySQL tables, with no other field. Keys Go cannot decode are left to it.
             "native-data-transfer" => {
-                self.source.engine == "postgres"
+                matches!(self.source.engine.as_str(), "postgres" | "mysql")
                     && self.source.direct_tls()
                     && self.native_data_transfer.as_ref().is_some_and(|input| input.covered() && input.decodes())
                     && self.no_other_fields()

@@ -300,7 +300,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `diagnose-query` | P M S | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der) |
 | `native-query-script` | P M S | P, M (salt okunur) |
 | `native-data-scan`, `native-data-probe` | P M | P, M (salt okunur) |
-| `native-data-transfer` | P M | P |
+| `native-data-transfer` | P M | P, M |
 | `check-row-edits` | M | M (salt okunur, `native_review`) |
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı), M (yazılabilir, `native_review`) |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P, M (sınıflandıran politika yokken) |
@@ -451,6 +451,15 @@ biçimler:
   yalnız izin denetimi iki kez yapılıyor. Canlı testler önizlemeleri, uygulamaları ve sonraki satırları iki sürümde
   karşılaştırıyor. Testlerdeki `compare_in` artık sorgu süresini (`query_elapsed_ms`) karşılaştırmıyor; yük altında
   0 ile 1 ms farkı testi rastgele bozuyordu.
+- **MySQL veri aktarımı (`native-data-transfer`): bitti.** Kaynak ve hedef ayrı bağlantılarda, ikisi de
+  REPEATABLE READ (InnoDB kayıt ve aralık kilitleri). Değerler ikili protokolden geldiği gibi saklanıyor ve database/sql
+  gibi geri bağlanıyor: FLOAT double'a genişliyor, BIT ve `bigint unsigned` işaretsiz sayı oluyor, gerisi bayt. Hedef
+  kilidi SQL yazmayla ortak; güncelleme dizinli ya da `ON UPDATE` sütuna dokunamıyor. Silme, Oracle MySQL'de yazma
+  kilidi altında ve iki kez InnoDB sözlüğüyle (PROCESS gerekiyor) denetleniyor; MariaDB'de `delete_verification`.
+  MySQL'de aynı hedef karşılaştırması veritabanını değil tabloyu ayırt ediyor (Go gibi). SIGTERM yalnız iki uçtan
+  birinde SSH varken dinleniyor. Canlı testler incelemeleri, uygulamaları ve sonraki satırları iki sürümde
+  karşılaştırıyor. Not: MariaDB'de bir güncelleme ile ekleme birlikte uygulandığında Go da `conflict` veriyor
+  (sonraki görüntü farklı); Rust aynı sonucu veriyor.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

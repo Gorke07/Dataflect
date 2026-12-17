@@ -1,4 +1,4 @@
-//! `native-data-transfer` for PostgreSQL (`native_data_transfer.go`, `native_data_transfer_write.go`,
+//! `native-data-transfer` for PostgreSQL and MySQL (`native_data_transfer.go`, `native_data_transfer_write.go`,
 //! `native_data_transfer_lookup.go`): chosen rows of a table on one connection copied to the same table on another,
 //! as reviewed statements or applied in one transaction, each row checked against the revisions the user saw.
 
@@ -204,16 +204,31 @@ fn valid_digest(digest: &str) -> bool {
     crate::migration::valid_digest(digest)
 }
 
-/// `validateNativeDataTransfer` for a PostgreSQL request with no other field.
+/// `sameNativeTransferTarget`: the same table on the same server, where a PostgreSQL database is a server of its own
+/// and a MySQL one is not.
+fn same_target(target: &Source, object: &Object, source: &Source, from: &Object) -> bool {
+    if object != from {
+        return false;
+    }
+    if target.engine == "postgres" {
+        return crate::migration::same_target(target, "", source, "");
+    }
+    let mut source = source.clone();
+    source.database.clone_from(&target.database);
+    crate::migration::same_target(target, "", &source, "")
+}
+
+/// `validateNativeDataTransfer` for a request with no other field.
 fn validate(target: &Source, object: Option<&Object>, input: &Input) -> Result<(), Stop> {
     let invalid = Err(issue("invalid_request"));
+    let mysql = target.engine == "mysql";
     let (Some(object), Some(from)) = (object, input.object.as_ref()) else { return invalid };
     if input.source.engine != target.engine
         || target.read_only != input.review
         || !input.source.read_only
         || !valid_table(object)
         || !valid_table(from)
-        || (object == from && crate::migration::same_target(target, "", &input.source, ""))
+        || same_target(target, object, &input.source, from)
         || !matches!(input.environment.as_str(), "development" | "staging")
         || !valid_digest(&input.source_layout)
         || !valid_digest(&input.target_layout)
@@ -242,8 +257,11 @@ fn validate(target: &Source, object: Option<&Object>, input: &Input) -> Result<(
             }
             if let Some(key) = &row.typed_key {
                 let typed = key.iter().any(|part| !matches!(part, KeyPart::Integer(_)));
-                let postgres = !key.iter().any(|part| matches!(part, KeyPart::Unsigned(_)));
-                if !typed || !postgres || key.len() > data_scan::MAX_KEY_PARTS || !data_scan::same_shape(key, first.typed_key.as_ref().expect("same form")) {
+                if !typed
+                    || !data_scan::supports(key, mysql)
+                    || key.len() > data_scan::MAX_KEY_PARTS
+                    || !data_scan::same_shape(key, first.typed_key.as_ref().expect("same form"))
+                {
                     return invalid;
                 }
             } else {
@@ -266,11 +284,12 @@ fn validate(target: &Source, object: Option<&Object>, input: &Input) -> Result<(
 }
 
 /// A captured row (`nativeDataCapture`): its revision, its cell digests and, when kept, each value as the text
-/// parameter that writes it back.
+/// parameter that writes it back (PostgreSQL) or as the binary protocol gave it (MySQL).
 struct Capture {
     revision: String,
     digests: Vec<String>,
     values: Vec<Option<String>>,
+    raw: Vec<crate::mysql::Value>,
 }
 
 /// `nativeTransferPostgresValue`: the text the server reads back as the same value.
@@ -324,7 +343,7 @@ async fn capture(
             let values =
                 if keep { columns.iter().enumerate().map(|(index, column)| parameter(column.kind, data::raw(values, index))).collect() } else { Vec::new() };
             let digests = row.cells.iter().map(|cell| cell.digest.clone()).collect();
-            captured.insert(identity.to_owned(), Capture { revision: row.revision, digests, values });
+            captured.insert(identity.to_owned(), Capture { revision: row.revision, digests, values, raw: Vec::new() });
         } else if lookup.params.is_some() {
             return Err(DataIssue::Conflict);
         }
@@ -632,6 +651,9 @@ pub async fn run(target: &Source, object: Option<&Object>, input: &Input) -> Res
     policy_classified(target, &input.environment)?;
     validate(target, object, input)?;
     let object = object.expect("validated");
+    if target.engine == "mysql" {
+        return mysql::run(target, object, input).await;
+    }
     let ssh = |source: &Source| source.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty());
     let limits = Limits { deadline: Instant::now() + BUDGET, sigterm: target.read_only || ssh(target) || ssh(&input.source) };
     let keys: HashSet<String> = input.rows.iter().map(Selection::identity).collect();
@@ -653,6 +675,383 @@ pub async fn run(target: &Source, object: Option<&Object>, input: &Input) -> Res
         Err(stop) => Err(stop),
     }
 }
+
+/// The MySQL side: the same transfer over go-sql-driver's binary protocol, with InnoDB's record and gap locks held
+/// in a repeatable-read transaction instead of a table lock.
+mod mysql {
+    use super::*;
+    use crate::mysql::{Conn, Error, Value};
+    use crate::parameters::Typed;
+
+    /// The read budget of the source and of a review (`operationTimeout(nativeDataOperation)`).
+    fn budget(review: bool) -> Duration {
+        if review { READ_BUDGET } else { BUDGET }
+    }
+
+    /// `nativeImportPermissionDenied` for MySQL.
+    fn denied(number: Option<u16>) -> bool {
+        matches!(number, Some(1044 | 1045 | 1142 | 1143 | 1227 | 1370))
+    }
+
+    /// `BeginTx` at repeatable read, read-only when asked.
+    async fn begin(conn: &mut Conn, read_only: bool) -> Result<(), Error> {
+        conn.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").await?;
+        conn.exec(if read_only { "START TRANSACTION READ ONLY" } else { "START TRANSACTION" }).await
+    }
+
+    /// A statement reading the selected rows, with its arguments when it reads them by key.
+    struct Lookup {
+        statement: String,
+        arguments: Option<Vec<Typed>>,
+    }
+
+    /// `nativeDataTransferLookup` for MySQL: every row for digest keys, or the selected rows by the primary index.
+    async fn lookup(conn: &mut Conn, object: &Object, columns: &[DataColumn], primary: &[usize], input: &Input, lock: bool) -> Result<Lookup, DataIssue> {
+        if !input.indexed() {
+            let mut statement = format!("{} LIMIT {}", crate::mysql_data::select(object, columns), data::MAX_ROWS + 1);
+            if lock {
+                statement.push_str(" FOR UPDATE");
+            }
+            return Ok(Lookup { statement, arguments: None });
+        }
+        let keys: Vec<Key> = input.rows.iter().filter_map(Selection::indexed_key).collect();
+        let (names, bounds) = data_scan::engine_key_fields(columns, primary, true)?;
+        // `nativeDataIndexedPrimary`: the index must still be the key, in key order.
+        match crate::mysql_schema::primary_key(conn, object, true).await {
+            Ok(index) if index == names => {}
+            _ => return Err(DataIssue::UnsupportedKey),
+        }
+        if !keys.iter().all(|key| data_scan::fits(key, &bounds)) {
+            return Err(DataIssue::InvalidRequest);
+        }
+        let (statement, arguments) = data_scan::mysql_key_lookup(object, columns, &names, &keys, lock);
+        Ok(Lookup { statement, arguments: Some(arguments) })
+    }
+
+    /// `captureNativeDataRows`: the selected rows the lookup finds. A keyed lookup finding another row is a conflict.
+    async fn capture(
+        conn: &mut Conn,
+        lookup: &Lookup,
+        columns: &[DataColumn],
+        primary: &[usize],
+        keys: &HashSet<String>,
+        keep: bool,
+    ) -> Result<HashMap<String, Capture>, DataIssue> {
+        let mut captured = HashMap::with_capacity(keys.len());
+        let arguments = lookup.arguments.as_deref().unwrap_or_default();
+        crate::mysql_data::walk(conn, &lookup.statement, arguments, columns, primary, &mut |identity, row, values| {
+            if keys.contains(identity) {
+                let digests = row.cells.iter().map(|cell| cell.digest.clone()).collect();
+                let raw = if keep { values.to_vec() } else { Vec::new() };
+                captured.insert(identity.to_owned(), Capture { revision: row.revision, digests, values: Vec::new(), raw });
+            } else if lookup.arguments.is_some() {
+                return Err(DataIssue::Conflict);
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(captured)
+    }
+
+    /// `nativeDataTransferSource` for MySQL.
+    pub(super) async fn read_source(
+        input: &Input,
+        keys: &HashSet<String>,
+        keep: bool,
+        limits: Limits,
+    ) -> Result<(Vec<DataColumn>, HashMap<String, Capture>), Stop> {
+        let source = &input.source;
+        let object = input.object.as_ref().expect("validated");
+        if crate::mysql::settings(source).is_err() {
+            return Err(issue("source_unavailable"));
+        }
+        let unavailable = inventory_issue("source_unavailable");
+        let result = crate::mysql::run_conn(source, READ_BUDGET, limits.deadline, limits.sigterm, async |conn: &mut Conn| {
+            begin(conn, true).await.map_err(|_| issue("source_unavailable"))?;
+            let (catalog, key) = crate::mysql_data::inventory(conn, object, false).await.map_err(&unavailable)?;
+            let (columns, primary) = data::data_columns(&catalog, &key, true).map_err(&unavailable)?;
+            let layout = crate::mysql_data::layout(conn, source, object, &columns).await.map_err(&unavailable)?;
+            if layout != input.source_layout {
+                return Err(issue("conflict"));
+            }
+            let lookup = lookup(conn, object, &columns, &primary, input, false).await.map_err(&unavailable)?;
+            let rows = capture(conn, &lookup, &columns, &primary, keys, keep).await.map_err(&unavailable)?;
+            for selection in &input.rows {
+                let key = selection.identity();
+                if !keys.contains(&key) {
+                    continue;
+                }
+                let row = rows.get(&key);
+                if selection.source_revision.is_some() != row.is_some() || row.is_some_and(|row| Some(&row.revision) != selection.source_revision.as_ref()) {
+                    return Err(issue("conflict"));
+                }
+            }
+            conn.exec("ROLLBACK").await.map_err(|_| issue("source_unavailable"))?;
+            Ok((columns, rows))
+        })
+        .await;
+        result.map_err(|stop| stop.on_side("source_unavailable"))
+    }
+
+    /// `nativeDataUnsignedValue`.
+    fn unsigned(value: &Typed) -> Option<u64> {
+        match value {
+            Typed::Unsigned(number) => Some(*number),
+            Typed::Integer(number) => u64::try_from(*number).ok(),
+            Typed::Bytes(bytes) => {
+                let text = std::str::from_utf8(bytes).ok()?;
+                text.parse::<u64>().ok().filter(|number| number.to_string() == text)
+            }
+            _ => None,
+        }
+    }
+
+    /// The argument that writes a captured value back, as database/sql converts it: a FLOAT widened to double, BIT
+    /// as the unsigned number it holds, and a `bigint unsigned` value as an unsigned number.
+    fn argument(field: &Column, raw: &Value) -> Result<Typed, Stop> {
+        let mut value = match raw {
+            Value::Null => return Ok(Typed::Null),
+            Value::Int(number) => Typed::Integer(*number),
+            Value::Float32(number) => Typed::Real(f64::from(*number)),
+            Value::Float64(number) => Typed::Real(*number),
+            Value::Bytes(bytes) => Typed::Bytes(bytes.clone()),
+        };
+        if let Typed::Bytes(bits) = &value
+            && crate::import_values::engine_base_type(field, true) == "BIT"
+        {
+            if bits.len() > 8 {
+                return Err(issue("incompatible"));
+            }
+            value = Typed::Unsigned(bits.iter().fold(0, |number, &part| number << 8 | u64::from(part)));
+        }
+        let data_type = field.Type.strip_suffix(" zerofill").unwrap_or(&field.Type).to_owned();
+        let shape = DataColumn { name: String::new(), data_type, kind: "integer", primary_key: 0 };
+        if matches!(data_scan::mysql_bound(&shape), Some(data_scan::Bound::Unsigned)) {
+            value = Typed::Unsigned(unsigned(&value).ok_or(issue("incompatible"))?);
+        }
+        Ok(value)
+    }
+
+    /// `nativeDataMutationSQL` for MySQL: the statement and its arguments.
+    fn mutation_sql(table: &Table<'_>, change: &Mutation<'_>) -> Result<(String, Vec<Typed>), Stop> {
+        let mut arguments = Vec::with_capacity(change.columns.len() + table.primary.len());
+        let mut names = Vec::with_capacity(change.columns.len());
+        for &index in &change.columns {
+            let source = change.source.expect("a change sets columns from the source");
+            arguments.push(argument(&table.metadata[index], &source.raw[table.positions[index]])?);
+            names.push(crate::mysql::quote(&table.metadata[index].Name));
+        }
+        let target = crate::mysql_catalog::qualified(table.object);
+        let statement = match change.original {
+            None => format!("INSERT INTO {target} ({}) VALUES ({})", names.join(","), vec!["?"; names.len()].join(",")),
+            Some(original) => {
+                let mut predicates = Vec::with_capacity(table.primary.len());
+                for &index in table.primary {
+                    arguments.push(argument(&table.metadata[index], &original.raw[index])?);
+                    predicates.push(format!("{}=?", crate::mysql::quote(&table.metadata[index].Name)));
+                }
+                match change.source {
+                    None => format!("DELETE FROM {target} WHERE {}", predicates.join(" AND ")),
+                    Some(_) => {
+                        let assignments: Vec<String> = names.iter().map(|name| format!("{name}=?")).collect();
+                        format!("UPDATE {target} SET {} WHERE {}", assignments.join(","), predicates.join(" AND "))
+                    }
+                }
+            }
+        };
+        Ok((statement, arguments))
+    }
+
+    /// `checkNativeDataProtectedColumns` for MySQL: no update sets an indexed column, and no column changes on update.
+    async fn check_protected(conn: &mut Conn, table: &Table<'_>, changes: &[Mutation<'_>]) -> Result<(), Stop> {
+        let unsupported = issue("unsupported_target");
+        let protected = crate::mysql_sql_write::protected_columns(conn, table.object, table.columns).await.map_err(|_| unsupported)?;
+        for change in changes.iter().filter(|change| change.original.is_some()) {
+            if change.columns.iter().any(|&index| protected.contains(&table.columns[index].name)) {
+                return Err(unsupported);
+            }
+        }
+        Ok(())
+    }
+
+    /// `verifyNativeTransferDelete` for MySQL: no foreign key in the global dictionary refers to the table.
+    async fn verify_delete(conn: &mut Conn, object: &Object) -> Result<(), Stop> {
+        match crate::mysql_data::has_inbound_foreign_key(conn, object).await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(issue("delete_dependencies")),
+            Err(_) => Err(issue("delete_verification")),
+        }
+    }
+
+    /// A failure outside the checks that name their own issue: `cancelled` once the budget is spent, else `failed`.
+    fn failed(error: Error) -> Stop {
+        if error == Error::Timeout { CANCELLED } else { issue("failed") }
+    }
+
+    /// `execNativeDataMutation` for MySQL: one row written, without a warning.
+    async fn execute(conn: &mut Conn, statement: &str, arguments: &[Typed]) -> Result<(), Stop> {
+        // database/sql prepares a statement with arguments and runs one without them as text.
+        let written = if arguments.is_empty() {
+            conn.exec(statement).await
+        } else {
+            match conn.prepare(statement).await {
+                Ok(mut prepared) => {
+                    let result = match conn.execute(&mut prepared, arguments).await {
+                        Ok(rows) => rows.close().await,
+                        Err(error) => Err(error),
+                    };
+                    let _ = conn.close_statement(prepared).await;
+                    result
+                }
+                Err(error) => Err(error),
+            }
+        };
+        match written {
+            Err(Error::Timeout) => return Err(CANCELLED),
+            Err(Error::Server { number, .. }) if denied(Some(number)) => return Err(issue("target_unavailable")),
+            Err(_) => return Err(issue("conflict")),
+            Ok(()) if conn.affected_rows() != 1 => return Err(issue("conflict")),
+            Ok(()) => {}
+        }
+        let warnings = crate::mysql_catalog::row(conn, "SHOW COUNT(*) WARNINGS", &[])
+            .await
+            .map_err(|error| if error.interrupted() { CANCELLED } else { issue("failed") })?;
+        match warnings.first().cloned().flatten().and_then(|count| count.parse::<u64>().ok()) {
+            Some(0) => Ok(()),
+            Some(_) => Err(issue("conflict")),
+            None => Err(issue("failed")),
+        }
+    }
+
+    /// The target's part of `runNativeDataTransfer` for MySQL.
+    #[allow(clippy::too_many_arguments)]
+    async fn on_target(
+        conn: &mut Conn,
+        target: &Source,
+        object: &Object,
+        input: &Input,
+        keys: &HashSet<String>,
+        source_columns: &[DataColumn],
+        source_rows: &HashMap<String, Capture>,
+        limits: Limits,
+        committing: &Flag<bool>,
+    ) -> Result<Vec<String>, Stop> {
+        let review = input.review;
+        begin(conn, review).await.map_err(|_| issue("target_unavailable"))?;
+        // Oracle MySQL fences incoming foreign keys under the target's write lock; MariaDB cannot.
+        if !review && input.rows.iter().any(|row| row.source_revision.is_none()) && !crate::mysql_data::delete_topology_lock_supported(conn).await {
+            return Err(issue("delete_verification"));
+        }
+        let (_, metadata, _) = crate::mysql_sql_write::lock_target(conn, object, !review)
+            .await
+            .map_err(|error| issue(if denied(error.error.mysql_number()) { "target_unavailable" } else { "unsupported_target" }))?;
+        let unavailable = inventory_issue("target_unavailable");
+        let (catalog, key) = crate::mysql_data::inventory(conn, object, false).await.map_err(&unavailable)?;
+        let (columns, primary) = data::data_columns(&catalog, &key, true).map_err(&unavailable)?;
+        let layout = crate::mysql_data::layout(conn, target, object, &columns).await.map_err(&unavailable)?;
+        if layout != input.target_layout {
+            return Err(issue("conflict"));
+        }
+        let positions = positions(source_columns, &columns, &metadata)?;
+        let lookup = lookup(conn, object, &columns, &primary, input, !review).await.map_err(&unavailable)?;
+        let target_rows = capture(conn, &lookup, &columns, &primary, keys, true).await.map_err(&unavailable)?;
+        let table = Table { object, columns: &columns, metadata: &metadata, positions: &positions, primary: &primary };
+        let (changes, updates, deletes) = mutations(input, &table, source_rows, &target_rows)?;
+        if updates {
+            check_protected(conn, &table, &changes).await?;
+        }
+        if review {
+            let mut statements = Vec::with_capacity(changes.len());
+            let mut remaining = MAX_SQL_BYTES as isize;
+            for change in &changes {
+                let (statement, _) = mutation_sql(&table, change)?;
+                remaining -= statement.len() as isize;
+                if remaining < 0 {
+                    return Err(issue("limit"));
+                }
+                statements.push(statement);
+            }
+            return Ok(statements);
+        }
+        // Checked keys, strict values and literal zeros in AUTO_INCREMENT columns, whatever the session had.
+        conn.exec("SET SESSION foreign_key_checks=1, unique_checks=1").await.map_err(failed)?;
+        conn.exec("SET SESSION sql_mode = CONCAT_WS(',',NULLIF(@@session.sql_mode,''),'STRICT_ALL_TABLES'), sql_notes = 1").await.map_err(failed)?;
+        conn.exec("SET SESSION sql_mode=CONCAT_WS(',',NULLIF(@@session.sql_mode,''),'NO_AUTO_VALUE_ON_ZERO')").await.map_err(failed)?;
+        // A policy that classifies endpoints needs nothing more: the write is scoped to the reviewed rows.
+        policy_classified(target, &input.environment)?;
+        if !deletes.is_empty() {
+            verify_delete(conn, object).await?;
+        }
+        for change in &changes {
+            let (statement, arguments) = mutation_sql(&table, change)?;
+            execute(conn, &statement, &arguments).await?;
+        }
+        // Every selected postimage, including fields the database may have converted, before the commit.
+        let written = capture(conn, &lookup, &columns, &primary, keys, false).await.map_err(&unavailable)?;
+        for key in keys {
+            let from = source_rows.get(key);
+            let row = written.get(key);
+            if from.is_some() != row.is_some() || row.zip(from).is_some_and(|(row, from)| row.revision != from.revision) {
+                return Err(issue("conflict"));
+            }
+        }
+        if !deletes.is_empty() {
+            // The dependency inventory must still allow the deletion under this transaction's locks.
+            verify_delete(conn, object).await?;
+            read_source(input, &deletes, false, limits).await?;
+        } else if input.indexed() {
+            read_source(input, keys, false, limits).await?;
+        }
+        // `enforceClassifiedDatabaseCommit`: the policy once more.
+        policy_classified(target, &input.environment)?;
+        committing.set(true);
+        match conn.exec("COMMIT").await {
+            Ok(()) => Ok(Vec::new()),
+            Err(Error::Server { state, .. })
+                if matches!(state.as_str(), "40000" | "40001" | "40002" | "40P01") || state.len() == 5 && state.starts_with("23") =>
+            {
+                committing.set(false);
+                Err(issue("conflict"))
+            }
+            Err(_) => Err(issue("commit_unconfirmed")),
+        }
+    }
+
+    /// `native-data-transfer` into a MySQL table, after the policy and request checks. Go listens for SIGTERM only
+    /// with an SSH hop on either side.
+    pub(super) async fn run(target: &Source, object: &Object, input: &Input) -> Result<Receipt, Stop> {
+        let ssh = |source: &Source| source.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty());
+        let limits = Limits { deadline: Instant::now() + BUDGET, sigterm: ssh(target) || ssh(&input.source) };
+        let keys: HashSet<String> = input.rows.iter().map(Selection::identity).collect();
+        let (source_columns, source_rows) = read_source(input, &keys, true, limits).await?;
+        if crate::mysql::settings(target).is_err() {
+            return Err(issue("target_unavailable"));
+        }
+        let committing = Flag::new(false);
+        let result = crate::mysql::run_conn(target, budget(input.review), limits.deadline, limits.sigterm, async |conn: &mut Conn| {
+            let result = on_target(conn, target, object, input, &keys, &source_columns, &source_rows, limits, &committing).await;
+            if result.is_err() && !committing.get() {
+                let _ = conn.exec("ROLLBACK").await;
+            }
+            result
+        })
+        .await
+        .map_err(|stop| stop.on_side("target_unavailable"));
+        match result {
+            Ok(statements) => Ok(Receipt { rows: input.rows.len(), statements }),
+            Err(CANCELLED) if committing.get() => Err(issue("commit_unconfirmed")),
+            Err(stop) => Err(stop),
+        }
+    }
+}
+
+impl From<crate::mysql::Error> for Stop {
+    fn from(error: crate::mysql::Error) -> Self {
+        if error == crate::mysql::Error::Timeout { CANCELLED } else { CONNECT_FAILED }
+    }
+}
+
+impl crate::mysql::ConnFailure for Stop {}
 
 #[cfg(test)]
 mod tests {

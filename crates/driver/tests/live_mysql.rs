@@ -1985,3 +1985,197 @@ fn mysql_imports_match_the_go_driver() {
 fn mariadb_imports_match_the_go_driver() {
     imports_match(Flavor::MariaDb);
 }
+
+const TRANSFER_COLUMNS: &str = "id int PRIMARY KEY, name varchar(20), price decimal(6,2), f float, d double, b bit(8), u bigint unsigned,
+    bin varbinary(8), at datetime(3), doc json";
+
+fn transfer_fixture() -> String {
+    format!(
+        "CREATE TABLE app.src ({TRANSFER_COLUMNS});
+         CREATE TABLE app.dst ({TRANSFER_COLUMNS});
+         CREATE TABLE app.indexed ({TRANSFER_COLUMNS}, KEY (name));
+         CREATE TABLE app.other (id int PRIMARY KEY, name varchar(20));
+         CREATE TABLE app.generated (id int PRIMARY KEY, name varchar(20) AS (CONCAT('g', id)), price decimal(6,2), f float, d double,
+           b bit(8), u bigint unsigned, bin varbinary(8), at datetime(3), doc json);
+         CREATE TABLE app.stamped (id int PRIMARY KEY, name varchar(20), price decimal(6,2), f float, d double, b bit(8), u bigint unsigned,
+           bin varbinary(8), at datetime(3) ON UPDATE CURRENT_TIMESTAMP(3), doc json);
+         CREATE TABLE app.parent ({TRANSFER_COLUMNS});
+         CREATE TABLE app.child (id int PRIMARY KEY, parent int, FOREIGN KEY (parent) REFERENCES app.parent (id));
+         CREATE TABLE app.usrc (id bigint unsigned PRIMARY KEY, v int);
+         CREATE TABLE app.udst (id bigint unsigned PRIMARY KEY, v int);"
+    )
+}
+
+const TRANSFER_RESET: &str = "
+    DELETE FROM app.child;
+    DELETE FROM app.src; DELETE FROM app.dst; DELETE FROM app.indexed; DELETE FROM app.generated; DELETE FROM app.stamped; DELETE FROM app.parent;
+    INSERT INTO app.src VALUES (1, 'same', 1.50, 0.1, 1e300, b'10101010', 18446744073709551615, X'00FF', '2024-01-02 03:04:05.250', '{\"a\": [1]}'),
+      (2, 'new', -2.25, -0.5, -1.5e-10, b'1', 0, X'', '2024-02-29 00:00:00', 'null'), (3, 'only source', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    INSERT INTO app.dst SELECT * FROM app.src WHERE id = 1;
+    INSERT INTO app.dst VALUES (2, 'old', 9, 9, 9, b'0', 9, X'09', '2000-01-01 00:00:00', '{}'), (4, 'only target', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    INSERT INTO app.indexed SELECT * FROM app.dst;
+    INSERT INTO app.stamped SELECT * FROM app.dst;
+    INSERT INTO app.generated (id, price, f, d, b, u, bin, at, doc) SELECT id, price, f, d, b, u, bin, at, doc FROM app.dst;
+    INSERT INTO app.parent SELECT * FROM app.dst; INSERT INTO app.child VALUES (1, 4);
+    DELETE FROM app.usrc; DELETE FROM app.udst;
+    INSERT INTO app.usrc VALUES (18446744073709551615, 1), (1, 2); INSERT INTO app.udst VALUES (18446744073709551615, 5)";
+
+const TRANSFER_DUMP: &str = "
+    SELECT 'dst', id, name, price, f, d, HEX(b), u, HEX(bin), at, doc FROM app.dst ORDER BY id;
+    SELECT 'indexed', id, name, price, f, d, HEX(b), u, HEX(bin), at, doc FROM app.indexed ORDER BY id;
+    SELECT 'stamped', id, name, at FROM app.stamped ORDER BY id;
+    SELECT 'parent', id, name FROM app.parent ORDER BY id; SELECT 'udst', id, v FROM app.udst ORDER BY id";
+
+fn data_digest(kind: &str, payload: &str) -> String {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(format!("codeyard-data-v1\0{kind}\0{payload}").as_bytes());
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A row to transfer: its key in one of the request's forms.
+#[derive(Clone, Copy)]
+enum TransferKey {
+    Digest(i64),
+    Signed(i64),
+    Unsigned(u64),
+}
+
+impl TransferKey {
+    fn identity(self) -> String {
+        match self {
+            Self::Digest(id) | Self::Signed(id) => data_digest("integer", &id.to_string()),
+            Self::Unsigned(id) => data_digest("integer", &id.to_string()),
+        }
+    }
+
+    fn field(self) -> (&'static str, serde_json::Value) {
+        match self {
+            Self::Digest(id) => ("key", serde_json::json!([data_digest("integer", &id.to_string())])),
+            Self::Signed(id) => ("signed_key", serde_json::json!([id])),
+            Self::Unsigned(id) => ("typed_key", serde_json::json!([{"unsigned": id.to_string()}])),
+        }
+    }
+}
+
+/// The Rust driver's snapshot of a table: its layout and each row's revision by key digest.
+fn transfer_snapshot(server: &Server, table: &str) -> (String, std::collections::HashMap<String, String>) {
+    let request = serde_json::json!({
+        "operation": "native-data-snapshot", "source": server.source(), "object": {"schema": "app", "name": table, "kind": "table"},
+    });
+    let outcome = common::run(&common::rust_driver(), &["--native-protocol=32", "native-data-snapshot"], request.to_string().as_bytes(), true);
+    let snapshot = reply(&outcome.stdout)["native_data_snapshot"].clone();
+    let layout = snapshot["layout_revision"].as_str().unwrap_or_default().to_owned();
+    let rows = snapshot["rows"].as_array().cloned().unwrap_or_default();
+    let revisions = rows
+        .iter()
+        .map(|row| (row["key"].as_array().unwrap().iter().map(|key| key.as_str().unwrap()).collect::<String>(), row["revision"].as_str().unwrap().to_owned()))
+        .collect();
+    (layout, revisions)
+}
+
+/// A transfer of `rows` from `from` to `to` in both drivers from the same starting rows: the same reply and end state.
+fn compare_transfer(server: &Server, from: &str, to: &str, rows: &[TransferKey], review: bool, edit: &dyn Fn(&mut serde_json::Value)) -> serde_json::Value {
+    server.sql(TRANSFER_RESET);
+    let (source_layout, source_rows) = transfer_snapshot(server, from);
+    let (target_layout, target_rows) = transfer_snapshot(server, to);
+    let rows: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|key| {
+            let (name, value) = key.field();
+            let mut row = serde_json::json!({name: value});
+            if let Some(revision) = source_rows.get(&key.identity()) {
+                row["source_revision"] = revision.clone().into();
+            }
+            if let Some(revision) = target_rows.get(&key.identity()) {
+                row["target_revision"] = revision.clone().into();
+            }
+            row
+        })
+        .collect();
+    let mut source = server.source();
+    source["read_only"] = true.into();
+    let mut request = serde_json::json!({
+        "operation": "native-data-transfer", "source": server.source(), "object": {"schema": "app", "name": to, "kind": "table"},
+        "native_data_transfer": {
+            "source": source, "object": {"schema": "app", "name": from, "kind": "table"}, "environment": "development",
+            "source_layout": source_layout, "target_layout": target_layout, "rows": rows, "review": review,
+        },
+    });
+    request["source"]["read_only"] = review.into();
+    edit(&mut request);
+    let answer = compare_write(server, "native-data-transfer", &request, TRANSFER_RESET, TRANSFER_DUMP).unwrap();
+    eprintln!("transfer {from}->{to} {review}: {answer}");
+    answer
+}
+
+fn transfers_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    server.sql(&transfer_fixture());
+    // Deletions read the InnoDB dictionary, which needs PROCESS.
+    server.sql("GRANT PROCESS ON *.* TO 'app'@'%'");
+    use TransferKey::{Digest, Signed, Unsigned};
+    let none = |_: &mut serde_json::Value| {};
+    let code = |answer: &serde_json::Value| answer["native_data_transfer_issue"]["code"].as_str().unwrap_or_default().to_owned();
+    for review in [true, false] {
+        let mixed = compare_transfer(&server, "src", "dst", &[Digest(2), Digest(3), Digest(4)], review, &none);
+        // MariaDB cannot fence incoming foreign keys under the write lock, so it refuses deletions.
+        let refused = !review && flavor == Flavor::MariaDb;
+        assert_eq!(code(&mixed), if refused { "delete_verification" } else { "" }, "{mixed}");
+        let written = compare_transfer(&server, "src", "dst", &[Signed(2), Signed(3)], review, &none);
+        // Go's MariaDB apply finds a changed postimage here too; the drivers agree on that and on the rows left.
+        assert_eq!(code(&written), if refused { "conflict" } else { "" }, "{written}");
+        compare_transfer(&server, "usrc", "udst", &[Unsigned(18_446_744_073_709_551_615), Unsigned(1)], review, &none);
+        for (to, rows, expected) in [
+            ("dst", vec![Digest(1)], "conflict"),
+            ("other", vec![Digest(3)], "incompatible"),
+            ("generated", vec![Digest(3)], "unsupported_target"),
+            ("indexed", vec![Digest(2)], "unsupported_target"),
+            ("indexed", vec![Digest(3)], ""),
+            ("stamped", vec![Digest(2)], "unsupported_target"),
+            (
+                "parent",
+                vec![Digest(4)],
+                if review {
+                    ""
+                } else if flavor == Flavor::MariaDb {
+                    "delete_verification"
+                } else {
+                    "delete_dependencies"
+                },
+            ),
+        ] {
+            let answer = compare_transfer(&server, "src", to, &rows, review, &none);
+            assert_eq!(code(&answer), expected, "{to}: {answer}");
+        }
+        // Requests refused before or while reading.
+        let edits: [&dyn Fn(&mut serde_json::Value); 6] = [
+            &|request| request["native_data_transfer"]["environment"] = "production".into(),
+            &|request| request["native_data_transfer"]["source_layout"] = "0".repeat(64).into(),
+            &|request| request["native_data_transfer"]["target_layout"] = "0".repeat(64).into(),
+            &|request| request["native_data_transfer"]["rows"][0]["source_revision"] = "0".repeat(64).into(),
+            &|request| request["native_data_transfer"]["source"]["password"] = "wrong".into(),
+            &|request| request["native_data_transfer"]["object"]["name"] = "dst".into(),
+        ];
+        for edit in edits {
+            compare_transfer(&server, "src", "dst", &[Digest(2)], review, edit);
+        }
+    }
+    // Without PROCESS the dictionary cannot prove a deletion safe.
+    server.sql("REVOKE PROCESS ON *.* FROM 'app'@'%'");
+    let answer = compare_transfer(&server, "src", "dst", &[Digest(4)], false, &none);
+    assert_eq!(code(&answer), "delete_verification", "{answer}");
+}
+
+#[test]
+fn mysql_transfers_match_the_go_driver() {
+    transfers_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_transfers_match_the_go_driver() {
+    transfers_match(Flavor::MariaDb);
+}
