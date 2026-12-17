@@ -65,7 +65,8 @@ fn original_position(rewritten: &str, sites: &[Site], position: u32) -> Option<u
 
 /// `diagnose-query` for a read-only PostgreSQL connection.
 pub async fn diagnose(source: &Source, sql: &str) -> Result<Diagnosis, Issue> {
-    if sql.trim().is_empty() || sql.len() > MAX_SQL_BYTES || sql.contains('\0') {
+    // The Go driver diagnoses only PostgreSQL and answers any other engine without connecting.
+    if source.engine != "postgres" || sql.trim().is_empty() || sql.len() > MAX_SQL_BYTES || sql.contains('\0') {
         return Ok(Diagnosis::kind("unsupported"));
     }
     let (statement, sites) = match prepare_text(sql) {

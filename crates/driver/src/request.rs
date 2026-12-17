@@ -289,7 +289,7 @@ impl Request {
                     && self.parameters.as_ref().is_none_or(|values| crate::parameters::valid_script_names(values.keys()))
             }
             "diagnose-query" => {
-                self.native_postgres()
+                (self.native_postgres() || self.native_mysql())
                     && self.sql.is_some()
                     && self.object.is_none()
                     && self.browse.is_none()

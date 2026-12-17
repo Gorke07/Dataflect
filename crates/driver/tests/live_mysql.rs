@@ -687,3 +687,17 @@ fn mysql_session_activity_matches_the_go_driver() {
 fn mariadb_session_activity_matches_the_go_driver() {
     session_activity_matches(Flavor::MariaDb);
 }
+
+/// The Go driver diagnoses only PostgreSQL; MySQL statements are unsupported without a connection.
+#[test]
+fn query_diagnoses_match_the_go_driver() {
+    let source = serde_json::json!({
+        "engine": "mysql", "host": "127.0.0.1", "port": 1, "database": "app", "user": "app", "password": "secret",
+        "read_only": true,
+    });
+    for sql in ["SELECT 1", "SELECT 'open", "SELECT {{a}}", "", "DELETE FROM t"] {
+        let request = serde_json::json!({"operation": "diagnose-query", "source": source, "sql": sql});
+        let Some(answer) = same_reply("diagnose-query", request) else { return };
+        assert_eq!(answer, serde_json::json!({"sql_diagnosis": {"kind": "unsupported"}}), "{sql}");
+    }
+}

@@ -297,7 +297,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur) |
 | `native-data-snapshot` | P M | P (salt okunur) |
 | `relation-structure`, `object-relationships` | P M S | P (salt okunur) |
-| `diagnose-query` | P M S | P (salt okunur) |
+| `diagnose-query` | P M S | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der) |
 | `native-query-script` | P M S | P (salt okunur) |
 | `native-data-scan`, `native-data-probe` | P M | P (salt okunur) |
 | `native-data-transfer` | P M | P |
