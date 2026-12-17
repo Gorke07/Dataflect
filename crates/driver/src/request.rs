@@ -415,6 +415,11 @@ pub async fn run(request: &Request) -> Reply {
 
 /// Go's strict request objects (`decodeUniqueJSONObject` with `decodeRestoreValue`): each key once and no null
 /// value, in the request and in its connection.
+/// Whether `input` is JSON without repeated keys or nulls at any depth.
+pub(crate) fn strict_deep(input: &[u8]) -> bool {
+    strict::deep(input)
+}
+
 mod strict {
     use std::collections::HashSet;
     use std::fmt;

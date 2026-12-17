@@ -21,6 +21,7 @@ mod identity;
 mod issue;
 mod json;
 mod parameters;
+mod policy;
 mod postgres;
 mod request;
 mod schema;
@@ -66,6 +67,9 @@ fn main() -> ExitCode {
     let first = args.first().and_then(|arg| arg.to_str());
     if first.is_some_and(|first| first.starts_with(CAPABILITIES_ARGUMENT)) {
         return capabilities(&args);
+    }
+    if first.is_some_and(|first| first.starts_with("--check-database-write-policy")) {
+        return policy::diagnostic(&args);
     }
     let operation = match (first, args.get(1).and_then(|arg| arg.to_str())) {
         (Some(flag), Some(operation)) if args.len() == 2 && flag == native_protocol_flag() => operation,

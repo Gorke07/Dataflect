@@ -57,7 +57,7 @@ impl Serialize for SshIssue {
 
 /// `validSSHBastionAlias`: up to 128 ASCII letters, digits, dots, underscores and hyphens, starting with a letter or
 /// digit.
-fn valid_alias(alias: &str) -> bool {
+pub(crate) fn valid_alias(alias: &str) -> bool {
     !alias.is_empty()
         && alias.len() <= 128
         && alias.bytes().enumerate().all(|(index, byte)| byte.is_ascii_alphanumeric() || (index > 0 && matches!(byte, b'.' | b'_' | b'-')))
