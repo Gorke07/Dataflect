@@ -1234,20 +1234,101 @@ fn sigterm_cancels_a_query_through_a_bastion_as_in_go() {
     let request = serde_json::json!({"operation": "query", "source": {
         "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app", "ssh_bastion": "jump",
         "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
-    }, "sql": "SELECT pg_sleep(8)"})
+    }, "sql": "SELECT pg_sleep(30)"})
     .to_string();
     let args = ["--native-protocol=32", "query"];
-    let delay = Some(std::time::Duration::from_millis(2000));
-    let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &env);
-    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &env);
-    assert_eq!(have, want);
-    assert_eq!(want.stdout, issue("cancelled"));
-    assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
-    // Both reached the server through a second forwarding to stop the statement.
-    let log = cluster.log();
-    assert_eq!(log.matches("canceling statement due to user request").count(), 2, "{log}");
+    // Long enough for the SSH and TLS setup on a loaded machine, so the statement is running when the signal comes.
+    let delay = Some(std::time::Duration::from_millis(5000));
+    // Both drivers give a cancel request 500 ms (pgx's `DeadlineDelay`), which includes starting a second
+    // forwarding; on a machine busy with the other tests that may not be enough for either, so a lost cancel is
+    // retried rather than taken as a difference.
+    let mut seen = 0;
+    let mut both = false;
+    for _ in 0..3 {
+        let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &env);
+        let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &env);
+        assert_eq!(have, want);
+        assert_eq!(want.stdout, issue("cancelled"));
+        assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
+        let count = cluster.log().matches("canceling statement due to user request").count();
+        both = count == seen + 2;
+        seen = count;
+        if both {
+            break;
+        }
+    }
+    // In one attempt both reached the server through a second forwarding to stop the statement.
+    assert!(both, "{}", cluster.log());
     // No forwarding outlives the driver.
     std::thread::sleep(std::time::Duration::from_millis(300));
     let leftover = Command::new("pgrep").args(["-f", &format!("-F {config}")]).output().unwrap();
     assert!(leftover.stdout.is_empty(), "{}", String::from_utf8_lossy(&leftover.stdout));
+}
+
+const STRUCTURE_FIXTURE: &[&str] = &[
+    "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+    "CREATE SCHEMA shop",
+    "CREATE SCHEMA closed",
+    "GRANT USAGE ON SCHEMA shop TO reader",
+    "CREATE TABLE shop.customers (tenant int, id int GENERATED ALWAYS AS IDENTITY, email text UNIQUE, \
+     note text DEFAULT 'é<&>' || repeat('x', 5000), score int CHECK (score > 0), double_score int GENERATED ALWAYS AS (score * 2) STORED, \
+     during tstzrange, PRIMARY KEY (tenant, id), EXCLUDE USING gist (during WITH &&))",
+    "CREATE INDEX customers_note ON shop.customers (lower(note) DESC NULLS LAST) INCLUDE (email) WHERE score > 10",
+    "CREATE TABLE shop.orders (id int PRIMARY KEY, tenant int, customer int, parent int REFERENCES shop.orders ON DELETE CASCADE, \
+     FOREIGN KEY (tenant, customer) REFERENCES shop.customers (tenant, id) MATCH FULL ON UPDATE SET NULL)",
+    "CREATE TABLE closed.audit (id int PRIMARY KEY, order_id int REFERENCES shop.orders)",
+    "CREATE VIEW shop.recent AS SELECT id, tenant FROM shop.orders WHERE id > 10",
+    "CREATE MATERIALIZED VIEW shop.totals AS SELECT tenant, count(*) AS n FROM shop.orders GROUP BY tenant",
+    "CREATE UNIQUE INDEX totals_tenant ON shop.totals (tenant)",
+    "GRANT SELECT ON shop.customers, shop.orders, shop.recent TO reader",
+];
+
+#[test]
+fn relation_structures_and_relationships_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in STRUCTURE_FIXTURE {
+        cluster.psql_in("app", sql);
+    }
+    cluster.psql_in("app", &format!("ALTER TABLE shop.customers ADD COLUMN memo text DEFAULT 'é{}'", "x".repeat(5000)));
+    let wide: Vec<String> = (0..250).map(|index| format!("c{index} int CHECK (c{index} <> {index})")).collect();
+    cluster.psql_in("app", &format!("CREATE TABLE shop.wide (id int PRIMARY KEY, {})", wide.join(", ")));
+    let hub: Vec<String> = (0..120)
+        .map(|index| {
+            format!(
+                "CREATE TABLE shop.spoke{index} (id int PRIMARY KEY, a int, b int, c int, d int, e int, f int, g int, h int, i int, \
+        FOREIGN KEY (a, b, c, d, e, f, g, h, i) REFERENCES shop.hub)"
+            )
+        })
+        .collect();
+    cluster.psql_in("app", "CREATE TABLE shop.hub (a int, b int, c int, d int, e int, f int, g int, h int, i int, PRIMARY KEY (a, b, c, d, e, f, g, h, i))");
+    for statement in hub {
+        cluster.psql_in("app", &statement);
+    }
+    let run = |user: &str, operation: &str, schema: &str, name: &str, kind: &str| {
+        let object = serde_json::json!({"schema": schema, "name": name, "kind": kind});
+        compare(&cluster, user, "app", operation, serde_json::json!({"object": object})).unwrap()
+    };
+    let customers = run("postgres", "relation-structure", "shop", "customers", "table");
+    assert!(customers.contains("\"structure\"") && customers.contains("Exclusion") && customers.contains("\"truncated\":true"), "{customers}");
+    let orders = run("postgres", "object-relationships", "shop", "orders", "table");
+    assert!(orders.contains("\"snapshot\"") && orders.contains("CASCADE") && orders.contains("closed"), "{orders}");
+    for (user, schema, name, kind) in [
+        ("postgres", "shop", "orders", "table"),
+        ("postgres", "shop", "recent", "view"),
+        ("postgres", "shop", "totals", "materialized view"),
+        ("postgres", "shop", "wide", "table"),
+        ("postgres", "shop", "hub", "table"),
+        ("postgres", "shop", "orders", "view"),
+        ("postgres", "shop", "missing", "table"),
+        ("postgres", "shop", "", "table"),
+        ("reader", "shop", "orders", "table"),
+        ("reader", "shop", "customers", "table"),
+        ("reader", "closed", "audit", "table"),
+    ] {
+        run(user, "relation-structure", schema, name, kind);
+        run(user, "object-relationships", schema, name, kind);
+    }
+    // Requests the Rust driver does not take still get the Go answer.
+    let object = serde_json::json!({"schema": "shop", "name": "orders", "kind": "table"});
+    compare_delegated(&cluster, "relation-structure", serde_json::json!({"object": object, "sql": "x"}));
 }

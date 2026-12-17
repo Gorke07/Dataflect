@@ -187,3 +187,81 @@ pub const FACETS: [&str; 4] = [
 			JOIN pg_trigger t ON t.tgrelid=c.oid AND NOT t.tgisinternal WHERE c.relkind IN ('r','p','v','m','f') AND left(n.nspname, 3) <> 'pg_'
 	AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')"###,
 ];
+
+/// `postgresConstraints`: the constraints of a relation, without a limit.
+pub const CONSTRAINTS: &str = r###"SELECT k.conname,
+    CASE k.contype WHEN 'p' THEN 'Primary key' WHEN 'u' THEN 'Unique'
+      WHEN 'f' THEN 'Foreign key' WHEN 'c' THEN 'Check'
+      WHEN 'x' THEN 'Exclusion' WHEN 'n' THEN 'Not null' END,
+    pg_catalog.left(pg_catalog.pg_get_constraintdef(k.oid),4097)
+  FROM pg_catalog.pg_constraint AS k
+  JOIN pg_catalog.pg_class AS c ON c.oid=k.conrelid
+  JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
+  WHERE k.contype IN ('p','u','f','c','x','n') AND n.nspname=$1 AND c.relname=$2
+  ORDER BY k.conname COLLATE pg_catalog."C", k.contype, k.oid"###;
+
+/// `postgresStructureColumns`: the columns of a relation for its structure, with the limit.
+pub const STRUCTURE_COLUMNS: &str = r###"SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod), NOT a.attnotnull,
+    pg_catalog.left(pg_catalog.pg_get_expr(d.adbin,d.adrelid),4097),
+    COALESCE(CASE WHEN pg_catalog.array_position(i.indkey::smallint[],a.attnum)-pg_catalog.array_lower(i.indkey::smallint[],1)<i.indnkeyatts
+       THEN pg_catalog.array_position(i.indkey::smallint[],a.attnum)-pg_catalog.array_lower(i.indkey::smallint[],1)+1 END,0),
+    a.attidentity<>'', a.attgenerated<>''
+  FROM pg_catalog.pg_attribute a
+  JOIN pg_catalog.pg_class c ON a.attrelid=c.oid
+  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+  LEFT JOIN pg_catalog.pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
+  LEFT JOIN pg_catalog.pg_index i ON i.indrelid=c.oid AND i.indisprimary
+  WHERE n.nspname=$1 AND c.relname=$2 AND a.attnum>0 AND NOT a.attisdropped
+  ORDER BY a.attnum LIMIT 201"###;
+
+/// `postgresStructureIndexes`: the index parts of a relation for its structure, with the limit.
+pub const STRUCTURE_INDEXES: &str = r###"SELECT "Index", "Type", "Method", "Position", pg_catalog.left("Key part",4097), "Details",
+    pg_catalog.left(pg_catalog.pg_get_expr(i.indpred,i.indrelid,true),4097)
+  FROM (SELECT idx.relname AS "Index",
+    CASE WHEN i.indisprimary THEN 'Primary' WHEN i.indisexclusion THEN 'Exclusion'
+         WHEN i.indisunique THEN 'Unique' ELSE 'Index' END AS "Type",
+    am.amname AS "Method", p.position AS "Position",
+    pg_catalog.pg_get_indexdef(i.indexrelid, p.position, TRUE) AS "Key part",
+    pg_catalog.concat_ws(', ',
+      CASE WHEN p.position > i.indnkeyatts THEN 'Included column' END,
+      CASE WHEN i.indkey[p.position - 1] = 0 THEN 'Expression' END,
+      CASE WHEN pg_catalog.pg_index_column_has_property(i.indexrelid,p.position,'desc') THEN 'Descending'
+           WHEN pg_catalog.pg_index_column_has_property(i.indexrelid,p.position,'asc') THEN 'Ascending' END,
+      CASE WHEN pg_catalog.pg_index_column_has_property(i.indexrelid,p.position,'nulls_first') THEN 'NULLs first'
+           WHEN pg_catalog.pg_index_column_has_property(i.indexrelid,p.position,'nulls_last') THEN 'NULLs last' END,
+      CASE WHEN i.indpred IS NOT NULL THEN 'Partial' END,
+      CASE WHEN NOT i.indisvalid THEN 'Invalid' END,
+      CASE WHEN NOT i.indisready THEN 'Not ready' END) AS "Details"
+  FROM pg_catalog.pg_index AS i
+  JOIN pg_catalog.pg_class AS c ON c.oid = i.indrelid
+  JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+  JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
+  JOIN pg_catalog.pg_am AS am ON am.oid = idx.relam
+  CROSS JOIN LATERAL pg_catalog.generate_series(1, i.indnatts) AS p(position)
+  WHERE n.nspname = $1 AND c.relname = $2
+  ORDER BY i.indisprimary DESC, idx.relname COLLATE pg_catalog."C", p.position LIMIT 201) AS parts
+  JOIN pg_catalog.pg_namespace n ON n.nspname=$1
+  JOIN pg_catalog.pg_class idx ON idx.relnamespace=n.oid AND idx.relname=parts."Index"
+  JOIN pg_catalog.pg_index i ON i.indexrelid=idx.oid
+  ORDER BY ("Type"='Primary') DESC, "Index" COLLATE pg_catalog."C", "Position""###;
+
+/// `postgresRelationships`: the foreign-key column mappings from and to a relation, without a limit.
+pub const RELATIONSHIPS: &str = r###"SELECT n.nspname,c.relname,'table',f.oid::text,f.conname,pn.nspname,p.relname,ca.attname,pa.attname,
+	CASE f.confupdtype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END,
+	CASE f.confdeltype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END,
+	CASE f.confmatchtype WHEN 'f' THEN 'FULL' WHEN 'p' THEN 'PARTIAL' ELSE 'SIMPLE' END,
+	'table',k.pos
+	FROM pg_catalog.pg_constraint f
+	JOIN pg_catalog.pg_class c ON c.oid=f.conrelid
+	JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+	JOIN pg_catalog.pg_class p ON p.oid=f.confrelid
+	JOIN pg_catalog.pg_namespace pn ON pn.oid=p.relnamespace
+	CROSS JOIN LATERAL pg_catalog.generate_subscripts(f.conkey,1) k(pos)
+	JOIN pg_catalog.pg_attribute ca ON ca.attrelid=c.oid AND ca.attnum=f.conkey[k.pos]
+	JOIN pg_catalog.pg_attribute pa ON pa.attrelid=p.oid AND pa.attnum=f.confkey[k.pos]
+	WHERE f.contype='f' AND c.relkind IN ('r','p','v','m','f') AND left(n.nspname, 3) <> 'pg_'
+	AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')
+		AND p.relkind IN ('r','p') AND left(pn.nspname,3)<>'pg_' AND pn.nspname<>'information_schema'
+		AND has_schema_privilege(pn.oid,'USAGE') AND has_table_privilege(p.oid,'SELECT')
+		AND ((n.nspname=$1 AND c.relname=$2) OR (pn.nspname=$1 AND p.relname=$2))
+	ORDER BY n.nspname,c.relname,f.conname,f.oid,k.pos"###;

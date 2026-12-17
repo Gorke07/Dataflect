@@ -23,6 +23,7 @@ mod source;
 mod sql_catalog;
 mod sql_check;
 mod ssh;
+mod structure;
 mod tls;
 mod values;
 

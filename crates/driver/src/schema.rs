@@ -6,7 +6,7 @@
 //! non-empty error text the same, so the texts below follow Go where Go writes them itself or relays a server error,
 //! and are generic for connection failures, timeouts and cancellation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -40,7 +40,7 @@ pub struct SchemaError {
 }
 
 impl SchemaError {
-    fn new(text: impl Into<String>) -> Self {
+    pub(crate) fn new(text: impl Into<String>) -> Self {
         Self { text: text.into(), interrupted: false, ssh: None }
     }
 
@@ -79,7 +79,7 @@ impl Failure for SchemaError {
 }
 
 /// A server error as pgx writes it (`PgError.Error`), any other error as text.
-fn server_error(error: tokio_postgres::Error) -> SchemaError {
+pub(crate) fn server_error(error: tokio_postgres::Error) -> SchemaError {
     match error.as_db_error() {
         Some(server) => SchemaError::new(format!("{}: {} (SQLSTATE {})", server.severity(), server.message(), server.code().code())),
         None => SchemaError::new(error.to_string()),
@@ -94,7 +94,7 @@ type Row = Vec<Option<String>>;
 
 /// The rows of `statement` as text, stopping after `limit + 1` rows; the flag says whether there were more than
 /// `limit`.
-async fn rows(client: &tokio_postgres::Client, statement: &str, params: &[&str], limit: usize) -> Result<(Vec<Row>, bool), SchemaError> {
+pub(crate) async fn rows(client: &tokio_postgres::Client, statement: &str, params: &[&str], limit: usize) -> Result<(Vec<Row>, bool), SchemaError> {
     let prepared = client.prepare(statement).await.map_err(server_error)?;
     let formats = vec![0; prepared.columns().len()];
     let stream = client.query_raw_with_result_formats(&prepared, params, &formats).await.map_err(server_error)?;
@@ -115,16 +115,16 @@ async fn rows(client: &tokio_postgres::Client, statement: &str, params: &[&str],
     Ok((rows, false))
 }
 
-async fn execute(client: &tokio_postgres::Client, statement: &str) -> Result<(), SchemaError> {
+pub(crate) async fn execute(client: &tokio_postgres::Client, statement: &str) -> Result<(), SchemaError> {
     client.batch_execute(statement).await.map_err(server_error)
 }
 
 /// Scan helpers with the conversion errors of database/sql.
-fn text(cell: &Option<String>) -> Result<String, SchemaError> {
+pub(crate) fn text(cell: &Option<String>) -> Result<String, SchemaError> {
     cell.clone().ok_or_else(|| SchemaError::new("sql: Scan error: converting NULL to string is unsupported"))
 }
 
-fn boolean(cell: &Option<String>) -> Result<bool, SchemaError> {
+pub(crate) fn boolean(cell: &Option<String>) -> Result<bool, SchemaError> {
     match cell.as_deref() {
         Some("t") => Ok(true),
         Some("f") => Ok(false),
@@ -132,7 +132,7 @@ fn boolean(cell: &Option<String>) -> Result<bool, SchemaError> {
     }
 }
 
-fn integer(cell: &Option<String>) -> Result<i64, SchemaError> {
+pub(crate) fn integer(cell: &Option<String>) -> Result<i64, SchemaError> {
     cell.as_deref().and_then(|value| value.parse().ok()).ok_or_else(|| SchemaError::new("sql: Scan error: invalid integer"))
 }
 
@@ -184,6 +184,8 @@ pub struct Snapshot {
     namespaces: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope_complete: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    relationships_limited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     migration_relation_names: Option<Vec<String>>,
 }
@@ -416,6 +418,7 @@ async fn collect(client: &tokio_postgres::Client, schema: &str, objects: Vec<Obj
         schema_name: String::new(),
         namespaces: Vec::new(),
         scope_complete: None,
+        relationships_limited: false,
         migration_relation_names: None,
     };
     if snapshot.tables.is_empty() {
@@ -761,6 +764,143 @@ fn validate(snapshot: &Snapshot) -> Result<(), SchemaError> {
     Ok(())
 }
 
+/// `requireVisibleCatalogObject` with the Go driver's error texts: the object must still be in the object list,
+/// with the same kind.
+pub(crate) async fn require_visible(client: &tokio_postgres::Client, object: &Object) -> Result<(), SchemaError> {
+    if object.name.is_empty() || object.name.contains('\0') || object.schema.contains('\0') {
+        return Err(SchemaError::new("Choose an object from the catalog."));
+    }
+    let key = |sql: &str| format!("CAST({sql} AS text) COLLATE \"C\"");
+    let statement = format!(
+        "SELECT object_schema, object_name, object_kind FROM ({}) AS candidate WHERE {} = {} AND {} = {} LIMIT 2",
+        sql::OBJECT_LIST_SOURCE,
+        key("object_schema"),
+        key("$1"),
+        key("object_name"),
+        key("$2"),
+    );
+    let (found, more) = rows(client, &statement, &[&object.schema, &object.name], 1).await?;
+    let mut objects = Vec::new();
+    for row in &found {
+        objects.push(Object { schema: text(&row[0])?, name: text(&row[1])?, kind: text(&row[2])? });
+    }
+    if more || objects != [object.clone()] {
+        return Err(SchemaError::new("The selected object is no longer visible with the same catalog identity."));
+    }
+    Ok(())
+}
+
+/// Foreign-key column mappings an inspection may read (`relationshipMappingLimit`).
+const RELATIONSHIP_MAPPINGS: usize = 1000;
+/// The relationship metadata an inspection may return (`relationshipByteLimit`).
+const RELATIONSHIP_BYTES: usize = 256 * 1024;
+const INCOMPLETE_RELATIONSHIP: &str = "The database returned an incomplete foreign-key mapping for the selected object.";
+const RELATIONSHIP_SIZE: &str = "The selected object's relationship metadata exceeds 256 KiB.";
+
+/// `object-relationships` (`readObjectRelationships`): the selected relation and the tables its foreign keys connect
+/// it to, with those keys.
+pub async fn object_relationships(source: &Source, object: &Object) -> Result<Snapshot, SchemaError> {
+    postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        let client = &session.client;
+        execute(client, "begin isolation level repeatable read read only").await?;
+        execute(client, "SET LOCAL search_path TO pg_catalog").await?;
+        require_visible(client, object).await?;
+        let mut snapshot = Snapshot {
+            engine: "postgres",
+            tables: Vec::new(),
+            schema_name: String::new(),
+            namespaces: Vec::new(),
+            scope_complete: None,
+            relationships_limited: false,
+            migration_relation_names: None,
+        };
+        let mut table_indexes: HashMap<(String, String), usize> = HashMap::new();
+        let mut add_table = |snapshot: &mut Snapshot, peer: Object| -> usize {
+            let key = (peer.schema.clone(), peer.name.clone());
+            if let Some(&index) = table_indexes.get(&key) {
+                return index;
+            }
+            snapshot.tables.push(Table {
+                object: peer,
+                columns: Vec::new(),
+                facets: BTreeMap::new(),
+                foreign_keys: Vec::new(),
+                migration_append: None,
+                migration_indexes: None,
+                limitations: Vec::new(),
+            });
+            table_indexes.insert(key, snapshot.tables.len() - 1);
+            snapshot.tables.len() - 1
+        };
+        add_table(&mut snapshot, object.clone());
+        if object.kind != "view" && object.kind != "materialized view" {
+            let statement = format!("{} LIMIT {}", sql::RELATIONSHIPS, RELATIONSHIP_MAPPINGS + 1);
+            let (mappings, _) = rows(client, &statement, &[&object.schema, &object.name], usize::MAX).await?;
+            let mut key_indexes: HashMap<(String, String, String), usize> = HashMap::new();
+            let mut metadata = object.schema.len() + object.name.len() + object.kind.len();
+            for (count, row) in mappings.iter().enumerate() {
+                if count + 1 > RELATIONSHIP_MAPPINGS {
+                    return Err(SchemaError::new(format!("Relationship inspection supports up to {RELATIONSHIP_MAPPINGS} foreign-key column mappings.")));
+                }
+                let source = Object { schema: text(&row[0])?, name: text(&row[1])?, kind: text(&row[2])? };
+                let id = text(&row[3])?;
+                let (name, target_schema, target_name, from) = (text(&row[4])?, text(&row[5])?, text(&row[6])?, text(&row[7])?);
+                let to = row[8].clone();
+                let (on_update, on_delete, match_type, target_kind) = (row[9].clone(), row[10].clone(), row[11].clone(), row[12].clone());
+                let ordinal = integer(&row[13])?;
+                let length = |value: &Option<String>| value.as_ref().map_or(0, String::len);
+                metadata += source.schema.len()
+                    + source.name.len()
+                    + source.kind.len()
+                    + id.len()
+                    + name.len()
+                    + target_schema.len()
+                    + target_name.len()
+                    + from.len()
+                    + length(&on_update)
+                    + length(&on_delete)
+                    + length(&match_type)
+                    + length(&target_kind)
+                    + length(&to);
+                if metadata > RELATIONSHIP_BYTES {
+                    return Err(SchemaError::new(RELATIONSHIP_SIZE));
+                }
+                // PostgreSQL always discloses the constraint with its columns; only MySQL may not.
+                let (Some(on_update), Some(on_delete), Some(match_type)) = (on_update, on_delete, match_type) else {
+                    return Err(SchemaError::new(INCOMPLETE_RELATIONSHIP));
+                };
+                if let Some(kind) = target_kind {
+                    add_table(&mut snapshot, Object { schema: target_schema.clone(), name: target_name.clone(), kind });
+                }
+                let source_index = add_table(&mut snapshot, source.clone());
+                let table = &mut snapshot.tables[source_index];
+                let key = (source.schema, source.name, id);
+                let index = match key_indexes.get(&key) {
+                    Some(&index) => index,
+                    None => {
+                        table.foreign_keys.push(ForeignKey { name, target_schema, target_name, columns: Vec::new(), on_update, on_delete, match_type });
+                        key_indexes.insert(key, table.foreign_keys.len() - 1);
+                        table.foreign_keys.len() - 1
+                    }
+                };
+                let pairs = &mut table.foreign_keys[index].columns;
+                if ordinal != pairs.len() as i64 + 1 {
+                    return Err(SchemaError::new(INCOMPLETE_RELATIONSHIP));
+                }
+                pairs.push(ColumnPair { from, to });
+            }
+        }
+        // `checkedRelationshipSnapshot`.
+        if crate::json::go_encode(&snapshot).map_or(true, |encoded| encoded.len() > RELATIONSHIP_BYTES) {
+            return Err(SchemaError::new(RELATIONSHIP_SIZE));
+        }
+        // The Go driver rolls back in a deferred call and ignores its result.
+        let _ = client.batch_execute("rollback").await;
+        Ok(snapshot)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -837,6 +977,7 @@ mod tests {
             schema_name: String::new(),
             namespaces: Vec::new(),
             scope_complete: None,
+            relationships_limited: false,
             migration_relation_names: None,
         };
         assert!(validate(&snapshot).is_err());

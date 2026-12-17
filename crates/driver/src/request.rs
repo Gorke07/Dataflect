@@ -24,6 +24,8 @@ pub fn answered_here(operation: &str) -> bool {
             | "lookup-object"
             | "search-objects"
             | "sql-catalog"
+            | "relation-structure"
+            | "object-relationships"
     )
 }
 
@@ -84,6 +86,9 @@ impl Request {
                     && self.object.is_some()
             }
             "search-objects" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none(),
+            "relation-structure" | "object-relationships" => {
+                self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
+            }
             "sql-catalog" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none(),
             "open-object" => self.native_postgres() && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
@@ -117,6 +122,8 @@ pub struct Reply {
     snapshot: Option<crate::schema::Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sql_catalog: Option<crate::sql_catalog::Catalog>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structure: Option<crate::structure::Structure>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     objects: Vec<crate::browse::Object>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -167,6 +174,14 @@ pub async fn run(request: &Request) -> Reply {
         "explain" => match crate::postgres::explain(&request.source, request.sql.as_deref().unwrap_or_default()).await {
             Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
+        },
+        "relation-structure" => match crate::structure::relation_structure(&request.source, &request.object.clone().unwrap_or_default()).await {
+            Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
+            Err(error) => Reply::schema_error(&error, &request.source.password),
+        },
+        "object-relationships" => match crate::schema::object_relationships(&request.source, &request.object.clone().unwrap_or_default()).await {
+            Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
+            Err(error) => Reply::schema_error(&error, &request.source.password),
         },
         "sql-catalog" => match crate::sql_catalog::sql_catalog(&request.source, &request.object.clone().unwrap_or_default()).await {
             Ok(catalog) => Reply { sql_catalog: Some(catalog), ..Reply::default() },

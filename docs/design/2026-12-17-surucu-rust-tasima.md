@@ -144,6 +144,12 @@ korunuyor.
    - **SQL kataloğu** (`sql_catalog.rs`). `sql-catalog`: SQL düzenleyicinin tamamlama listesi; seçili ilişkinin
      sütunları önce, 4096 sütun, 1000 tablo ve 256 KiB sınırıyla, 2 saniyelik bütçe. Canlı testte Türkçe adlar, geçersiz
      adlar (sıfır genişlikli boşluk, satır ayırıcı), sütun yetkisi, sınırlar ve seçili ilişki Go ile bayt bayt aynı.
+   - **Tablo yapısı ve ilişkiler** (`structure.rs`, `schema.rs`). `relation-structure`: sütunlar, kısıtlar, indeks
+     parçaları ve görünüm tanımı; her bölüm 200 satır ve 256 KiB, metinler 4 KiB (görünüm 16 KiB) sınırıyla.
+     `object-relationships`: seçili ilişki ve yabancı anahtarlarla bağlı tablolar; 1000 eşleme ve 256 KiB sınırı. İkisi
+     de Go'daki gibi nesnenin hâlâ listede aynı türle göründüğünü önce denetliyor (`requireVisibleCatalogObject`).
+     Canlı testte kimlik ve üretilmiş sütun, dışlama kısıtı, kısmi ifade indeksi, uzun varsayılan, materialized view,
+     250 kısıtlı tablo, 1080 eşlemeli tablo, yetkisiz kullanıcı ve yanlış tür Go ile bayt bayt aynı.
    - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
      olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
      kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı
@@ -171,13 +177,13 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 
 | İşlem | Motor | Rust |
 |---|---|---|
-| `verify-profile` | P M S | P (salt okunur, doğrudan TLS) |
+| `verify-profile` | P M S | P (salt okunur) |
 | `connection-diagnostics` | S | — |
-| `objects`, `lookup-object`, `search-objects`, `sql-catalog` | P M S | P (salt okunur, doğrudan TLS) |
-| `open-object`, `query`, `explain` | P M S | P (salt okunur, doğrudan TLS) |
-| `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur, doğrudan TLS) |
-| `native-data-snapshot` | P M | P (salt okunur, doğrudan TLS) |
-| `relation-structure`, `object-relationships` | P M S | — |
+| `objects`, `lookup-object`, `search-objects`, `sql-catalog` | P M S | P (salt okunur) |
+| `open-object`, `query`, `explain` | P M S | P (salt okunur) |
+| `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur) |
+| `native-data-snapshot` | P M | P (salt okunur) |
+| `relation-structure`, `object-relationships` | P M S | P (salt okunur) |
 | `diagnose-query`, `native-query-script` | P M S | — |
 | `native-data-scan`, `native-data-probe`, `native-data-transfer` | P M | — |
 | `check-row-edits`, `plan`, `apply` | P M | — |
@@ -191,7 +197,8 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | — |
 | `--check-database-recovery-tools` | — | — |
 
-Motor sütunu Go'dan ve uygulamadaki istek denetimlerinden okundu. Her dilimde ilgili Go kodu yeniden okunarak
+"P (salt okunur)": doğrudan TLS, istemci sertifikası ve SSH atlama sunucusu dahil. Motor sütunu Go'dan ve
+uygulamadaki istek denetimlerinden okundu. Her dilimde ilgili Go kodu yeniden okunarak
 doğrulanacak.
 
 **Bağlantı biçimleri.** Uygulama okuma işlemlerini her zaman salt okunur bağlantıyla gönderiyor; yazılabilir bağlantı
