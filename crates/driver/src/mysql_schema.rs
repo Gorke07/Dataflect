@@ -21,6 +21,19 @@ use crate::schema::{
 use crate::source::Source;
 use crate::sql_check::quoted_end;
 
+/// Reads a single-table catalog statement with the database and table names bound to its placeholders.
+pub(crate) struct TableReader<'a> {
+    pub(crate) conn: &'a mut Conn,
+    pub(crate) schema: &'a str,
+    pub(crate) name: &'a str,
+}
+
+impl CatalogReader for TableReader<'_> {
+    async fn read(&mut self, statement: &str, limit: usize) -> Result<(Vec<crate::schema::Row>, bool), SchemaError> {
+        catalog::rows(self.conn, statement, &[self.schema, self.name, self.name], limit).await
+    }
+}
+
 /// Reads a catalog statement with the database name bound to its one placeholder.
 struct MysqlReader<'a> {
     conn: &'a mut Conn,
@@ -44,19 +57,24 @@ fn index_fields(present: &HashSet<String>) -> String {
     fields
 }
 
-/// `mysqlNativeCatalogQueries` for the whole database.
-fn catalog_queries(present: &HashSet<String>) -> CatalogQueries {
+/// `mysqlNativeCatalogQueries` for the whole database, or for one table when `single_table` (the table's name then
+/// follows the database name as two more arguments).
+pub(crate) fn catalog_queries(present: &HashSet<String>, single_table: bool) -> CatalogQueries {
+    let table = |column: &str| if single_table { format!(" AND {column}=? AND BINARY {column}=BINARY ?") } else { String::new() };
     CatalogQueries {
-        columns: "SELECT c.TABLE_SCHEMA,c.TABLE_NAME,c.COLUMN_NAME,c.COLUMN_TYPE,c.IS_NULLABLE='YES',c.COLUMN_DEFAULT,
+        columns: format!(
+            "SELECT c.TABLE_SCHEMA,c.TABLE_NAME,c.COLUMN_NAME,c.COLUMN_TYPE,c.IS_NULLABLE='YES',c.COLUMN_DEFAULT,
 			COALESCE(k.SEQ_IN_INDEX,0),JSON_ARRAY(c.EXTRA,c.GENERATION_EXPRESSION,c.COLLATION_NAME)
 			FROM INFORMATION_SCHEMA.COLUMNS c LEFT JOIN INFORMATION_SCHEMA.STATISTICS k
 			ON k.TABLE_SCHEMA=c.TABLE_SCHEMA AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME AND k.INDEX_NAME='PRIMARY'
 			AND BINARY k.TABLE_SCHEMA=BINARY c.TABLE_SCHEMA AND BINARY k.TABLE_NAME=BINARY c.TABLE_NAME
 			AND BINARY k.COLUMN_NAME=BINARY c.COLUMN_NAME
-			WHERE c.TABLE_SCHEMA=DATABASE() AND BINARY c.TABLE_SCHEMA=BINARY ?
-			ORDER BY BINARY c.TABLE_NAME,c.ORDINAL_POSITION"
-            .into(),
-        foreign_keys: "SELECT k.TABLE_SCHEMA,k.TABLE_NAME,k.CONSTRAINT_NAME,k.CONSTRAINT_NAME,
+			WHERE c.TABLE_SCHEMA=DATABASE() AND BINARY c.TABLE_SCHEMA=BINARY ?{}
+			ORDER BY BINARY c.TABLE_NAME,c.ORDINAL_POSITION",
+            table("c.TABLE_NAME")
+        ),
+        foreign_keys: format!(
+            "SELECT k.TABLE_SCHEMA,k.TABLE_NAME,k.CONSTRAINT_NAME,k.CONSTRAINT_NAME,
 			k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,k.COLUMN_NAME,k.REFERENCED_COLUMN_NAME,
 			r.UPDATE_RULE,r.DELETE_RULE,r.MATCH_OPTION
 			FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r
@@ -65,25 +83,31 @@ fn catalog_queries(present: &HashSet<String>) -> CatalogQueries {
 			AND BINARY k.TABLE_NAME=BINARY r.TABLE_NAME
 			JOIN INFORMATION_SCHEMA.TABLES p ON p.TABLE_SCHEMA=k.REFERENCED_TABLE_SCHEMA AND p.TABLE_NAME=k.REFERENCED_TABLE_NAME
 			AND BINARY p.TABLE_SCHEMA=BINARY k.REFERENCED_TABLE_SCHEMA AND BINARY p.TABLE_NAME=BINARY k.REFERENCED_TABLE_NAME
-			WHERE k.TABLE_SCHEMA=DATABASE() AND BINARY k.TABLE_SCHEMA=BINARY ?
+			WHERE k.TABLE_SCHEMA=DATABASE() AND BINARY k.TABLE_SCHEMA=BINARY ?{}
 			AND BINARY p.TABLE_SCHEMA=BINARY k.TABLE_SCHEMA
-			ORDER BY BINARY k.TABLE_NAME,BINARY k.CONSTRAINT_NAME,k.ORDINAL_POSITION"
-            .into(),
+			ORDER BY BINARY k.TABLE_NAME,BINARY k.CONSTRAINT_NAME,k.ORDINAL_POSITION",
+            table("k.TABLE_NAME")
+        ),
         facets: vec![
-            "SELECT v.TABLE_SCHEMA,v.TABLE_NAME,'object definition',
+            format!(
+                "SELECT v.TABLE_SCHEMA,v.TABLE_NAME,'object definition',
 				IF(NULLIF(v.VIEW_DEFINITION,'') IS NULL,NULL,
 					JSON_ARRAY(v.VIEW_DEFINITION,v.CHECK_OPTION,v.SECURITY_TYPE,v.DEFINER,v.CHARACTER_SET_CLIENT,v.COLLATION_CONNECTION))
-				FROM INFORMATION_SCHEMA.VIEWS v WHERE v.TABLE_SCHEMA=DATABASE() AND BINARY v.TABLE_SCHEMA=BINARY ?"
-                .into(),
+				FROM INFORMATION_SCHEMA.VIEWS v WHERE v.TABLE_SCHEMA=DATABASE() AND BINARY v.TABLE_SCHEMA=BINARY ?{}",
+                table("v.TABLE_NAME")
+            ),
             format!(
                 "SELECT s.TABLE_SCHEMA,s.TABLE_NAME,CONCAT('index ',JSON_ARRAY(s.INDEX_NAME,s.SEQ_IN_INDEX)),JSON_ARRAY({})
-				FROM INFORMATION_SCHEMA.STATISTICS s WHERE s.TABLE_SCHEMA=DATABASE() AND BINARY s.TABLE_SCHEMA=BINARY ?",
-                index_fields(present)
+				FROM INFORMATION_SCHEMA.STATISTICS s WHERE s.TABLE_SCHEMA=DATABASE() AND BINARY s.TABLE_SCHEMA=BINARY ?{}",
+                index_fields(present),
+                table("s.TABLE_NAME")
             ),
-            "SELECT EVENT_OBJECT_SCHEMA,EVENT_OBJECT_TABLE,CONCAT('trigger ',TRIGGER_NAME),
+            format!(
+                "SELECT EVENT_OBJECT_SCHEMA,EVENT_OBJECT_TABLE,CONCAT('trigger ',TRIGGER_NAME),
 				JSON_ARRAY(ACTION_ORDER,ACTION_TIMING,EVENT_MANIPULATION,ACTION_STATEMENT,SQL_MODE,DEFINER)
-				FROM INFORMATION_SCHEMA.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=DATABASE() AND BINARY EVENT_OBJECT_SCHEMA=BINARY ?"
-                .into(),
+				FROM INFORMATION_SCHEMA.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=DATABASE() AND BINARY EVENT_OBJECT_SCHEMA=BINARY ?{}",
+                table("EVENT_OBJECT_TABLE")
+            ),
         ],
     }
 }
@@ -194,7 +218,7 @@ pub(crate) async fn snapshot_in_transaction(conn: &mut Conn, schema: &str) -> Re
 async fn native_schema(conn: &mut Conn, schema: &str, objects: Vec<Object>) -> Result<(Snapshot, bool), SchemaError> {
     let grants = read_grants(conn, schema, false).await?;
     let present = catalog::catalog_fields(conn).await?;
-    let mut snapshot = collect(&mut MysqlReader { conn, schema }, "mysql", objects, &catalog_queries(&present)).await?;
+    let mut snapshot = collect(&mut MysqlReader { conn, schema }, "mysql", objects, &catalog_queries(&present, false)).await?;
     let (ansi_quotes, escape) = catalog::ddl_mode(conn).await?;
     let dialect = migration_dialect(conn).await?;
     let mut budget = BYTE_LIMIT as isize;
@@ -262,7 +286,7 @@ fn columns_match(names: &[String], columns: &[Column]) -> bool {
 }
 
 /// `verifyNativeMySQLTable`.
-async fn verify_table(
+pub(crate) async fn verify_table(
     conn: &mut Conn,
     grants: &Grants,
     table: &mut Table,

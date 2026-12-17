@@ -29,6 +29,7 @@ mod mysql_catalog;
 mod mysql_changes;
 mod mysql_data;
 mod mysql_export;
+mod mysql_migration;
 mod mysql_schema;
 mod mysql_sql_write;
 mod parameters;

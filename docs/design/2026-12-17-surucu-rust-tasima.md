@@ -304,7 +304,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `check-row-edits` | M | M (salt okunur, `native_review`) |
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı), M (yazılabilir, `native_review`) |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P, M (sınıflandıran politika yokken) |
-| `native-migration-review`, `native-migration-apply` | P M | P |
+| `native-migration-review`, `native-migration-apply` | P M | P, M (doğrudan bağlantılar) |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P, M |
 | `native-export-csv`, `native-export-jsonl` | P M S | P, M (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | P (Unix) |
@@ -460,6 +460,13 @@ biçimler:
   birinde SSH varken dinleniyor. Canlı testler incelemeleri, uygulamaları ve sonraki satırları iki sürümde
   karşılaştırıyor. Not: MariaDB'de bir güncelleme ile ekleme birlikte uygulandığında Go da `conflict` veriyor
   (sonraki görüntü farklı); Rust aynı sonucu veriyor.
+- **MySQL şema göçü bitti** (`mysql_migration.rs`): bir tablonun sonuna yalnız boş olabilen `INT` sütunlar, tek
+  `ALTER TABLE … ALGORITHM=INSTANT` ile. Kaynak salt okunur bir işlemde tablonun meta verisini tutuyor; inceleme hedefi
+  kendi salt okunur işleminde, uygulama `LOCK TABLES … WRITE` altında okuyor. Tek tablo katalog sorguları
+  (`catalog_queries(present, true)`), yetkiler (SELECT, TRIGGER; hedefte ALTER ve şemada LOCK TABLES),
+  `verify_table` ve ekleme kanıtı şema anlık görüntüsüyle ortak. Özet sunucu kimliğini (`server_uuid` /
+  `server_uid`) ve InnoDB sözlüğündeki tablo kimliğini bağlıyor (PROCESS gerekiyor). SSH ya da yerel düz bağlantı
+  isteği geçersiz. Canlı testler incelemeyi, uygulamayı ve sonraki sütunları iki sürümde Go ile karşılaştırıyor.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

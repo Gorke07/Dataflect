@@ -1457,6 +1457,41 @@ pub(crate) fn grid_cell(value: &Value, column: &Column) -> crate::values::Value 
     }
 }
 
+/// `mysqlBackupVersion`: the first `major.minor.patch` of `text`, when it names MySQL 8.4 or later 8.x or MariaDB
+/// 11.8 or later 11.x as `flavor` says, else "".
+pub(crate) fn backup_version(text: &str, flavor: &str) -> String {
+    let bytes = text.as_bytes();
+    let digits = |from: usize| bytes[from..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    if text.to_lowercase().contains("mariadb") != (flavor == "mariadb") {
+        return String::new();
+    }
+    for start in 0..bytes.len() {
+        if !bytes[start].is_ascii_digit() || start > 0 && bytes[start - 1].is_ascii_digit() {
+            continue;
+        }
+        let major = digits(start);
+        let dot = start + major;
+        if bytes.get(dot) != Some(&b'.') {
+            continue;
+        }
+        let minor = digits(dot + 1);
+        let second = dot + 1 + minor;
+        if minor == 0 || bytes.get(second) != Some(&b'.') {
+            continue;
+        }
+        let patch = digits(second + 1);
+        if patch == 0 {
+            continue;
+        }
+        // `strconv.Atoi` of an out-of-range number gives 0.
+        let value = |from: usize, count: usize| text[from..from + count].parse::<u64>().unwrap_or(0);
+        let (major_number, minor_number) = (value(start, major), value(dot + 1, minor));
+        let supported = flavor == "mysql" && major_number == 8 && minor_number >= 4 || flavor == "mariadb" && major_number == 11 && minor_number >= 8;
+        return if supported { text[start..second + 1 + patch].to_owned() } else { String::new() };
+    }
+    String::new()
+}
+
 /// `mysqlServerFlavor`: `mysql` for MySQL 8.4 or later 8.x Community, Enterprise or Homebrew builds, `mariadb` for
 /// MariaDB 11.8 or later 11.x, else nothing.
 pub(crate) fn server_flavor(version: &str, comment: &str) -> Option<&'static str> {

@@ -228,10 +228,10 @@ impl Request {
                     && self.sql_script.is_none()
                     && self.parameters.as_ref().is_none_or(|parameters| crate::parameters::valid_script_names(parameters.keys()))
             }
-            // A migration between two TLS PostgreSQL connections, with no other field: Go refuses any other field, and
-            // MySQL migrations stay with it.
+            // A migration between two PostgreSQL or two MySQL connections, with no other field: Go refuses any other
+            // field.
             "native-migration-review" | "native-migration-apply" => {
-                self.source.engine == "postgres"
+                matches!(self.source.engine.as_str(), "postgres" | "mysql")
                     && self.source.direct_tls()
                     && self.native_migration.as_ref().is_some_and(crate::migration::Input::covered)
                     && self.object.is_none()

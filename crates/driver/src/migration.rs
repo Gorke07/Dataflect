@@ -1,6 +1,6 @@
-//! `native-migration-review` and `native-migration-apply` for PostgreSQL (`native_migration_apply.go`,
-//! `native_migration_plan.go`): add the columns a source namespace has at the end of existing tables in a target
-//! namespace, when the snapshots prove that nothing else differs.
+//! `native-migration-review` and `native-migration-apply` (`native_migration_apply.go`, `native_migration_plan.go`):
+//! add the columns a source namespace has at the end of existing tables in a target namespace, when the snapshots
+//! prove that nothing else differs. The MySQL path is in [`crate::mysql_migration`].
 
 use std::cell::Cell as Flag;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,7 +16,7 @@ use crate::schema::{AppendProof, Snapshot, Table};
 use crate::source::Source;
 
 /// `operationTimeout` for both operations.
-const BUDGET: Duration = Duration::from_secs(30);
+pub(crate) const BUDGET: Duration = Duration::from_secs(30);
 /// `nativeMigrationStepLimit`.
 const STEP_LIMIT: usize = 50;
 
@@ -24,23 +24,23 @@ const STEP_LIMIT: usize = 50;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
-    source: Source,
+    pub(crate) source: Source,
     #[serde(default)]
-    source_schema: String,
+    pub(crate) source_schema: String,
     #[serde(default)]
-    target_schema: String,
+    pub(crate) target_schema: String,
     #[serde(default)]
-    environment: String,
+    pub(crate) environment: String,
     #[serde(default)]
-    steps: Vec<Step>,
+    pub(crate) steps: Vec<Step>,
     #[serde(default)]
-    digest: String,
+    pub(crate) digest: String,
 }
 
 impl Input {
-    /// Whether this program connects to the source as it does to the target: a TLS PostgreSQL connection.
+    /// Whether this program connects to the source as it does to the target.
     pub fn covered(&self) -> bool {
-        self.source.engine == "postgres" && self.source.direct_tls()
+        matches!(self.source.engine.as_str(), "postgres" | "mysql") && self.source.direct_tls()
     }
 }
 
@@ -49,30 +49,30 @@ impl Input {
 #[serde(deny_unknown_fields)]
 pub struct Step {
     #[serde(default)]
-    table: String,
+    pub(crate) table: String,
     #[serde(default)]
-    column: String,
+    pub(crate) column: String,
     #[serde(default)]
-    add_type: String,
+    pub(crate) add_type: String,
     #[serde(default)]
-    data_type: String,
+    pub(crate) data_type: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    add_default: String,
+    pub(crate) add_default: String,
     #[serde(default)]
-    source_witness: String,
+    pub(crate) source_witness: String,
     #[serde(default)]
-    target_witness: String,
+    pub(crate) target_witness: String,
 }
 
 /// A review's statements and digest, or the number of statements an apply ran (`nativeMigrationReceipt`).
 #[derive(Debug, Serialize)]
 pub struct Receipt {
     #[serde(skip_serializing_if = "String::is_empty")]
-    digest: String,
+    pub(crate) digest: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    statements: Vec<String>,
+    pub(crate) statements: Vec<String>,
     #[serde(skip_serializing_if = "is_zero")]
-    applied: usize,
+    pub(crate) applied: usize,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -89,6 +89,8 @@ pub enum Stop {
     Stale,
     LockUnavailable,
     UnsupportedPlan,
+    /// MySQL: the grants cannot prove the table's definition, or do not allow the change.
+    RequiresReviewPrivileges,
     Cancelled,
     CommitUnconfirmed,
     Failed,
@@ -106,6 +108,7 @@ impl Stop {
             Self::Stale => "stale",
             Self::LockUnavailable => "lock_unavailable",
             Self::UnsupportedPlan => "unsupported_plan",
+            Self::RequiresReviewPrivileges => "requires_review_privileges",
             Self::Cancelled => "cancelled",
             Self::CommitUnconfirmed => "commit_unconfirmed",
             Self::Failed | Self::Denied => "failed",
@@ -145,7 +148,7 @@ impl Failure for Stop {
 }
 
 /// `validNativePostgresMigrationName`.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 63 && !name.chars().any(char::is_control)
 }
 
@@ -193,8 +196,17 @@ pub(crate) fn same_target(a: &Source, first: &str, b: &Source, second: &str) -> 
     }
 }
 
-/// `validNativeMigration` for a PostgreSQL target, whose request has no other field.
+/// `validNativeMigration` for a request with no other field. MySQL connections are told apart by server, not by
+/// database, and their steps have rules of their own.
 fn valid(apply: bool, target: &Source, input: &Input) -> bool {
+    let mysql = target.engine == "mysql";
+    let same = if mysql {
+        let mut source = input.source.clone();
+        source.database.clone_from(&target.database);
+        same_target(&source, &input.source_schema, target, &input.target_schema)
+    } else {
+        same_target(&input.source, &input.source_schema, target, &input.target_schema)
+    };
     if target.read_only == apply
         || input.source.engine != target.engine
         || !input.source.read_only
@@ -204,9 +216,12 @@ fn valid(apply: bool, target: &Source, input: &Input) -> bool {
         || (apply && !valid_digest(&input.digest) || !apply && !input.digest.is_empty())
         || input.steps.is_empty()
         || input.steps.len() > STEP_LIMIT
-        || same_target(&input.source, &input.source_schema, target, &input.target_schema)
+        || same
     {
         return false;
+    }
+    if mysql {
+        return crate::mysql_migration::valid(target, input);
     }
     let mut seen = HashSet::new();
     input.steps.iter().all(|step| {
@@ -275,7 +290,7 @@ fn column_type(tag: &str, data_type: &str) -> String {
 }
 
 /// `nativeMigrationWitness`.
-fn witness(proof: &AppendProof) -> String {
+pub(crate) fn witness(proof: &AppendProof) -> String {
     let mut hash = Sha256::new();
     hash.update(b"codeyard-native-migration-append-v1");
     hash.update(proof.structure.as_bytes());
@@ -313,7 +328,7 @@ fn same_keys(left: &Table, right: &Table) -> bool {
 }
 
 /// `nativeMigrationCompatibleObjects`.
-fn compatible(want: &Table, got: &Table) -> bool {
+pub(crate) fn compatible(want: &Table, got: &Table) -> bool {
     want.object.kind == got.object.kind && got.limitations.is_empty() && want.limitations.is_empty() && same_keys(want, got)
 }
 
@@ -431,7 +446,7 @@ struct Identity {
 
 /// A connection as Go encodes `source`, without its password.
 #[derive(Serialize)]
-struct DigestSource<'a> {
+pub(crate) struct DigestSource<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     ssh_bastion: &'a str,
     engine: &'a str,
@@ -450,7 +465,7 @@ struct DigestSource<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     client_certificate_pem: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
-    client_private_key_pem: &'a str,
+    pub(crate) client_private_key_pem: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     mysql_session_time_zone: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -462,7 +477,7 @@ fn is_zero_port(port: &u16) -> bool {
 }
 
 impl<'a> DigestSource<'a> {
-    fn of(source: &'a Source, read_only: bool) -> Self {
+    pub(crate) fn of(source: &'a Source, read_only: bool) -> Self {
         Self {
             ssh_bastion: source.ssh_bastion.as_deref().unwrap_or_default(),
             engine: &source.engine,
@@ -511,7 +526,7 @@ fn digest(target: &Source, input: &Input, statements: &[String], identities: &BT
 
 /// `checkDatabaseWritePolicy` for a migration: unreadable policy files, or a policy that does not allow the target
 /// in this environment, refuse it.
-fn policy_allows(target: &Source, environment: &str) -> Result<(), Stop> {
+pub(crate) fn policy_allows(target: &Source, environment: &str) -> Result<(), Stop> {
     let policy = crate::policy::current().map_err(|_| Stop::Denied)?;
     let ssh = target.ssh_bastion.as_deref().unwrap_or_default();
     if policy.allows(&target.engine, &target.host, target.port, &target.database, ssh, environment) { Ok(()) } else { Err(Stop::Denied) }
@@ -654,6 +669,9 @@ async fn migrate(client: &tokio_postgres::Client, apply: bool, target: &Source, 
 pub async fn run(apply: bool, target: &Source, input: Option<&Input>) -> Result<Receipt, Stop> {
     let Some(input) = input.filter(|input| valid(apply, target, input)) else { return Err(Stop::InvalidRequest) };
     policy_allows(target, &input.environment)?;
+    if target.engine == "mysql" {
+        return crate::mysql_migration::run(apply, target, input).await;
+    }
     if postgres::settings(target).is_err() {
         return Err(Stop::TargetUnavailable);
     }

@@ -2179,3 +2179,173 @@ fn mysql_transfers_match_the_go_driver() {
 fn mariadb_transfers_match_the_go_driver() {
     transfers_match(Flavor::MariaDb);
 }
+
+/// `nativeMigrationWitness` of a snapshot table's append proof, or a well-formed stand-in when it has none.
+fn migration_witness(table: &serde_json::Value) -> String {
+    use sha2::Digest;
+    let proof = &table["migration_append"];
+    if !proof.is_object() {
+        return "a".repeat(64);
+    }
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"codeyard-native-migration-append-v1");
+    hash.update(proof["structure"].as_str().unwrap().as_bytes());
+    for column in proof["columns"].as_array().unwrap() {
+        hash.update(column["declaration"].as_str().unwrap().as_bytes());
+    }
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The table `t` of `schema` in the Rust driver's schema snapshot, or null.
+fn migration_table(server: &Server, schema: &str) -> serde_json::Value {
+    let mut source = server.source();
+    source["database"] = schema.into();
+    let request = serde_json::json!({"operation": "native-schema-snapshot", "source": source, "schema_name": schema});
+    let outcome = common::run(&common::rust_driver(), &["--native-protocol=32", "native-schema-snapshot"], request.to_string().as_bytes(), true);
+    let tables = reply(&outcome.stdout)["snapshot"]["tables"].as_array().cloned().unwrap_or_default();
+    tables.into_iter().find(|table| table["object"]["name"] == "t").unwrap_or_default()
+}
+
+/// A migration request adding to `mdst.t` the columns `msrc.t` has after it, as the snapshots show them.
+fn migration_request(server: &Server, apply: bool, digest: &str) -> serde_json::Value {
+    let (want, got) = (migration_table(server, "msrc"), migration_table(server, "mdst"));
+    let (source_witness, target_witness) = (migration_witness(&want), migration_witness(&got));
+    let names = |table: &serde_json::Value| -> Vec<String> {
+        table["columns"].as_array().map(|columns| columns.iter().map(|column| column["name"].as_str().unwrap().to_owned()).collect()).unwrap_or_default()
+    };
+    let existing = names(&got).len();
+    let mut added: Vec<String> = names(&want).into_iter().skip(existing).collect();
+    if added.is_empty() {
+        added.push("extra".into());
+    }
+    let steps: Vec<serde_json::Value> = added
+        .iter()
+        .map(|column| {
+            serde_json::json!({"table": "t", "column": column, "add_type": "int", "data_type": "int",
+                "source_witness": source_witness, "target_witness": target_witness})
+        })
+        .collect();
+    let mut source = server.source();
+    source["database"] = "msrc".into();
+    let mut target = server.source();
+    target["database"] = "mdst".into();
+    target["read_only"] = (!apply).into();
+    let mut migration = serde_json::json!({"source": source, "source_schema": "msrc", "target_schema": "mdst", "environment": "development", "steps": steps});
+    if apply {
+        migration["digest"] = digest.into();
+    }
+    let operation = if apply { "native-migration-apply" } else { "native-migration-review" };
+    serde_json::json!({"operation": operation, "source": target, "native_migration": migration})
+}
+
+/// A review through each driver, then an apply of the reviewed digest through each from the same tables: the same
+/// replies and the same table afterwards. The Go apply's reply.
+fn compare_migration(server: &Server, source: &str, target: &str, edit: &dyn Fn(&mut serde_json::Value, bool)) -> serde_json::Value {
+    let go = common::go_driver().unwrap();
+    let reset = format!("DROP DATABASE IF EXISTS msrc; DROP DATABASE IF EXISTS mdst; CREATE DATABASE msrc; CREATE DATABASE mdst; {source}; {target}");
+    const DUMP: &str = "SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME,' ',COLUMN_TYPE,' ',IS_NULLABLE) ORDER BY ORDINAL_POSITION) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='mdst'";
+    let run = |driver: &std::path::PathBuf, request: &serde_json::Value, rust: bool| {
+        let operation = request["operation"].as_str().unwrap().to_owned();
+        common::run(driver, &["--native-protocol=32", &operation], request.to_string().as_bytes(), rust)
+    };
+    // The digest binds the target table's dictionary id, which each reset renews.
+    let apply = |driver: &std::path::PathBuf, rust: bool| {
+        server.sql(&reset);
+        let mut review = migration_request(server, false, "");
+        edit(&mut review, false);
+        let reviewed = run(&go, &review, false);
+        assert_eq!(run(&common::rust_driver(), &review, true), reviewed, "{review}");
+        let digest = reply(&reviewed.stdout)["native_migration"]["digest"].as_str().map_or_else(|| "b".repeat(64), str::to_owned);
+        let mut request = migration_request(server, true, &digest);
+        edit(&mut request, true);
+        (reviewed, run(driver, &request, rust), server.sql(DUMP))
+    };
+    let (go_review, want, want_columns) = apply(&go, false);
+    let (_, have, have_columns) = apply(&common::rust_driver(), true);
+    assert_eq!(have, want, "{source} / {target}");
+    assert_eq!(have_columns, want_columns, "{source} / {target}");
+    let answer = reply(&want.stdout);
+    eprintln!("migration review {} apply {answer}", reply(&go_review.stdout));
+    answer
+}
+
+/// A change to a migration request, told whether it is the apply.
+type MigrationEdit<'a> = &'a dyn Fn(&mut serde_json::Value, bool);
+
+fn migrations_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    // The InnoDB dictionary needs PROCESS.
+    server.sql(
+        "GRANT ALL ON msrc.* TO 'app'@'%'; GRANT ALL ON mdst.* TO 'app'@'%'; GRANT PROCESS ON *.* TO 'app'@'%';
+         CREATE USER 'viewer'@'%' IDENTIFIED BY 'secret'; GRANT ALL ON msrc.* TO 'viewer'@'%';
+         GRANT SELECT ON mdst.* TO 'viewer'@'%'; GRANT PROCESS ON *.* TO 'viewer'@'%'",
+    );
+    let none = |_: &mut serde_json::Value, _: bool| {};
+    let code = |answer: &serde_json::Value| answer["native_migration_issue"]["code"].as_str().unwrap_or_default().to_owned();
+    let (wide, narrow) = ("CREATE TABLE msrc.t (id int PRIMARY KEY, a int, b int, c int NULL DEFAULT NULL)", "CREATE TABLE mdst.t (id int PRIMARY KEY, a int)");
+    let applied = compare_migration(&server, wide, narrow, &none);
+    assert_eq!(applied["native_migration"]["applied"], 2, "{applied}");
+    for (source, target, expected) in [
+        ("CREATE TABLE msrc.t (id int PRIMARY KEY, a int, b varchar(10))", narrow, "unsupported_plan"),
+        ("CREATE TABLE msrc.t (id int PRIMARY KEY, a int, b int DEFAULT 5)", narrow, "unsupported_plan"),
+        ("CREATE TABLE msrc.t (id int PRIMARY KEY, a int, b int NOT NULL)", narrow, "unsupported_plan"),
+        (wide, "CREATE TABLE mdst.other (id int)", "stale"),
+        (wide, "CREATE TABLE mdst.t (id int PRIMARY KEY, a int) ENGINE=MyISAM", "unsupported_plan"),
+        (wide, "CREATE TABLE mdst.t (id int PRIMARY KEY, a bigint)", "unsupported_plan"),
+        (
+            wide,
+            "CREATE TABLE mdst.t (id int PRIMARY KEY, a int); CREATE TRIGGER mdst.tr BEFORE INSERT ON mdst.t FOR EACH ROW SET NEW.a = 1",
+            "unsupported_plan",
+        ),
+        ("CREATE TABLE msrc.t (id int PRIMARY KEY)", narrow, "unsupported_plan"),
+    ] {
+        let answer = compare_migration(&server, source, target, &none);
+        assert_eq!(code(&answer), expected, "{source} / {target}: {answer}");
+    }
+    let edits: [(MigrationEdit, &str); 7] = [
+        (&|request, _| request["native_migration"]["environment"] = "production".into(), "invalid_request"),
+        (
+            &|request, apply| {
+                if apply {
+                    request["native_migration"]["digest"] = "c".repeat(64).into()
+                }
+            },
+            "stale",
+        ),
+        (
+            &|request, _| {
+                for step in request["native_migration"]["steps"].as_array_mut().unwrap() {
+                    step["source_witness"] = "d".repeat(64).into();
+                }
+            },
+            "stale",
+        ),
+        (&|request, _| request["native_migration"]["source"]["password"] = "wrong".into(), "source_unavailable"),
+        (&|request, _| request["source"]["password"] = "wrong".into(), "target_unavailable"),
+        (&|request, _| request["source"]["user"] = "viewer".into(), "requires_review_privileges"),
+        (
+            &|request, _| {
+                request["native_migration"]["target_schema"] = "msrc".into();
+                request["source"]["database"] = "msrc".into();
+            },
+            "invalid_request",
+        ),
+    ];
+    for (edit, expected) in edits {
+        let answer = compare_migration(&server, wide, narrow, edit);
+        assert_eq!(code(&answer), expected, "{answer}");
+    }
+}
+
+#[test]
+fn mysql_migrations_match_the_go_driver() {
+    migrations_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_migrations_match_the_go_driver() {
+    migrations_match(Flavor::MariaDb);
+}
