@@ -220,7 +220,11 @@ impl Request {
             "objects" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
             "native-schema-names" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
             "native-schema-snapshot" => {
-                self.native_postgres() && self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_some()
+                (self.native_postgres() || self.native_mysql())
+                    && self.sql.is_none()
+                    && self.object.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_some()
             }
             // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
             // placeholders, which ask for parameter values first.
@@ -891,7 +895,7 @@ mod tests {
             .is_some()
         );
         assert!(
-            Request::parse("native-schema-snapshot", format!(r#"{{"operation":"native-schema-snapshot",{mysql},"schema_name":"a"}}"#).as_bytes()).is_none()
+            Request::parse("native-schema-snapshot", format!(r#"{{"operation":"native-schema-snapshot",{mysql},"schema_name":"a"}}"#).as_bytes()).is_some()
         );
         // MySQL previews are answered here, with a cursor and parameters too; an explain at the cursor goes to Go.
         let query = |operation: &str, extra: &str| Request::parse(operation, format!(r#"{{"operation":"{operation}",{mysql}{extra}}}"#).as_bytes());

@@ -469,13 +469,13 @@ fn declared_constraint(clause: &str, ansi_quotes: bool) -> (Option<crate::mysql_
         return (row("PRIMARY", "Primary key", clause), true);
     }
     if let Some(rest) = clause.strip_prefix("UNIQUE KEY ") {
-        return match ddl_identifier(rest, ansi_quotes) {
+        return match crate::mysql_catalog::ddl_identifier(rest, ansi_quotes) {
             Some((name, _)) => (row(&name, "Unique", clause), true),
             None => (None, false),
         };
     }
     if let Some(rest) = clause.strip_prefix("CONSTRAINT ") {
-        if let Some((name, body)) = ddl_identifier(rest, ansi_quotes) {
+        if let Some((name, body)) = crate::mysql_catalog::ddl_identifier(rest, ansi_quotes) {
             if body.starts_with("FOREIGN KEY ") {
                 return (row(&name, "Foreign key", body), true);
             }
@@ -490,17 +490,6 @@ fn declared_constraint(clause: &str, ansi_quotes: bool) -> (Option<crate::mysql_
         return (None, false);
     }
     (None, true)
-}
-
-/// `mysqlDDLIdentifier`: a quoted name at the start of `text` and the trimmed rest.
-fn ddl_identifier(text: &str, ansi_quotes: bool) -> Option<(String, &str)> {
-    let first = *text.as_bytes().first()?;
-    if text.len() < 2 || !(first == b'`' || ansi_quotes && first == b'"') {
-        return None;
-    }
-    let end = crate::sql_check::quoted_end(text.as_bytes(), 0, first, false).filter(|&end| end > 2)?;
-    let mark = char::from(first).to_string();
-    Some((text[1..end - 1].replace(&mark.repeat(2), &mark), text[end..].trim()))
 }
 
 #[cfg(test)]

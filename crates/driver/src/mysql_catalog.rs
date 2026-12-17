@@ -257,6 +257,17 @@ pub(crate) async fn compare_column_names(conn: &mut Conn, object: &Object) -> Re
     Ok(create_table_fields(&definition, ansi_quotes, escape_strings).1)
 }
 
+/// `mysqlDDLIdentifier`: a quoted name at the start of `text` and the trimmed rest.
+pub(crate) fn ddl_identifier(text: &str, ansi_quotes: bool) -> Option<(String, &str)> {
+    let first = *text.as_bytes().first()?;
+    if text.len() < 2 || !(first == b'`' || ansi_quotes && first == b'"') {
+        return None;
+    }
+    let end = crate::sql_check::quoted_end(text.as_bytes(), 0, first, false).filter(|&end| end > 2)?;
+    let mark = char::from(first).to_string();
+    Some((text[1..end - 1].replace(&mark.repeat(2), &mark), text[end..].trim()))
+}
+
 /// `safeSelectDraftFragment`.
 pub(crate) fn safe_fragment(fragment: &str) -> bool {
     !fragment.chars().any(crate::browse::refused_character)

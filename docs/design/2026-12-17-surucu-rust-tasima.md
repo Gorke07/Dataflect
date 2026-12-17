@@ -294,7 +294,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `sql-catalog` | P M S | P, M (salt okunur) |
 | `open-object` | P M S | P, M (salt okunur) |
 | `query`, `explain` | P M S | P, M (salt okunur) |
-| `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur); `native-schema-names` M (salt okunur) |
+| `native-schema-names`, `native-schema-snapshot` | P M S | P, M (salt okunur) |
 | `native-data-snapshot` | P M | P (salt okunur) |
 | `relation-structure`, `object-relationships` | P M S | P, M (salt okunur) |
 | `diagnose-query` | P M S | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der) |
@@ -397,6 +397,11 @@ biçimler:
   geçerli veritabanı (sistem veritabanlarında boş). İlişkilerde katalogun kısıtı göstermediği eşlemeler (MariaDB)
   `relationships_limited` ile atlanır; tablo yetkisi olmayan kaynak tabloların yabancı anahtar sütun sayısı
   `SHOW CREATE TABLE` ile doğrulanır.
+- **MySQL `native-schema-snapshot`: bitti.** Katalog toplama (`collect`) artık PostgreSQL ve MySQL için ortak bir
+  okuyucu üzerinden çalışıyor. MySQL'de yetkiler (`SCHEMA_PRIVILEGES`/`TABLE_PRIVILEGES`), tablo başına
+  `SHOW CREATE TABLE` doğrulaması (parmak izi `AUTO_INCREMENT=` olmadan), `SHOW INDEX` ile birincil anahtar sırası,
+  sütun ekleme kanıtı (`mysqlAppendProof`) ve dizin kanıtı (`definitions` dahil) ile `STATISTICS` karşılaştırması
+  Go ile aynı; `ANSI_QUOTES` ve `NO_BACKSLASH_ESCAPES` oturumları da denendi.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

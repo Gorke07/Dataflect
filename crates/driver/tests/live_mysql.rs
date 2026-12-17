@@ -955,3 +955,56 @@ fn mysql_relationships_match_the_go_driver() {
 fn mariadb_relationships_match_the_go_driver() {
     relationships_match(Flavor::MariaDb);
 }
+
+fn schema_snapshots_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(
+        "CREATE TABLE app.parents (a int, b int, label varchar(20) NOT NULL DEFAULT 'x', PRIMARY KEY (a, b));
+         CREATE TABLE app.children (
+           id int AUTO_INCREMENT PRIMARY KEY, pa int, pb int, qty int NOT NULL DEFAULT -5, small tinyint NOT NULL DEFAULT 7,
+           price decimal(10,2), seen datetime(3), born date, stamp timestamp NULL DEFAULT NULL, note text,
+           big bigint, CONSTRAINT `to parent` FOREIGN KEY (pa, pb) REFERENCES parents (a, b) ON DELETE CASCADE,
+           CONSTRAINT positive CHECK (qty <> 0), KEY by_parent (pa, pb), KEY by_note (note(10)), UNIQUE KEY one_big (big),
+           KEY `by qty` (qty DESC));
+         INSERT INTO app.parents VALUES (1, 1, 'a');
+         INSERT INTO app.children (pa, pb) VALUES (1, 1), (1, 1);
+         CREATE TABLE app.plain (x int, y varchar(3)) ENGINE=MyISAM;
+         CREATE TABLE app.solo (k int PRIMARY KEY, v int, KEY by_v (v));
+         CREATE TRIGGER app.bump BEFORE INSERT ON app.solo FOR EACH ROW SET NEW.v = NEW.v + 1;
+         CREATE VIEW app.v AS SELECT id, note FROM app.children;
+         CREATE USER 'tabled'@'%' IDENTIFIED BY 'secret';
+         GRANT SELECT ON app.children TO 'tabled'@'%'; GRANT SELECT, TRIGGER ON app.solo TO 'tabled'@'%';
+         GRANT SELECT ON app.v TO 'tabled'@'%';
+         CREATE USER 'narrow'@'%' IDENTIFIED BY 'secret';
+         GRANT SELECT (id, pa) ON app.children TO 'narrow'@'%'; GRANT SELECT (id) ON app.v TO 'narrow'@'%';",
+    );
+    let snapshot = |user: &str, schema: &str| {
+        let mut source = server.source();
+        source["user"] = user.into();
+        same_reply("native-schema-snapshot", serde_json::json!({"operation": "native-schema-snapshot", "source": source, "schema_name": schema}))
+    };
+    let Some(app) = snapshot("app", "app") else { return };
+    let tables = app["snapshot"]["tables"].as_array().cloned().unwrap_or_default();
+    assert_eq!(tables.len(), 5, "{app}");
+    assert!(tables.iter().any(|table| table["migration_append"].is_object()), "{app}");
+    assert!(tables.iter().any(|table| table["migration_indexes"]["indexes"].as_array().is_some_and(|indexes| !indexes.is_empty())), "{app}");
+    for (user, schema) in [("tabled", "app"), ("narrow", "app"), ("app", "missing"), ("app", "App")] {
+        let answer = snapshot(user, schema).unwrap();
+        assert!(answer["snapshot"].is_object() || answer["error"].is_string(), "{user} {schema}: {answer}");
+    }
+    // Server settings that change what SHOW CREATE TABLE writes.
+    server.sql("SET GLOBAL sql_mode = CONCAT(@@GLOBAL.sql_mode, ',ANSI_QUOTES')");
+    snapshot("app", "app").unwrap();
+    server.sql("SET GLOBAL sql_mode = 'NO_BACKSLASH_ESCAPES'");
+    snapshot("app", "app").unwrap();
+}
+
+#[test]
+fn mysql_schema_snapshots_match_the_go_driver() {
+    schema_snapshots_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_schema_snapshots_match_the_go_driver() {
+    schema_snapshots_match(Flavor::MariaDb);
+}

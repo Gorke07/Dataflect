@@ -18,17 +18,17 @@ use crate::postgres::{self, DEFAULT_OPERATION_TIMEOUT, Failure};
 use crate::source::Source;
 
 /// The most namespaces, and tables and views per snapshot (`objectLimit`).
-const OBJECT_LIMIT: usize = 1000;
+pub(crate) const OBJECT_LIMIT: usize = 1000;
 /// The most catalog records a snapshot reads (`catalogRecordLimit`).
-const RECORD_LIMIT: usize = 25_000;
+pub(crate) const RECORD_LIMIT: usize = 25_000;
 /// The largest encoded snapshot reply (`catalogByteLimit`).
-const BYTE_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const BYTE_LIMIT: usize = 2 * 1024 * 1024;
 /// The longest namespace or object name (`maxNativeSchemaNameBytes`).
 const NAME_LIMIT: usize = 512;
 
 const TOO_MANY_NAMESPACES: &str = "The visible namespaces exceed the native schema snapshot limits.";
-const OVER_RECORDS: &str = "The visible schema exceeds the metadata limit.";
-const OVER_BYTES: &str = "The visible schema exceeds the 2 MiB snapshot limit.";
+pub(crate) const OVER_RECORDS: &str = "The visible schema exceeds the metadata limit.";
+pub(crate) const OVER_BYTES: &str = "The visible schema exceeds the 2 MiB snapshot limit.";
 const INVALID_CATALOG: &str = "The catalog returned ambiguous or invalid native schema metadata.";
 
 /// A failed schema operation: the error text of the reply.
@@ -86,11 +86,11 @@ pub(crate) fn server_error(error: tokio_postgres::Error) -> SchemaError {
     }
 }
 
-fn wrap(context: &'static str) -> impl Fn(SchemaError) -> SchemaError {
+pub(crate) fn wrap(context: &'static str) -> impl Fn(SchemaError) -> SchemaError {
     move |error| SchemaError { text: format!("{context}: {}", error.text), ..error }
 }
 
-type Row = Vec<Option<String>>;
+pub(crate) type Row = Vec<Option<String>>;
 
 /// The rows of `statement` as text, stopping after `limit + 1` rows; the flag says whether there were more than
 /// `limit`.
@@ -289,6 +289,9 @@ pub(crate) struct AppendColumn {
 pub(crate) struct IndexesProof {
     pub(crate) structure: String,
     pub(crate) indexes: Vec<MigrationIndex>,
+    /// The fingerprint of each MySQL index declaration; PostgreSQL has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) definitions: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -303,23 +306,26 @@ pub(crate) fn go_hash<T: Serialize>(value: &T) -> Result<String, SchemaError> {
     Ok(hex(&Sha256::digest(encoded.as_bytes())))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn encoded_len<T: Serialize>(value: &T) -> Result<usize, SchemaError> {
+pub(crate) fn encoded_len<T: Serialize>(value: &T) -> Result<usize, SchemaError> {
     crate::json::go_encode(value).map(|encoded| encoded.len()).map_err(|error| SchemaError::new(error.to_string()))
 }
 
 #[derive(Serialize)]
-struct Reply<'a> {
-    snapshot: &'a Snapshot,
+pub(crate) struct Reply<'a> {
+    pub(crate) snapshot: &'a Snapshot,
 }
 
 /// `native-schema-snapshot` for one namespace, in a repeatable-read, read-only transaction.
 pub async fn schema_snapshot(source: &Source, schema: &str) -> Result<Snapshot, SchemaError> {
     if !valid_name(schema) {
         return Err(SchemaError::new("Choose an exact, available namespace for the native schema snapshot."));
+    }
+    if source.engine == "mysql" {
+        return crate::mysql_schema::schema_snapshot(source, schema).await;
     }
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
@@ -358,7 +364,12 @@ pub(crate) async fn snapshot_in_transaction(client: &tokio_postgres::Client, sch
     if objects.iter().any(|object| object.schema != schema || !valid_name(&object.name)) {
         return Err(SchemaError::new("The catalog returned ambiguous namespace or object metadata."));
     }
-    let (mut snapshot, complete) = postgres_native_schema(client, schema, objects).await?;
+    let (snapshot, complete) = postgres_native_schema(client, schema, objects).await?;
+    finish(snapshot, schema, namespaces, complete)
+}
+
+/// The end of `readNativeSchemaInTx`: the snapshot checked, with its namespace, within the reply limit.
+pub(crate) fn finish(mut snapshot: Snapshot, schema: &str, namespaces: Vec<String>, complete: bool) -> Result<Snapshot, SchemaError> {
     validate(&snapshot)?;
     snapshot.schema_name = schema.to_owned();
     snapshot.namespaces = namespaces;
@@ -378,7 +389,7 @@ pub(crate) async fn snapshot_in_transaction(client: &tokio_postgres::Client, sch
     Ok(snapshot)
 }
 
-fn drop_migration_indexes(snapshot: &mut Snapshot) {
+pub(crate) fn drop_migration_indexes(snapshot: &mut Snapshot) {
     snapshot.migration_relation_names = None;
     for table in &mut snapshot.tables {
         table.migration_indexes = None;
@@ -399,7 +410,20 @@ async fn postgres_native_schema(client: &tokio_postgres::Client, schema: &str, o
     let (complete, standard_identifiers) = (boolean(&flags[0])?, boolean(&flags[1])?);
     // Builtins resolve first, while references inside this namespace are written without its name.
     execute(client, &format!("SET LOCAL search_path TO pg_catalog, {}", quote(schema))).await?;
-    let mut snapshot = collect(client, schema, objects).await?;
+    let queries = CatalogQueries {
+        columns: format!("{} AND n.nspname::text COLLATE \"C\"=$1 ORDER BY c.relname,a.attnum", sql::CATALOG_COLUMNS),
+        foreign_keys: format!(
+            "{} AND n.nspname::text COLLATE \"C\"=$1
+		AND pg_catalog.has_schema_privilege(pn.oid,'USAGE') AND pg_catalog.has_table_privilege(p.oid,'SELECT')
+		AND left(pn.nspname,3)<>'pg_' AND pn.nspname<>'information_schema' ORDER BY c.relname,f.conname,k.pos",
+            sql::CATALOG_FOREIGN_KEYS
+        ),
+        facets: [sql::FACETS[0], sql::FACETS[1], sql::PORTABLE_INDEX_FACETS, sql::FACETS[3]]
+            .iter()
+            .map(|statement| format!("SELECT scoped.* FROM ({statement}) AS scoped(namespace, relation) WHERE namespace::text COLLATE \"C\"=$1"))
+            .collect(),
+    };
+    let mut snapshot = collect(&mut PostgresReader { client, schema }, "postgres", objects, &queries).await?;
 
     let statement = format!(
         "SELECT c.relname, f.conname FROM pg_catalog.pg_constraint f
@@ -432,10 +456,47 @@ async fn postgres_native_schema(client: &tokio_postgres::Client, schema: &str, o
     Ok((snapshot, complete))
 }
 
+/// The statements of a snapshot (`catalogQueries`), each scoped to one namespace.
+pub(crate) struct CatalogQueries {
+    pub(crate) columns: String,
+    pub(crate) foreign_keys: String,
+    pub(crate) facets: Vec<String>,
+}
+
+/// A connection that reads a namespace's catalog rows as text, with the namespace bound to every statement.
+pub(crate) trait CatalogReader {
+    async fn read(&mut self, statement: &str, limit: usize) -> Result<(Vec<Row>, bool), SchemaError>;
+}
+
+struct PostgresReader<'a> {
+    client: &'a tokio_postgres::Client,
+    schema: &'a str,
+}
+
+impl CatalogReader for PostgresReader<'_> {
+    async fn read(&mut self, statement: &str, limit: usize) -> Result<(Vec<Row>, bool), SchemaError> {
+        rows(self.client, statement, &[self.schema], limit).await
+    }
+}
+
+/// A bool scanned from PostgreSQL's `t`/`f` or MySQL's `1`/`0`.
+fn truth(cell: &Option<String>) -> Result<bool, SchemaError> {
+    match cell.as_deref() {
+        Some("t" | "1") => Ok(true),
+        Some("f" | "0") => Ok(false),
+        _ => Err(SchemaError::new("sql: Scan error: invalid boolean")),
+    }
+}
+
 /// `collectSchemaSnapshot` with the native scope: columns, foreign keys and fingerprinted definitions of `objects`.
-async fn collect(client: &tokio_postgres::Client, schema: &str, objects: Vec<Object>) -> Result<Snapshot, SchemaError> {
+pub(crate) async fn collect<R: CatalogReader>(
+    reader: &mut R,
+    engine: &'static str,
+    objects: Vec<Object>,
+    queries: &CatalogQueries,
+) -> Result<Snapshot, SchemaError> {
     let mut snapshot = Snapshot {
-        engine: "postgres",
+        engine,
         tables: objects
             .into_iter()
             .map(|object| Table {
@@ -466,8 +527,8 @@ async fn collect(client: &tokio_postgres::Client, schema: &str, objects: Vec<Obj
         if metadata_bytes > BYTE_LIMIT { Err(SchemaError::new(OVER_BYTES)) } else { Ok(()) }
     };
     // Each read shares one record budget, as `read` does.
-    let mut read = async |statement: String, context: &'static str| -> Result<Vec<Row>, SchemaError> {
-        let (rows, more) = rows(client, &statement, &[schema], RECORD_LIMIT - records).await.map_err(wrap(context))?;
+    let mut read = async |statement: &str, context: &'static str| -> Result<Vec<Row>, SchemaError> {
+        let (rows, more) = reader.read(statement, RECORD_LIMIT - records).await.map_err(wrap(context))?;
         records += rows.len();
         if more {
             return Err(wrap(context)(SchemaError::new(OVER_RECORDS)));
@@ -475,8 +536,7 @@ async fn collect(client: &tokio_postgres::Client, schema: &str, objects: Vec<Obj
         Ok(rows)
     };
 
-    let columns = format!("{} AND n.nspname::text COLLATE \"C\"=$1 ORDER BY c.relname,a.attnum", sql::CATALOG_COLUMNS);
-    for row in read(columns, "Read schema columns").await? {
+    for row in read(&queries.columns, "Read schema columns").await? {
         let scan = || -> Result<_, SchemaError> {
             Ok((
                 text(&row[0])?,
@@ -484,7 +544,7 @@ async fn collect(client: &tokio_postgres::Client, schema: &str, objects: Vec<Obj
                 Column {
                     name: text(&row[2])?,
                     data_type: text(&row[3])?,
-                    nullable: boolean(&row[4])?,
+                    nullable: truth(&row[4])?,
                     default: row[5].clone(),
                     primary_key: integer(&row[6])?,
                     options: text(&row[7])?,
@@ -499,14 +559,8 @@ async fn collect(client: &tokio_postgres::Client, schema: &str, objects: Vec<Obj
         }
     }
 
-    let foreign_keys = format!(
-        "{} AND n.nspname::text COLLATE \"C\"=$1
-		AND pg_catalog.has_schema_privilege(pn.oid,'USAGE') AND pg_catalog.has_table_privilege(p.oid,'SELECT')
-		AND left(pn.nspname,3)<>'pg_' AND pn.nspname<>'information_schema' ORDER BY c.relname,f.conname,k.pos",
-        sql::CATALOG_FOREIGN_KEYS
-    );
     let mut seen: Vec<((usize, String), usize)> = Vec::new();
-    for row in read(foreign_keys, "Read schema foreign keys").await? {
+    for row in read(&queries.foreign_keys, "Read schema foreign keys").await? {
         let fields = (0..11).map(|index| if index == 7 { Ok(String::new()) } else { text(&row[index]) }).collect::<Result<Vec<_>, _>>();
         let fields = fields.map_err(wrap("Read schema foreign keys"))?;
         let Some(position) = index(&snapshot, &fields[0], &fields[1]) else { continue };
@@ -534,10 +588,8 @@ async fn collect(client: &tokio_postgres::Client, schema: &str, objects: Vec<Obj
         table.foreign_keys[key].columns.push(pair);
     }
 
-    let facets = [sql::FACETS[0], sql::FACETS[1], sql::PORTABLE_INDEX_FACETS, sql::FACETS[3]];
-    for statement in facets {
-        let scoped = format!("SELECT scoped.* FROM ({statement}) AS scoped(namespace, relation) WHERE namespace::text COLLATE \"C\"=$1");
-        for row in read(scoped, "Read schema definitions").await? {
+    for statement in &queries.facets {
+        for row in read(statement, "Read schema definitions").await? {
             let scan = || -> Result<_, SchemaError> { Ok((text(&row[0])?, text(&row[1])?, text(&row[2])?)) };
             let (table_schema, table_name, name) = scan().map_err(wrap("Read schema definitions"))?;
             let Some(position) = index(&snapshot, &table_schema, &table_name) else { continue };
@@ -644,7 +696,7 @@ async fn add_migration_proofs(client: &tokio_postgres::Client, schema: &str, sna
             table.migration_append = Some(AppendProof { structure: String::new(), columns: Vec::new() });
             if with_indexes {
                 let non_indexes = table.facets.iter().filter(|(name, _)| !name.starts_with("index ")).map(|(k, v)| (k.clone(), v.clone())).collect();
-                table.migration_indexes = Some(IndexesProof { structure: structure(&properties, &non_indexes)?, indexes: Vec::new() });
+                table.migration_indexes = Some(IndexesProof { structure: structure(&properties, &non_indexes)?, indexes: Vec::new(), definitions: None });
             }
         }
         let Some(field_name) = row[2].clone() else { continue };
@@ -734,7 +786,7 @@ async fn add_migration_indexes(client: &tokio_postgres::Client, schema: &str, sn
 }
 
 /// `validateNativeCatalog`.
-fn validate(snapshot: &Snapshot) -> Result<(), SchemaError> {
+pub(crate) fn validate(snapshot: &Snapshot) -> Result<(), SchemaError> {
     let invalid = || SchemaError::new(INVALID_CATALOG);
     let valid_text = |text: &str| !text.contains('\0');
     let mut records = 0;
