@@ -216,7 +216,8 @@ impl Request {
                     && self.no_other_fields()
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
-            "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
+            "verify-profile" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
+            "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
             "native-schema-snapshot" => {
                 self.native_postgres() && self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_some()
             }
@@ -335,6 +336,11 @@ impl Request {
     fn native_postgres(&self) -> bool {
         self.source.engine == "postgres" && self.source.read_only && self.source.direct_tls()
     }
+
+    /// The native read path of a TLS MySQL or MariaDB connection without an SSH hop or a session time zone.
+    fn native_mysql(&self) -> bool {
+        self.source.engine == "mysql" && self.source.read_only && self.source.direct_tls() && self.source.ssh_bastion.as_deref().unwrap_or_default().is_empty()
+    }
 }
 
 /// One JSON reply line, with Go's field order. Only the fields of the cases answered here exist; every other field
@@ -443,7 +449,11 @@ impl Reply {
 
 pub async fn run(request: &Request) -> Reply {
     match request.operation.as_str() {
-        "verify-profile" => match crate::postgres::verify_profile(&request.source).await {
+        "verify-profile" => match if request.source.engine == "mysql" {
+            crate::mysql::verify_profile(&request.source).await
+        } else {
+            crate::postgres::verify_profile(&request.source).await
+        } {
             Ok(()) => Reply { profile_verified: true, ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
@@ -800,7 +810,7 @@ mod tests {
         assert!(request(&format!(r#"{{"operation":"verify-profile",{SOURCE},"sql":"x"}}"#)).is_none());
         assert!(request(&format!(r#"{{"operation":"verify-profile",{SOURCE}}} x"#)).is_none());
         for (from, to) in [
-            ("postgres", "mysql"),
+            ("postgres", "sqlserver"),
             ("\"read_only\":true", "\"read_only\":false"),
             ("\"read_only\":true", "\"read_only\":true,\"local_plaintext\":true"),
             ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"+00:00\""),
@@ -812,6 +822,18 @@ mod tests {
         assert!(request(&format!(r#"{{"operation":"verify-profile",{identity}}}"#)).is_some());
         let bastion = SOURCE.replace("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\"");
         assert!(request(&format!(r#"{{"operation":"verify-profile",{bastion}}}"#)).is_some());
+        // MySQL and MariaDB: a direct read-only profile check is answered here; over SSH, writable, with a session
+        // time zone, or any other operation, it goes to Go.
+        let mysql = SOURCE.replace("postgres", "mysql");
+        assert!(request(&format!(r#"{{"operation":"verify-profile",{mysql}}}"#)).is_some());
+        for (from, to) in [
+            ("\"read_only\":true", "\"read_only\":false"),
+            ("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""),
+            ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"+00:00\""),
+        ] {
+            assert!(request(&format!(r#"{{"operation":"verify-profile",{}}}"#, mysql.replace(from, to))).is_none(), "{to}");
+        }
+        assert!(Request::parse("objects", format!(r#"{{"operation":"objects",{mysql}}}"#).as_bytes()).is_none());
     }
 
     #[test]

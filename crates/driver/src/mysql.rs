@@ -1,0 +1,1013 @@
+//! The MySQL and MariaDB client protocol: the part of go-sql-driver v1.10.2 (`packets.go`, `auth.go`,
+//! `connection.go`, `connector.go`, `rows.go`) that the Go driver uses, with its capability flags, connection
+//! attributes, authentication plugins and result handling, over the driver's own verified TLS.
+//!
+//! The Go configuration (`connectWithOptions`): `ClientFoundRows`, a `program_name` attribute, a 5 second dial
+//! timeout, read and write timeouts of the operation's budget, TLS always, and `MaxAllowedPacket` left at the
+//! go-sql-driver default of 64 MiB, so no `@@max_allowed_packet` query is sent.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::issue::Issue;
+use crate::source::Source;
+
+/// `maxPacketSize`.
+const MAX_PACKET: usize = (1 << 24) - 1;
+/// `defaultMaxAllowedPacket`: the largest packet the driver writes.
+const MAX_ALLOWED_PACKET: usize = 64 << 20;
+/// `defaultCollationID`: utf8mb4_general_ci.
+const COLLATION: u8 = 45;
+/// `cfg.Timeout`: the dial.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
+/// `connectionApplicationName`.
+const PROGRAM_NAME: &str = "Dataflect Database Manager";
+
+const OK: u8 = 0x00;
+const AUTH_MORE_DATA: u8 = 0x01;
+const LOCAL_IN_FILE: u8 = 0xfb;
+const EOF: u8 = 0xfe;
+const ERR: u8 = 0xff;
+
+const COM_QUIT: u8 = 1;
+const COM_QUERY: u8 = 3;
+const COM_PING: u8 = 14;
+
+const CLIENT_MYSQL: u32 = 1;
+const CLIENT_FOUND_ROWS: u32 = 1 << 1;
+const CLIENT_LONG_FLAG: u32 = 1 << 2;
+const CLIENT_CONNECT_WITH_DB: u32 = 1 << 3;
+const CLIENT_LOCAL_FILES: u32 = 1 << 7;
+const CLIENT_PROTOCOL_41: u32 = 1 << 9;
+const CLIENT_SSL: u32 = 1 << 11;
+const CLIENT_TRANSACTIONS: u32 = 1 << 13;
+const CLIENT_SECURE_CONN: u32 = 1 << 15;
+const CLIENT_MULTI_RESULTS: u32 = 1 << 17;
+const CLIENT_PLUGIN_AUTH: u32 = 1 << 19;
+const CLIENT_CONNECT_ATTRS: u32 = 1 << 20;
+const CLIENT_PLUGIN_AUTH_LENENC_DATA: u32 = 1 << 21;
+const CLIENT_DEPRECATE_EOF: u32 = 1 << 24;
+/// MariaDB's `MARIADB_CLIENT_CACHE_METADATA` extended capability.
+const CLIENT_CACHE_METADATA: u32 = 1 << 4;
+
+const STATUS_MORE_RESULTS: u16 = 0x0008;
+
+const CACHING_SHA2_FAST_AUTH_SUCCESS: u8 = 3;
+const CACHING_SHA2_PERFORM_FULL_AUTH: u8 = 4;
+
+/// Why a MySQL call failed, as the Go driver's errors classify for `nativeReadIssueCode`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Error {
+    /// A server error packet (`MySQLError`).
+    Server { number: u16, state: String, message: String },
+    /// `ErrInvalidConn`, a broken read or write, or an unexpected end of the stream.
+    Connection,
+    /// `ErrNoTLS`, or TLS itself failed: setup, verification or the handshake.
+    Tls,
+    /// The operation's budget ran out.
+    Timeout,
+    /// Any other error, such as a malformed packet or an unsupported plugin.
+    Failed,
+}
+
+impl Error {
+    /// `nativeReadIssueCode` for a go-sql-driver error.
+    pub(crate) fn issue(&self) -> Issue {
+        match self {
+            Self::Server { number, .. } => match number {
+                1045 | 1698 => Issue::AuthenticationFailed,
+                1044 | 1142 | 1143 | 1227 | 1370 => Issue::PermissionDenied,
+                1064 | 1149 => Issue::SyntaxError,
+                3159 => Issue::TlsFailed,
+                1042 | 1043 | 1049 | 1053 => Issue::ConnectionFailed,
+                // `mysqlStatementTimedOut`: MySQL's max_execution_time and MariaDB's max_statement_time.
+                3024 | 1969 => Issue::Timeout,
+                _ => Issue::Failed,
+            },
+            Self::Connection => Issue::ConnectionFailed,
+            Self::Tls => Issue::TlsFailed,
+            Self::Timeout => Issue::Timeout,
+            Self::Failed => Issue::Failed,
+        }
+    }
+
+    fn io(error: &std::io::Error) -> Self {
+        if error.get_ref().is_some_and(|inner| inner.is::<rustls::Error>()) { Self::Tls } else { Self::Connection }
+    }
+}
+
+impl From<Error> for Issue {
+    fn from(error: Error) -> Self {
+        error.issue()
+    }
+}
+
+/// The connection's byte stream: TCP before TLS, then TLS.
+trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
+
+/// A column of a result set (`mysqlField`). The query operations read its type, flags and collation.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub(crate) struct Column {
+    pub(crate) name: String,
+    pub(crate) charset: u16,
+    pub(crate) length: u32,
+    pub(crate) field_type: u8,
+    pub(crate) flags: u16,
+    pub(crate) decimals: u8,
+}
+
+/// One text-protocol row: each value as the server sent it, or `None` for NULL.
+pub(crate) type Row = Vec<Option<Vec<u8>>>;
+
+/// An open connection (`mysqlConn`).
+pub(crate) struct Conn {
+    stream: Box<dyn Transport>,
+    buffer: Vec<u8>,
+    start: usize,
+    sequence: u8,
+    capabilities: u32,
+    ext_capabilities: u32,
+    status: u16,
+    /// `ReadTimeout` and `WriteTimeout`.
+    timeout: Duration,
+    password: String,
+    closed: bool,
+}
+
+/// The checked TLS settings of a connection, before any network traffic (`tlsSettings`).
+pub(crate) struct Settings {
+    config: Arc<rustls::ClientConfig>,
+    name: rustls::pki_types::ServerName<'static>,
+    identity: Option<Arc<crate::identity::Presenter>>,
+}
+
+/// Check a connection's settings as `connectWithOptions` does before dialing.
+pub(crate) fn settings(source: &Source) -> Result<Settings, Issue> {
+    if !source.complete() || !crate::source::valid_server_host(&source.host) {
+        return Err(Issue::Failed);
+    }
+    let identity = if source.has_client_identity() {
+        let chain = source.client_certificate_pem.as_deref().unwrap_or_default();
+        let key = source.client_private_key_pem.as_deref().unwrap_or_default();
+        Some(crate::identity::Presenter::new(crate::identity::Identity::new(chain, key).map_err(|_| Issue::TlsFailed)?))
+    } else {
+        None
+    };
+    let config = crate::tls::client_config(source.ca_bundle(), identity.clone()).map_err(|_| Issue::TlsFailed)?;
+    let name = crate::tls::server_name(&source.host).map_err(|_| Issue::TlsFailed)?;
+    Ok(Settings { config, name, identity })
+}
+
+/// `encodeConnectionAttributes`: go-sql-driver's own attributes, then `program_name`.
+fn connection_attributes(host: &str) -> Vec<u8> {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        "x86" => "386",
+        other => other,
+    };
+    let mut attributes = Vec::new();
+    for (key, value) in [
+        ("_client_name", "Go-MySQL-Driver"),
+        ("_os", os),
+        ("_platform", arch),
+        ("_pid", &std::process::id().to_string()),
+        ("_server_host", host),
+        ("program_name", PROGRAM_NAME),
+    ] {
+        if key == "_server_host" && value.is_empty() {
+            continue;
+        }
+        append_lenenc_string(&mut attributes, key.as_bytes());
+        append_lenenc_string(&mut attributes, value.as_bytes());
+    }
+    attributes
+}
+
+fn append_lenenc_int(data: &mut Vec<u8>, value: u64) {
+    match value {
+        0..=250 => data.push(value as u8),
+        251..=0xffff => {
+            data.push(0xfc);
+            data.extend_from_slice(&(value as u16).to_le_bytes());
+        }
+        0x1_0000..=0xff_ffff => {
+            data.push(0xfd);
+            data.extend_from_slice(&(value as u32).to_le_bytes()[..3]);
+        }
+        _ => {
+            data.push(0xfe);
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+}
+
+fn append_lenenc_string(data: &mut Vec<u8>, value: &[u8]) {
+    append_lenenc_int(data, value.len() as u64);
+    data.extend_from_slice(value);
+}
+
+/// `readLengthEncodedInteger`: the value, whether it is NULL, and its size.
+fn read_lenenc_int(data: &[u8]) -> (u64, bool, usize) {
+    // See issue #349 of go-sql-driver: an empty input reads as zero.
+    let Some(&first) = data.first() else { return (0, true, 1) };
+    let take = |count: usize| -> u64 {
+        let mut value = 0u64;
+        for (index, byte) in data.iter().skip(1).take(count).enumerate() {
+            value |= u64::from(*byte) << (8 * index);
+        }
+        value
+    };
+    match first {
+        0xfb => (0, true, 1),
+        0xfc => (take(2), false, 3),
+        0xfd => (take(3), false, 4),
+        0xfe => (take(8), false, 9),
+        value => (u64::from(value), false, 1),
+    }
+}
+
+/// `readLengthEncodedString`: the bytes, whether they are NULL, and the size read.
+fn read_lenenc_string(data: &[u8]) -> Result<(Option<&[u8]>, usize), Error> {
+    let (length, null, size) = read_lenenc_int(data);
+    if null {
+        return Ok((None, size));
+    }
+    let end = size.checked_add(usize::try_from(length).map_err(|_| Error::Failed)?).ok_or(Error::Failed)?;
+    // `io.EOF` in go-sql-driver: a row shorter than its columns.
+    let value = data.get(size..end).ok_or(Error::Connection)?;
+    Ok((Some(value), end))
+}
+
+/// `scramblePassword`: mysql_native_password.
+fn scramble_native(scramble: &[u8], password: &str) -> Vec<u8> {
+    if password.is_empty() {
+        return Vec::new();
+    }
+    let stage1 = Sha1::digest(password.as_bytes());
+    let hash = Sha1::digest(stage1);
+    let mut outer = Sha1::new();
+    outer.update(scramble);
+    outer.update(hash);
+    let mut result = outer.finalize().to_vec();
+    for (byte, stage) in result.iter_mut().zip(stage1.iter()) {
+        *byte ^= stage;
+    }
+    result
+}
+
+/// `scrambleSHA256Password`: caching_sha2_password.
+fn scramble_sha256(scramble: &[u8], password: &str) -> Vec<u8> {
+    if password.is_empty() {
+        return Vec::new();
+    }
+    let message1 = Sha256::digest(password.as_bytes());
+    let message1_hash = Sha256::digest(message1);
+    let mut second = Sha256::new();
+    second.update(message1_hash);
+    second.update(scramble);
+    let message2 = second.finalize();
+    message1.iter().zip(message2.iter()).map(|(left, right)| left ^ right).collect()
+}
+
+/// `authEd25519`: MariaDB's client_ed25519, an Ed25519 signature of the scramble whose key is derived from
+/// SHA-512 of the password rather than from a 32 byte seed.
+fn sign_ed25519(scramble: &[u8], password: &str) -> Vec<u8> {
+    use curve25519_dalek::{EdwardsPoint, Scalar};
+    use sha2::Sha512;
+    let hash = Sha512::digest(password.as_bytes());
+    let mut lower = [0u8; 32];
+    lower.copy_from_slice(&hash[..32]);
+    let secret = Scalar::from_bytes_mod_order(curve25519_dalek::scalar::clamp_integer(lower));
+    let public = EdwardsPoint::mul_base(&secret).compress();
+    let wide = |parts: &[&[u8]]| {
+        let mut digest = Sha512::new();
+        for part in parts {
+            digest.update(part);
+        }
+        let mut bytes = [0u8; 64];
+        bytes.copy_from_slice(&digest.finalize());
+        Scalar::from_bytes_mod_order_wide(&bytes)
+    };
+    let nonce = wide(&[&hash[32..], scramble]);
+    let commitment = EdwardsPoint::mul_base(&nonce).compress();
+    let challenge = wide(&[commitment.as_bytes(), public.as_bytes(), scramble]);
+    let signature = challenge * secret + nonce;
+    let mut result = commitment.as_bytes().to_vec();
+    result.extend_from_slice(signature.as_bytes());
+    result
+}
+
+/// The password as the cleartext plugins send it, inside TLS.
+fn cleartext(password: &str) -> Vec<u8> {
+    let mut data = password.as_bytes().to_vec();
+    data.push(0);
+    data
+}
+
+impl Conn {
+    /// `connector.Connect`: dial, read the handshake, switch to TLS, authenticate. `timeout` is the read and write
+    /// timeout of every step after the dial.
+    pub(crate) async fn connect(source: &Source, settings: &Settings, timeout: Duration) -> Result<Self, Error> {
+        let address = (source.host.as_str(), source.port);
+        let tcp = match tokio::time::timeout(DIAL_TIMEOUT, tokio::net::TcpStream::connect(address)).await {
+            Ok(Ok(stream)) => stream,
+            _ => return Err(Error::Connection),
+        };
+        let _ = socket_keepalive(&tcp);
+        let mut conn = Self {
+            stream: Box::new(tcp),
+            buffer: Vec::new(),
+            start: 0,
+            sequence: 0,
+            capabilities: 0,
+            ext_capabilities: 0,
+            status: 0,
+            timeout,
+            password: source.password.clone(),
+            closed: false,
+        };
+        let (auth_data, server_capabilities, server_ext, plugin) = conn.read_handshake().await?;
+        let plugin = if plugin.is_empty() { "mysql_native_password".to_owned() } else { plugin };
+        // An unusable requested plugin falls back to the default one.
+        let (response, plugin) = match conn.auth(&auth_data, &plugin) {
+            Ok(response) => (response, plugin),
+            Err(_) => (conn.auth(&auth_data, "mysql_native_password")?, "mysql_native_password".to_owned()),
+        };
+        conn.init_capabilities(server_capabilities, server_ext, !source.database.is_empty());
+        conn.write_handshake_response(source, settings, &response, &plugin).await?;
+        conn.handle_auth_result(&auth_data, &plugin).await?;
+        // `mysqlClientIdentityConnector`: after the login, refuse a session that did not present the identity.
+        if settings.identity.as_ref().is_some_and(|identity| !identity.presented()) {
+            conn.close().await;
+            return Err(Error::Tls);
+        }
+        Ok(conn)
+    }
+
+    /// `readHandshakePacket`.
+    async fn read_handshake(&mut self) -> Result<(Vec<u8>, u32, u32, String), Error> {
+        let data = self.read_packet().await?;
+        if data[0] == ERR {
+            return Err(decode_error(&data));
+        }
+        if data[0] < 10 {
+            return Err(Error::Failed);
+        }
+        let end = data[1..].iter().position(|byte| *byte == 0).ok_or(Error::Failed)?;
+        let mut position = 1 + end + 1 + 4;
+        if data.len() < position + 8 + 1 + 2 {
+            return Err(Error::Failed);
+        }
+        let mut auth_data = data[position..position + 8].to_vec();
+        position += 9;
+        let mut capabilities = u32::from(u16::from_le_bytes([data[position], data[position + 1]]));
+        if capabilities & CLIENT_PROTOCOL_41 == 0 {
+            return Err(Error::Failed);
+        }
+        if capabilities & CLIENT_SSL == 0 {
+            return Err(Error::Tls);
+        }
+        position += 2;
+        if data.len() <= position {
+            return Ok((auth_data, capabilities, 0, String::new()));
+        }
+        if data.len() < position + 3 + 2 + 7 + 4 + 12 {
+            return Err(Error::Failed);
+        }
+        position += 3;
+        capabilities |= u32::from(u16::from_le_bytes([data[position], data[position + 1]])) << 16;
+        position += 2 + 7;
+        let ext = if capabilities & CLIENT_MYSQL == 0 { u32::from_le_bytes(data[position..position + 4].try_into().unwrap_or_default()) } else { 0 };
+        position += 4;
+        auth_data.extend_from_slice(&data[position..position + 12]);
+        position = (position + 13).min(data.len());
+        let rest = &data[position..];
+        let plugin = match rest.iter().position(|byte| *byte == 0) {
+            Some(end) => &rest[..end],
+            None => rest,
+        };
+        Ok((auth_data, capabilities, ext, String::from_utf8_lossy(plugin).into_owned()))
+    }
+
+    /// `initCapabilities`.
+    fn init_capabilities(&mut self, server: u32, server_ext: u32, with_database: bool) {
+        let mut client = CLIENT_MYSQL
+            | CLIENT_LONG_FLAG
+            | CLIENT_PROTOCOL_41
+            | CLIENT_SECURE_CONN
+            | CLIENT_TRANSACTIONS
+            | CLIENT_PLUGIN_AUTH_LENENC_DATA
+            | CLIENT_LOCAL_FILES
+            | CLIENT_PLUGIN_AUTH
+            | CLIENT_MULTI_RESULTS
+            | CLIENT_CONNECT_ATTRS
+            | CLIENT_DEPRECATE_EOF
+            | CLIENT_FOUND_ROWS
+            | CLIENT_SSL;
+        if with_database {
+            client |= CLIENT_CONNECT_WITH_DB;
+        }
+        self.capabilities = client & server;
+        self.ext_capabilities = CLIENT_CACHE_METADATA & server_ext;
+    }
+
+    /// `writeHandshakeResponsePacket`: the SSL request, the TLS handshake, then the login.
+    async fn write_handshake_response(&mut self, source: &Source, settings: &Settings, response: &[u8], plugin: &str) -> Result<(), Error> {
+        let mut data = Vec::with_capacity(128);
+        data.extend_from_slice(&self.capabilities.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.push(COLLATION);
+        if self.capabilities & CLIENT_MYSQL == 0 {
+            data.extend_from_slice(&[0; 19]);
+            data.extend_from_slice(&self.ext_capabilities.to_le_bytes());
+        } else {
+            data.extend_from_slice(&[0; 23]);
+        }
+        self.write_packet(&data).await?;
+        self.start_tls(settings).await?;
+        data.extend_from_slice(source.user.as_bytes());
+        data.push(0);
+        append_lenenc_string(&mut data, response);
+        if self.capabilities & CLIENT_CONNECT_WITH_DB != 0 {
+            data.extend_from_slice(source.database.as_bytes());
+            data.push(0);
+        }
+        data.extend_from_slice(plugin.as_bytes());
+        data.push(0);
+        if self.capabilities & CLIENT_CONNECT_ATTRS != 0 {
+            let host = source.host.as_str();
+            append_lenenc_string(&mut data, &connection_attributes(host));
+        }
+        self.write_packet(&data).await
+    }
+
+    /// Switch the stream to TLS. The server sends nothing between the SSL request and the handshake.
+    async fn start_tls(&mut self, settings: &Settings) -> Result<(), Error> {
+        if self.start != self.buffer.len() {
+            return Err(Error::Failed);
+        }
+        let stream = std::mem::replace(&mut self.stream, Box::new(tokio::io::duplex(1).0));
+        let connector = tokio_rustls::TlsConnector::from(settings.config.clone());
+        let secure = connector.connect(settings.name.clone(), stream).await.map_err(|error| Error::io(&error))?;
+        self.stream = Box::new(secure);
+        Ok(())
+    }
+
+    /// `auth`: the first answer for `plugin`.
+    fn auth(&self, data: &[u8], plugin: &str) -> Result<Vec<u8>, Error> {
+        match plugin {
+            "caching_sha2_password" => Ok(scramble_sha256(data, &self.password)),
+            "mysql_native_password" => Ok(scramble_native(data.get(..20).ok_or(Error::Failed)?, &self.password)),
+            "sha256_password" if self.password.is_empty() => Ok(vec![0]),
+            // TLS is always on: the password goes as cleartext.
+            "sha256_password" => Ok(cleartext(&self.password)),
+            "client_ed25519" if data.len() == 32 => Ok(sign_ed25519(data, &self.password)),
+            // ErrMalformPkt, ErrOldPassword, ErrCleartextPassword and ErrUnknownPlugin.
+            _ => Err(Error::Failed),
+        }
+    }
+
+    /// `handleAuthResult`.
+    async fn handle_auth_result(&mut self, old_data: &[u8], plugin: &str) -> Result<(), Error> {
+        let (mut data, switched) = self.read_auth_result().await?;
+        let mut plugin = plugin.to_owned();
+        let mut old_data = old_data.to_vec();
+        if let Some(new_plugin) = switched {
+            if let Some(new_data) = data.take() {
+                old_data = new_data;
+            }
+            plugin = new_plugin;
+            let response = self.auth(&old_data, &plugin)?;
+            self.write_packet(&response).await?;
+            let (next, again) = self.read_auth_result().await?;
+            if again.is_some() {
+                return Err(Error::Failed);
+            }
+            data = next;
+        }
+        let data = data.unwrap_or_default();
+        match plugin.as_str() {
+            "caching_sha2_password" => match data.as_slice() {
+                [] => Ok(()),
+                [CACHING_SHA2_FAST_AUTH_SUCCESS] => self.read_result_ok().await,
+                [CACHING_SHA2_PERFORM_FULL_AUTH] => {
+                    let password = cleartext(&self.password);
+                    self.write_packet(&password).await?;
+                    self.read_result_ok().await
+                }
+                _ => Err(Error::Failed),
+            },
+            // A public key request cannot follow a cleartext password over TLS.
+            "sha256_password" if !data.is_empty() => Err(Error::Failed),
+            _ => Ok(()),
+        }
+    }
+
+    /// `readAuthResult`: more data, a plugin switch with its data, or the end of authentication.
+    async fn read_auth_result(&mut self) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
+        let data = self.read_packet().await?;
+        match data[0] {
+            OK => {
+                self.handle_ok(&data);
+                Ok((None, None))
+            }
+            AUTH_MORE_DATA => Ok((Some(data[1..].to_vec()), None)),
+            EOF => {
+                if data.len() == 1 {
+                    // mysql_old_password, which Go refuses (ErrOldPassword).
+                    return Ok((None, Some("mysql_old_password".to_owned())));
+                }
+                let end = data.iter().position(|byte| *byte == 0).ok_or(Error::Failed)?;
+                let plugin = String::from_utf8_lossy(&data[1..end]).into_owned();
+                let mut auth_data = data[end + 1..].to_vec();
+                if auth_data.last() == Some(&0) {
+                    auth_data.pop();
+                }
+                Ok((Some(auth_data), Some(plugin)))
+            }
+            _ => Err(decode_error(&data)),
+        }
+    }
+
+    /// `readResultOK`.
+    async fn read_result_ok(&mut self) -> Result<(), Error> {
+        let data = self.read_packet().await?;
+        if data[0] == OK {
+            self.handle_ok(&data);
+            return Ok(());
+        }
+        Err(decode_error(&data))
+    }
+
+    /// `handleOkPacket`: the server status.
+    fn handle_ok(&mut self, data: &[u8]) {
+        let (_, _, affected) = read_lenenc_int(&data[1..]);
+        let (_, _, insert) = read_lenenc_int(data.get(1 + affected..).unwrap_or_default());
+        let position = 1 + affected + insert;
+        if let Some(status) = data.get(position..position + 2) {
+            self.status = u16::from_le_bytes([status[0], status[1]]);
+        }
+    }
+
+    /// `readPacket`: one logical packet, joining parts of `MAX_PACKET` bytes.
+    async fn read_packet(&mut self) -> Result<Vec<u8>, Error> {
+        let mut previous: Option<Vec<u8>> = None;
+        let mut invalid_sequence = false;
+        loop {
+            let header = self.read_exact(4).await?;
+            let length = usize::from(header[0]) | usize::from(header[1]) << 8 | usize::from(header[2]) << 16;
+            let sequence = header[3];
+            if sequence != self.sequence {
+                if previous.is_some() {
+                    self.closed = true;
+                    return Err(Error::Failed);
+                }
+                invalid_sequence = true;
+            }
+            self.sequence = sequence.wrapping_add(1);
+            if length == 0 {
+                return previous.ok_or_else(|| {
+                    self.closed = true;
+                    Error::Connection
+                });
+            }
+            let body = self.read_exact(length).await?;
+            if length < MAX_PACKET {
+                let data = match previous {
+                    Some(mut joined) => {
+                        joined.extend_from_slice(&body);
+                        joined
+                    }
+                    None => body,
+                };
+                // ErrPktSync, except for an error packet, which may carry any sequence number.
+                if invalid_sequence {
+                    self.closed = true;
+                    if data[0] != ERR {
+                        return Err(Error::Failed);
+                    }
+                }
+                return Ok(data);
+            }
+            previous.get_or_insert_with(Vec::new).extend_from_slice(&body);
+        }
+    }
+
+    /// Read `count` bytes, each read within the read timeout.
+    async fn read_exact(&mut self, count: usize) -> Result<Vec<u8>, Error> {
+        while self.buffer.len() - self.start < count {
+            if self.start > 0 {
+                self.buffer.drain(..self.start);
+                self.start = 0;
+            }
+            let mut chunk = [0u8; 16 * 1024];
+            let read = match tokio::time::timeout(self.timeout, self.stream.read(&mut chunk)).await {
+                Ok(Ok(read)) if read > 0 => read,
+                _ => {
+                    self.closed = true;
+                    return Err(Error::Connection);
+                }
+            };
+            self.buffer.extend_from_slice(&chunk[..read]);
+        }
+        let data = self.buffer[self.start..self.start + count].to_vec();
+        self.start += count;
+        Ok(data)
+    }
+
+    /// `writePacket`: `payload` in packets of at most `MAX_PACKET` bytes.
+    async fn write_packet(&mut self, payload: &[u8]) -> Result<(), Error> {
+        if payload.len() > MAX_ALLOWED_PACKET {
+            return Err(Error::Failed);
+        }
+        let mut rest = payload;
+        loop {
+            let size = rest.len().min(MAX_PACKET);
+            let mut packet = Vec::with_capacity(4 + size);
+            packet.extend_from_slice(&(size as u32).to_le_bytes()[..3]);
+            packet.push(self.sequence);
+            packet.extend_from_slice(&rest[..size]);
+            let written = tokio::time::timeout(self.timeout, async {
+                self.stream.write_all(&packet).await?;
+                self.stream.flush().await
+            })
+            .await;
+            if !matches!(written, Ok(Ok(()))) {
+                self.closed = true;
+                return Err(Error::Connection);
+            }
+            self.sequence = self.sequence.wrapping_add(1);
+            if size != MAX_PACKET {
+                return Ok(());
+            }
+            rest = &rest[size..];
+        }
+    }
+
+    /// `writeCommandPacket` and `writeCommandPacketStr`.
+    async fn command(&mut self, command: u8, argument: &[u8]) -> Result<(), Error> {
+        if self.closed {
+            return Err(Error::Connection);
+        }
+        self.sequence = 0;
+        let mut data = Vec::with_capacity(1 + argument.len());
+        data.push(command);
+        data.extend_from_slice(argument);
+        self.write_packet(&data).await
+    }
+
+    /// `Ping`.
+    pub(crate) async fn ping(&mut self) -> Result<(), Error> {
+        self.command(COM_PING, &[]).await?;
+        self.read_result_ok().await
+    }
+
+    /// `exec`: run `query` and discard any results.
+    pub(crate) async fn exec(&mut self, query: &str) -> Result<(), Error> {
+        self.command(COM_QUERY, query.as_bytes()).await?;
+        let columns = self.read_result_header().await?;
+        if columns > 0 {
+            self.skip_columns(columns).await?;
+            self.skip_rows().await?;
+        }
+        self.discard_results().await
+    }
+
+    /// `query` without arguments: the text protocol. The rows are read with [`Rows::next`].
+    pub(crate) async fn query(&mut self, query: &str) -> Result<Rows<'_>, Error> {
+        self.command(COM_QUERY, query.as_bytes()).await?;
+        let count = self.read_result_header().await?;
+        if count == 0 {
+            let mut rows = Rows { conn: Some(self), columns: Vec::new(), done: true };
+            rows.next_result_set().await?;
+            return Ok(rows);
+        }
+        let columns = self.read_columns(count).await?;
+        Ok(Rows { conn: Some(self), columns, done: false })
+    }
+
+    /// `readResultSetHeaderPacket`: the column count, zero after an OK packet.
+    async fn read_result_header(&mut self) -> Result<usize, Error> {
+        let data = self.read_packet().await?;
+        match data[0] {
+            OK => {
+                self.handle_ok(&data);
+                Ok(0)
+            }
+            ERR => Err(decode_error(&data)),
+            // LOAD DATA LOCAL INFILE is never allowed here: go-sql-driver refuses files it was not given.
+            LOCAL_IN_FILE => {
+                self.write_packet(&[]).await?;
+                self.read_result_ok().await?;
+                Err(Error::Failed)
+            }
+            _ => {
+                let (count, _, size) = read_lenenc_int(&data);
+                if self.ext_capabilities & CLIENT_CACHE_METADATA != 0 && data.get(size) == Some(&0) {
+                    // Metadata to reuse from a prepared statement; a text query never asks for it.
+                    return Err(Error::Failed);
+                }
+                usize::try_from(count).map_err(|_| Error::Failed)
+            }
+        }
+    }
+
+    /// `readColumns`.
+    async fn read_columns(&mut self, count: usize) -> Result<Vec<Column>, Error> {
+        let mut columns = Vec::with_capacity(count);
+        for _ in 0..count {
+            let data = self.read_packet().await?;
+            let mut position = 0;
+            // Catalog, schema, table, original table.
+            for _ in 0..4 {
+                position += read_lenenc_string(&data[position..])?.1;
+            }
+            let (name, size) = read_lenenc_string(&data[position..])?;
+            let name = String::from_utf8_lossy(name.unwrap_or_default()).into_owned();
+            position += size;
+            position += read_lenenc_string(&data[position..])?.1;
+            position += 1;
+            let fixed = data.get(position..position + 10).ok_or(Error::Failed)?;
+            columns.push(Column {
+                name,
+                charset: u16::from_le_bytes([fixed[0], fixed[1]]),
+                length: u32::from_le_bytes([fixed[2], fixed[3], fixed[4], fixed[5]]),
+                field_type: fixed[6],
+                flags: u16::from_le_bytes([fixed[7], fixed[8]]),
+                decimals: fixed[9],
+            });
+        }
+        self.skip_eof().await?;
+        Ok(columns)
+    }
+
+    async fn skip_eof(&mut self) -> Result<(), Error> {
+        if self.capabilities & CLIENT_DEPRECATE_EOF == 0 {
+            self.read_packet().await?;
+        }
+        Ok(())
+    }
+
+    async fn skip_columns(&mut self, count: usize) -> Result<(), Error> {
+        for _ in 0..count {
+            self.read_packet().await?;
+        }
+        self.skip_eof().await
+    }
+
+    /// The status of an EOF or 0xFE OK packet at the end of rows.
+    fn end_of_rows(&mut self, data: &[u8]) {
+        if self.capabilities & CLIENT_DEPRECATE_EOF == 0 {
+            if let Some(status) = data.get(3..5) {
+                self.status = u16::from_le_bytes([status[0], status[1]]);
+            }
+        } else {
+            self.handle_ok(data);
+        }
+    }
+
+    /// `skipRows`.
+    async fn skip_rows(&mut self) -> Result<(), Error> {
+        loop {
+            let data = self.read_packet().await?;
+            match data[0] {
+                ERR => return Err(decode_error(&data)),
+                EOF if data.len() <= 0xff_ffff => {
+                    self.end_of_rows(&data);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `discardResults`.
+    async fn discard_results(&mut self) -> Result<(), Error> {
+        while self.status & STATUS_MORE_RESULTS != 0 {
+            let columns = self.read_result_header().await?;
+            if columns > 0 {
+                self.skip_columns(columns).await?;
+                self.skip_rows().await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `Close`: COM_QUIT, then the socket goes.
+    pub(crate) async fn close(mut self) {
+        if !self.closed {
+            let _ = self.command(COM_QUIT, &[]).await;
+        }
+        let _ = self.stream.shutdown().await;
+    }
+}
+
+/// `decodeErrorPacket`.
+fn decode_error(data: &[u8]) -> Error {
+    if data.len() < 3 || data[0] != ERR {
+        return Error::Failed;
+    }
+    let number = u16::from_le_bytes([data[1], data[2]]);
+    let mut position = 3;
+    let mut state = String::new();
+    if data.get(3) == Some(&b'#') {
+        if data.len() < 9 {
+            return Error::Failed;
+        }
+        state = String::from_utf8_lossy(&data[4..9]).into_owned();
+        position = 9;
+    }
+    Error::Server { number, state, message: String::from_utf8_lossy(&data[position..]).into_owned() }
+}
+
+/// Enable TCP keepalive, as go-sql-driver does on TCP connections.
+fn socket_keepalive(stream: &tokio::net::TcpStream) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let enable: libc::c_int = 1;
+    // SAFETY: a valid socket descriptor and an int option of the right size.
+    let result = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_KEEPALIVE,
+            (&enable as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// A text result set (`textRows`), read row by row.
+pub(crate) struct Rows<'a> {
+    conn: Option<&'a mut Conn>,
+    pub(crate) columns: Vec<Column>,
+    done: bool,
+}
+
+impl Rows<'_> {
+    /// `readRow`: the next row, or `None` after the last.
+    pub(crate) async fn next(&mut self) -> Result<Option<Row>, Error> {
+        if self.done {
+            return Ok(None);
+        }
+        let Some(conn) = self.conn.as_deref_mut() else { return Ok(None) };
+        let data = conn.read_packet().await?;
+        if data[0] == EOF && data.len() <= 0xff_ffff {
+            conn.end_of_rows(&data);
+            self.done = true;
+            if conn.status & STATUS_MORE_RESULTS == 0 {
+                self.conn = None;
+            }
+            return Ok(None);
+        }
+        if data[0] == ERR {
+            self.conn = None;
+            return Err(decode_error(&data));
+        }
+        let mut row = Vec::with_capacity(self.columns.len());
+        let mut position = 0;
+        for _ in 0..self.columns.len() {
+            let (value, size) = read_lenenc_string(&data[position..])?;
+            position += size;
+            row.push(value.map(<[u8]>::to_vec));
+        }
+        Ok(Some(row))
+    }
+
+    /// `nextNotEmptyResultSet` after a result with no columns.
+    async fn next_result_set(&mut self) -> Result<(), Error> {
+        loop {
+            let Some(conn) = self.conn.as_deref_mut() else { return Ok(()) };
+            if conn.status & STATUS_MORE_RESULTS == 0 {
+                self.conn = None;
+                return Ok(());
+            }
+            let count = conn.read_result_header().await?;
+            if count > 0 {
+                self.columns = conn.read_columns(count).await?;
+                self.done = false;
+                return Ok(());
+            }
+        }
+    }
+
+    /// `Close`: read what is left of this and any further results.
+    pub(crate) async fn close(mut self) -> Result<(), Error> {
+        let Some(conn) = self.conn.take() else { return Ok(()) };
+        if conn.closed {
+            return Err(Error::Connection);
+        }
+        if !self.done {
+            conn.skip_rows().await?;
+        }
+        conn.discard_results().await
+    }
+}
+
+/// `verify-profile` for MySQL and MariaDB (`connectionDiagnostics`): connect, ping, and read the server, database
+/// and user in a read-only transaction.
+pub async fn verify_profile(source: &Source) -> Result<(), Issue> {
+    const BUDGET: Duration = Duration::from_secs(12);
+    let settings = settings(source)?;
+    let deadline = tokio::time::Instant::now() + BUDGET;
+    let mut conn: Option<Conn> = None;
+    let work = async {
+        conn = Some(Conn::connect(source, &settings, BUDGET).await?);
+        let session = conn.as_mut().ok_or(Error::Failed)?;
+        session.ping().await?;
+        session.exec("START TRANSACTION READ ONLY").await?;
+        let mut rows = session.query("SELECT VERSION(), DATABASE(), CURRENT_USER()").await?;
+        let row = rows.next().await?.ok_or(Error::Failed)?;
+        rows.close().await?;
+        if row.iter().any(Option::is_none) {
+            // Scanning NULL into a string fails.
+            return Err(Error::Failed);
+        }
+        // `mysqlReadOnlyDiagnostic`: an uninstrumented server or a restricted role still passes.
+        let access = async {
+            let mut rows = session
+                .query(
+                    "SELECT event.ACCESS_MODE FROM performance_schema.events_transactions_current AS event
+		JOIN performance_schema.threads AS thread ON thread.THREAD_ID=event.THREAD_ID
+		WHERE thread.PROCESSLIST_ID=CONNECTION_ID() AND event.STATE='ACTIVE'",
+                )
+                .await?;
+            let row = rows.next().await?;
+            rows.close().await?;
+            Ok::<_, Error>(row)
+        }
+        .await;
+        if let Ok(Some(row)) = access
+            && row.first().is_some_and(|value| value.as_deref() != Some(b"READ ONLY".as_slice()))
+        {
+            return Err(Error::Failed);
+        }
+        session.exec("ROLLBACK").await
+    };
+    let result = match tokio::time::timeout_at(deadline, work).await {
+        Ok(result) => result,
+        Err(_) => Err(Error::Timeout),
+    };
+    if let Some(conn) = conn {
+        conn.close().await;
+    }
+    result.map_err(Issue::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn length_encoded_integers_follow_go() {
+        for value in [0u64, 250, 251, 0xffff, 0x1_0000, 0xff_ffff, 0x100_0000, u64::MAX] {
+            let mut data = Vec::new();
+            append_lenenc_int(&mut data, value);
+            assert_eq!(read_lenenc_int(&data), (value, false, data.len()), "{value}");
+        }
+        assert_eq!(read_lenenc_int(&[0xfb]), (0, true, 1));
+    }
+
+    #[test]
+    fn scrambles_match_go() {
+        // go-sql-driver's TestScrambleSHA256Pass and TestScramblePassword.
+        let scramble = [10, 47, 74, 111, 75, 73, 34, 48, 88, 76, 114, 74, 37, 13, 3, 80, 82, 2, 23, 21];
+        let hex = |bytes: Vec<u8>| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        assert_eq!(hex(scramble_native(&scramble, "secret")), "6a149bdd80bda1ebf0fa2bd2cf2e9717fecc34bb");
+        assert_eq!(hex(scramble_sha256(&scramble, "secret")), "f490e76f66d9d86665ce54d98c78d0acfe2fb0b08b423da807144873d30b312c");
+        assert_eq!(hex(scramble_sha256(&scramble, "secret2")), "abc3934a012cf342e876071c8ee202de51785b430258a7a0138bc79c4d800bc6");
+        assert!(scramble_native(&scramble, "").is_empty() && scramble_sha256(&scramble, "").is_empty());
+    }
+
+    #[test]
+    fn ed25519_signatures_match_go() {
+        // go-sql-driver's TestEd25519Auth, from MariaDB's own ed25519-t.c.
+        let expected = [
+            232, 61, 201, 63, 67, 63, 51, 53, 86, 73, 238, 35, 170, 117, 146, 214, 26, 17, 35, 9, 8, 132, 245, 141, 48, 99, 66, 58, 36, 228, 48, 84, 115, 254,
+            187, 168, 88, 162, 249, 57, 35, 85, 79, 238, 167, 106, 68, 117, 56, 135, 171, 47, 20, 14, 133, 79, 15, 229, 124, 160, 176, 100, 138, 14,
+        ];
+        assert_eq!(sign_ed25519(b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "foobar"), expected);
+    }
+
+    #[test]
+    fn server_errors_map_as_in_go() {
+        let server = |number| Error::Server { number, state: String::new(), message: String::new() };
+        assert_eq!(server(1045).issue(), Issue::AuthenticationFailed);
+        assert_eq!(server(1044).issue(), Issue::PermissionDenied);
+        assert_eq!(server(1064).issue(), Issue::SyntaxError);
+        assert_eq!(server(3159).issue(), Issue::TlsFailed);
+        assert_eq!(server(1049).issue(), Issue::ConnectionFailed);
+        assert_eq!(server(1146).issue(), Issue::Failed);
+    }
+}

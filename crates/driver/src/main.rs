@@ -24,6 +24,7 @@ mod import_values;
 mod issue;
 mod json;
 mod migration;
+mod mysql;
 mod parameters;
 mod policy;
 mod postgres;

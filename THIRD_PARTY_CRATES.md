@@ -5,7 +5,7 @@ field of each crate's `Cargo.toml`. `cargo deny check` (see `deny.toml`) enforce
 allowed licence. This list covers all target platforms, including crates that a given build does not compile.
 Crates marked vendored live in `vendor/`.
 
-820 crates.
+824 crates.
 
 | Crate | Version | Licence | |
 | --- | --- | --- | --- |
@@ -147,6 +147,8 @@ Crates marked vendored live in `vendor/`.
 | ctor | 0.4.3 | Apache-2.0 OR MIT |  |
 | ctor-proc-macro | 0.0.6 | Apache-2.0 OR MIT |  |
 | ctutils | 0.4.9 | Apache-2.0 OR MIT |  |
+| curve25519-dalek | 5.1.0 | BSD-3-Clause |  |
+| curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 |  |
 | data-encoding | 2.11.1 | MIT |  |
 | data-url | 0.3.2 | MIT OR Apache-2.0 |  |
 | deflate64 | 0.1.12 | MIT |  |
@@ -199,6 +201,7 @@ Crates marked vendored live in `vendor/`.
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |  |
 | fax | 0.2.7 | MIT |  |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |  |
+| fiat-crypto | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause |  |
 | filedescriptor | 0.8.3 | MIT |  |
 | filetime | 0.2.30 | MIT/Apache-2.0 |  |
 | find-msvc-tools | 0.1.18 | MIT OR Apache-2.0 |  |
@@ -547,6 +550,7 @@ Crates marked vendored live in `vendor/`.
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |  |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 |  |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 |  |
+| sha1 | 0.11.0 | MIT OR Apache-2.0 |  |
 | sha1_smol | 1.0.1 | BSD-3-Clause |  |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |  |
 | sha2 | 0.11.3 | MIT OR Apache-2.0 |  |

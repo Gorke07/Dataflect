@@ -288,7 +288,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 
 | İşlem | Motor | Rust |
 |---|---|---|
-| `verify-profile` | P M S | P (salt okunur) |
+| `verify-profile` | P M S | P (salt okunur), M (salt okunur, doğrudan TLS) |
 | `connection-diagnostics` | S | — |
 | `objects`, `lookup-object`, `search-objects`, `sql-catalog` | P M S | P (salt okunur) |
 | `open-object`, `query`, `explain` | P M S | P (salt okunur) |
@@ -353,6 +353,17 @@ biçimler:
   yolu canlı testte tetiklenemedi; Go ile kod okunarak eşlendi. `--check-database-recovery-tools --identity=postgres` de Rust'ta; motorların
   toplu raporu MySQL/MariaDB araç keşfi taşınana kadar Go'da. **Windows'ta** iptal olayı ve geçici dizin kuralları
   yüzünden bu işlemler Go'da kalıyor: Go silinmeden önce taşınması gereken bir engel.
+- **MySQL/MariaDB protokol istemcisi ve `verify-profile`: bitti** (`mysql.rs`). go-sql-driver'ın el sıkışması
+  (yetenek bayrakları, MariaDB genişletilmiş bayrakları, utf8mb4_general_ci, Go'nun bağlantı öznitelikleri ve
+  `program_name`), SSL isteği ve `tls.rs` ile TLS, kimlik doğrulama (`caching_sha2_password` hızlı ve tam yol,
+  `mysql_native_password`, TLS içinde `sha256_password`, MariaDB `client_ed25519`; eklenti değişimi ve varsayılana
+  dönüş), paket bölme ve sıra denetimi, `COM_PING`, `COM_QUERY` metin sonuçları, çoklu sonuç atma ve `COM_QUIT`.
+  İstemci sertifikasının sunulduğu, Go'daki gibi giriş bittikten sonra denetleniyor. İptal Go'daki gibi soketi kapatmak
+  (`KILL` yok); doğrudan MySQL okumasında Go SIGTERM'i yakalamıyor, Rust da yakalamıyor. Canlı testte (`live_mysql.rs`)
+  geçici MySQL 8.4 ve MariaDB 11.8 sunucularında 16 durum (yanlış ve boş parola, UTF-8 ve `:`/`\` içeren parola,
+  bilinmeyen ve yetkisiz kullanıcı, olmayan ve yetkisiz veritabanı, yanlış ad, kapalı port, yanlış ve geçersiz CA,
+  sistem kökleri, `REQUIRE X509` ile sertifikasız ve sertifikalı giriş), `sha256_password` ve `client_ed25519`
+  kullanıcıları ve TLS'siz sunucular Go ile aynı. Oturum saat dilimi ve SSH atlama sunucusu hâlâ Go'da.
 - **Ayar denetiminin sırası:** Go bağlantı ayarlarını (SSH, ana makine, TLS) bağlantı havuzunu açarken, işlemin kendi
   denetiminden önce yapıyor; Rust'ta `postgres::settings` aynı sırayı izliyor.
 - **Bulunan fark: veri anlık görüntüsünün düzen özeti** Go'nun kimlik bilgileri çıkarılmış `source` yapısını tüm
@@ -401,7 +412,13 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
 ## Kitaplıklar
 
 - PostgreSQL: `tokio-postgres` ve `tokio-rustls`. Projede rustls 0.23 ve tokio 1.54 zaten var.
-- MySQL ve MariaDB: `mysql_async`.
+- MySQL ve MariaDB: **kendi protokol istemcimiz** (`crates/driver/src/mysql/`), go-sql-driver v1.10.2'nin Dataflect'in
+  kullandığı alt kümesinin çevirisi. `mysql_async` 0.37 incelendi ve bırakıldı: kendi `rustls::ClientConfig`'ini
+  webpki köklerinden kuruyor (Go sistem köklerini kullanıyor; `tls.rs` ve `identity::Presenter` takılamıyor),
+  akışı yalnızca TCP ya da Unix soketi (SSH `-W` borusu verilemiyor), bağlanırken `@@max_allowed_packet` ve
+  `@@wait_timeout` sorguları atıyor ve `prefer_socket` ile 127.0.0.1'de Unix soketine geçebiliyor. Yamalamak
+  kütüphanenin çoğunu yeniden yazmak demekti. Kendi istemcimiz Go ile aynı yetenek bayraklarını, bağlantı
+  özniteliklerini, kimlik doğrulama eklentilerini, metin/ikili protokol seçimini ve değer baytlarını kullanacak.
 - SQL Server: `tiberius`.
 - SQLite: zaten kullanılan `rusqlite`; uygulamanın yerel SQLite kodu `crates/database` içinde.
 

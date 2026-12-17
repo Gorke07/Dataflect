@@ -23,6 +23,8 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 x509-parser = { version = "0.18.1", features = ["verify"] }
 base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false }
+sha1 = "0.11"
+curve25519-dalek = "5"
 
 [dev-dependencies]
 serde_json = "1.0.157"
