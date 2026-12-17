@@ -276,8 +276,19 @@ korunuyor.
      bitiriyor. Canlı test her sürücü için düzenleri yeniden okuyarak karışık, dizinli, UUID, uyumsuz, korunan,
      basamaklı silme, politika, istek, kilit, SIGTERM ve SSH atlamalı durumları karşılaştırıyor.
 5. MySQL ve MariaDB için aynı sıra.
-6. SQL Server. `tiberius`'un çalışan bir isteği iptal edip edemediği ve Go'daki her kimlik doğrulama ve TLS
-   kipini destekleyip desteklemediği önce denenecek.
+6. SQL Server: **bitti.** `tiberius` yerine kendi TDS 7.4 istemcimiz (`tds.rs`): PRELOGIN içinde TLS, LOGIN7,
+   token akışı, `sp_executesql` RPC'si (parametre bildirimleri go-mssqldb'ninkiyle aynı: `nvarchar(n|max)`,
+   `bigint`, `float`, `real`, `bit`, `varbinary`, NULL için `nvarchar(1)`), işlem yöneticisi istekleriyle
+   serializable begin/commit ve değerlerin go-mssqldb anlamıyla çözümü (kod sayfaları `tds_codepages.bin`).
+   Dilimler: bağlantılar ve tanılama, kataloglar, `open-object`, `query`/`explain` (Go'nun SELECT dilbilgisinin
+   tamamı, `sqlserver_select.rs`), yapı ve ilişkiler, dışa aktarma (korumalı ifade ve gözcü sütunu,
+   `sqlserver_export.rs`) ve satır düzenleme (`sqlserver_edit.rs`). Canlı test (`tests/live_sqlserver.rs`, Docker'da
+   SQL Server 2022) her dilimi Go ile karşılaştırıyor. Satır düzenlemede yazma yalnız sınıflandıran makine
+   politikasının tam kuralıyla mümkün; bu makinede kök dizinde politika olmadığı için Go ile karşılaştırma reddetme
+   yollarında (`invalid_request`, `policy_denied`) yapılıyor. Yazma yolu, yalnız debug derlemede açılabilen
+   `test-machine-policy` özelliğiyle (`DATAFLECT_TEST_MACHINE_POLICY`) uçtan uca deneniyor; özellik release
+   derlemesinde `compile_error!` veriyor. Özetler Go'nun birim testlerinden ve geçici bir Go testinden alınan
+   vektörlerle birim testlerinde sabit.
 7. SSH atlama sunucusu (`ssh_bastion.go`). OpenSSH alt süreci kullanıyor, bu yüzden Rust'a geçişi doğrudan.
 8. Go derlemesinin, `driver/` klasörünün ve `build-driver.sh`'ın silinmesi.
 
@@ -292,17 +303,17 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 
 | İşlem | Motor | Rust |
 |---|---|---|
-| `verify-profile` | P M S | P (salt okunur), M (salt okunur, doğrudan TLS) |
-| `connection-diagnostics` | S | — |
-| `objects`, `lookup-object`, `search-objects` | P M S | P, M (salt okunur) |
-| `sql-catalog` | P M S | P, M (salt okunur) |
-| `open-object` | P M S | P, M (salt okunur) |
-| `query`, `explain` | P M S | P, M (salt okunur) |
-| `native-schema-names`, `native-schema-snapshot` | P M S | P, M (salt okunur) |
+| `verify-profile` | P M S | P (salt okunur), M (salt okunur, doğrudan TLS), S |
+| `connection-diagnostics` | S | S |
+| `objects`, `lookup-object`, `search-objects` | P M S | P, M, S (salt okunur) |
+| `sql-catalog` | P M S | P, M, S (salt okunur) |
+| `open-object` | P M S | P, M, S (salt okunur) |
+| `query`, `explain` | P M S | P, M, S (salt okunur) |
+| `native-schema-names`, `native-schema-snapshot` | P M S | P, M (salt okunur); S yalnızca adlar (Go S anlık görüntüsünü reddediyor) |
 | `native-data-snapshot` | P M | P, M (salt okunur) |
-| `relation-structure`, `object-relationships` | P M S | P, M (salt okunur) |
-| `diagnose-query` | P M S | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der) |
-| `native-query-script` | P M S | P, M (salt okunur) |
+| `relation-structure`, `object-relationships` | P M S | P, M, S (salt okunur) |
+| `diagnose-query` | P M | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der). Uygulama S için göndermiyor. |
+| `native-query-script` | P M | P, M (salt okunur). Uygulama S için göndermiyor. |
 | `native-data-scan`, `native-data-probe` | P M | P, M (salt okunur) |
 | `native-data-transfer` | P M | P, M |
 | `check-row-edits` | M | M (salt okunur, `native_review`) |
@@ -310,11 +321,11 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P, M |
 | `native-migration-review`, `native-migration-apply` | P M | P, M (doğrudan bağlantılar) |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P, M |
-| `native-export-csv`, `native-export-jsonl` | P M S | P, M (salt okunur) |
+| `native-export-csv`, `native-export-jsonl` | P M S | P, M, S (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | P (Unix) |
 | `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | M (Unix) |
 | `session-activity` (M), `native-postgres-session-activity` (P) | P M | P, M (salt okunur) |
-| `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | — |
+| `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | S (her istek; Go'ya hiç devredilmiyor) |
 | `--check-database-recovery-tools` | — | rapor ve tüm `--identity=` (Unix) |
 | `--check-database-write-policy` | — | bitti |
 
@@ -500,8 +511,9 @@ biçimler:
 `storage-usage` ve benzerleri. Bunlar taşınmayacak; Go ile birlikte kalkacak.
 
 **Test ortamları.** PostgreSQL 17/18, MySQL 8.4 ve MariaDB 11.8 Homebrew'da kurulu; yerel test kümeleri bunlarla
-kurulacak. SQL Server macOS'ta yerel çalışmıyor: Docker Desktop kurulu, ama SQL Server görüntüsünün indirilmesi için
-kullanıcı onayı gerekiyor. Onay yoksa SQL Server taşıması doğrulanamaz; doğrulanmadan taşınmayacak.
+kurulacak. SQL Server macOS'ta yerel çalışmıyor; kullanıcı onayıyla Docker'da `mssql/server:2022-latest`
+(`linux/amd64`) kullanılıyor: `DATAFLECT_TEST_DOCKER=<docker yolu> cargo test --test live_sqlserver`, satır düzenleme
+yazma yolu için ayrıca `--features test-machine-policy`.
 
 **Yazma işlemlerinin doğrulaması.** Çıktı eşitliği yetmiyor. Go ve Rust aynı taze veritabanı üzerinde çalıştırılıp
 sonuçtaki veritabanı durumu karşılaştırılacak. İşlem ortasında SIGTERM ve `change_outcome_unknown` (commit sonucu
@@ -553,7 +565,7 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   `@@wait_timeout` sorguları atıyor ve `prefer_socket` ile 127.0.0.1'de Unix soketine geçebiliyor. Yamalamak
   kütüphanenin çoğunu yeniden yazmak demekti. Kendi istemcimiz Go ile aynı yetenek bayraklarını, bağlantı
   özniteliklerini, kimlik doğrulama eklentilerini, metin/ikili protokol seçimini ve değer baytlarını kullanacak.
-- SQL Server: `tiberius`.
+- SQL Server: kendi TDS istemcimiz (`tds.rs`); `tiberius` gerekmedi.
 - SQLite: zaten kullanılan `rusqlite`; uygulamanın yerel SQLite kodu `crates/database` içinde.
 
 Yeni her bağımlılık `deny.toml` denetiminden geçmeli ve `THIRD_PARTY_CRATES.md`'ye eklenmeli.
