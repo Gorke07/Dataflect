@@ -820,3 +820,63 @@ fn mysql_query_scripts_match_the_go_driver() {
 fn mariadb_query_scripts_match_the_go_driver() {
     query_scripts_match(Flavor::MariaDb);
 }
+
+fn relation_structures_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    let mysql = flavor == Flavor::MySql;
+    server.sql(
+        "CREATE TABLE app.parents (a int, b varchar(10), note text, PRIMARY KEY (a, b), UNIQUE KEY `u note` (note(20)));
+         CREATE TABLE app.children (
+           id int AUTO_INCREMENT PRIMARY KEY, pa int, pb varchar(10), qty int DEFAULT 3 CHECK (qty > 0),
+           doubled int AS (qty * 2) VIRTUAL, label varchar(40) DEFAULT 'it''s, (here)',
+           CONSTRAINT `child``fk` FOREIGN KEY (pa, pb) REFERENCES parents (a, b) ON DELETE CASCADE ON UPDATE SET NULL,
+           CONSTRAINT positive CHECK (label <> ''), KEY descending (label DESC, qty));
+         CREATE TABLE app.plain (x int);
+         CREATE VIEW app.`v children` AS SELECT id, label FROM app.children;
+         CREATE USER 'tabled'@'%' IDENTIFIED BY 'secret'; GRANT SELECT ON app.children TO 'tabled'@'%';
+         CREATE USER 'narrow'@'%' IDENTIFIED BY 'secret'; GRANT SELECT (id, label) ON app.children TO 'narrow'@'%';
+         GRANT SELECT (id) ON app.`v children` TO 'narrow'@'%'; GRANT SELECT (x) ON app.plain TO 'narrow'@'%';",
+    );
+    if mysql {
+        server.sql("CREATE TABLE app.modern (a int, b int, INDEX expression ((a + b)), INDEX hidden (b) INVISIBLE)");
+    } else {
+        server.sql("CREATE TABLE app.modern (a int, b int, INDEX hidden (b) IGNORED)");
+    }
+    let wide: Vec<String> = (0..230).map(|index| format!("c{index} int")).collect();
+    server.sql(&format!("CREATE TABLE app.wide ({}, PRIMARY KEY (c0))", wide.join(", ")));
+    let object = |name: &str, kind: &str| serde_json::json!({"schema": "app", "name": name, "kind": kind});
+    let structure = |user: &str, item: serde_json::Value| {
+        let mut source = server.source();
+        source["user"] = user.into();
+        same_reply("relation-structure", serde_json::json!({"operation": "relation-structure", "source": source, "object": item}))
+    };
+    let Some(children) = structure("app", object("children", "table")) else { return };
+    assert_eq!(children["structure"]["constraints"].as_array().map(Vec::len), Some(4), "{children}");
+    for (user, item) in [
+        ("app", object("parents", "table")),
+        ("app", object("plain", "table")),
+        ("app", object("v children", "view")),
+        ("app", object("modern", "table")),
+        ("app", object("wide", "table")),
+        ("app", object("children", "view")),
+        ("app", object("missing", "table")),
+        ("app", object("", "table")),
+        ("tabled", object("children", "table")),
+        ("narrow", object("children", "table")),
+        ("narrow", object("v children", "view")),
+        ("narrow", object("plain", "table")),
+    ] {
+        let answer = structure(user, item.clone()).unwrap();
+        assert!(answer["structure"].is_object() || answer["error"].is_string(), "{user} {item}: {answer}");
+    }
+}
+
+#[test]
+fn mysql_relation_structures_match_the_go_driver() {
+    relation_structures_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_relation_structures_match_the_go_driver() {
+    relation_structures_match(Flavor::MariaDb);
+}

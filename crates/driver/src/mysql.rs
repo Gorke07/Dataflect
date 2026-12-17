@@ -1644,7 +1644,7 @@ async fn read_grid(conn: &mut Conn, sql: &str, arguments: &[crate::parameters::T
 }
 
 /// An identifier quoted for MySQL (`quote`).
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
@@ -1871,17 +1871,28 @@ pub(crate) async fn with_conn_limits<T>(
     sigterm: bool,
     work: impl AsyncFnOnce(&mut Conn) -> Result<T, Error>,
 ) -> Result<T, Issue> {
+    run_conn(source, budget, deadline, sigterm, async |conn: &mut Conn| work(conn).await.map_err(Issue::from)).await
+}
+
+/// [`with_conn_limits`] for work with its own error type, such as the error texts of the schema operations.
+pub(crate) async fn run_conn<T, E: crate::postgres::Failure + From<Error>>(
+    source: &Source,
+    budget: Duration,
+    deadline: std::time::Instant,
+    sigterm: bool,
+    work: impl AsyncFnOnce(&mut Conn) -> Result<T, E>,
+) -> Result<T, E> {
     let settings = settings(source)?;
     let mut limits = crate::postgres::Limits::new(deadline, sigterm);
     let mut conn: Option<Conn> = None;
     let result = limits
         .run(async {
-            conn = Some(Conn::connect(source, &settings, budget).await.map_err(Issue::from)?);
-            work(conn.as_mut().ok_or(Issue::Failed)?).await.map_err(Issue::from)
+            conn = Some(Conn::connect(source, &settings, budget).await?);
+            work(conn.as_mut().ok_or(Error::Failed)?).await
         })
         .await;
     if let Some(conn) = conn
-        && !matches!(result, Err(Issue::Timeout | Issue::Cancelled))
+        && !matches!(&result, Err(error) if error.interrupted())
     {
         conn.close().await;
     }

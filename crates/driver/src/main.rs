@@ -25,6 +25,7 @@ mod issue;
 mod json;
 mod migration;
 mod mysql;
+mod mysql_catalog;
 mod parameters;
 mod policy;
 mod postgres;

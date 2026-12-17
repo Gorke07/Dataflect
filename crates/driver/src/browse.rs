@@ -139,7 +139,7 @@ pub(crate) fn valid_catalog_identifier(name: &str) -> bool {
 
 /// Go's `unicode.IsControl` or `unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)`, generated from the tables of the
 /// Go release that builds the driver (Unicode 17.0.0).
-fn refused_character(char: char) -> bool {
+pub(crate) fn refused_character(char: char) -> bool {
     const RANGES: &[(u32, u32)] = &[
         (0x0, 0x1F),
         (0x7F, 0x9F),

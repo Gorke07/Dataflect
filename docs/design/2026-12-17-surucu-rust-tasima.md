@@ -296,7 +296,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `query`, `explain` | P M S | P, M (salt okunur) |
 | `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur) |
 | `native-data-snapshot` | P M | P (salt okunur) |
-| `relation-structure`, `object-relationships` | P M S | P (salt okunur) |
+| `relation-structure`, `object-relationships` | P M S | P (salt okunur); `relation-structure` M (salt okunur) |
 | `diagnose-query` | P M S | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der) |
 | `native-query-script` | P M S | P, M (salt okunur) |
 | `native-data-scan`, `native-data-probe` | P M | P (salt okunur) |
@@ -388,6 +388,11 @@ biçimler:
   göre ifade sınırları (istekteki aralıklarla aynı olmalı), her ifade önce hazırlanıp sonra ikili protokolle
   çalışır; ifadeler arasında `sql_mode` değişirse betik geçersiz. Go bu işlemde SIGTERM'i yakaladığı için Rust da
   aynı: iptal ya da süre aşımında bağlantı `COM_QUIT` göndermeden kesilir ve yanıt ifadenin sırasını taşır.
+- **MySQL `relation-structure`: bitti.** Sütunlar (birincil anahtar sırası, kimlik ve üretilmiş sütunlar), seçme
+  yetkisi olmayan kullanıcıda `SHOW CREATE TABLE` ile sütun doğrulaması, kısıtlar (`KEY_COLUMN_USAGE`'dan yeniden
+  yazılan anahtar tanımları; MariaDB'de katalogda gizlenebilen kısıtlar `SHOW CREATE TABLE`'dan eklenir), dizin
+  parçaları ve görünüm tanımı Go ile aynı. Hata metinleri go-sql-driver'ınki (`Error N (DURUM): ileti`);
+  `mysql_catalog.rs` bu işlemin ve ilişkiler ile şema anlık görüntüsünün ortak okumalarını taşıyor.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

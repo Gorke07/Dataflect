@@ -93,9 +93,18 @@ async fn section<T: Serialize>(
     scan: impl Fn(&[Option<String>]) -> Result<T, SchemaError>,
 ) -> Result<(Vec<T>, bool), SchemaError> {
     let (found, more) = rows(client, statement, &[&object.schema, &object.name], ROW_LIMIT).await?;
+    bounded(&found, more, scan)
+}
+
+/// The entries of a section's rows within its byte budget, and whether any were left out.
+fn bounded<T: Serialize>(
+    found: &[Vec<Option<String>>],
+    more: bool,
+    scan: impl Fn(&[Option<String>]) -> Result<T, SchemaError>,
+) -> Result<(Vec<T>, bool), SchemaError> {
     let mut remaining = SECTION_BYTES as isize;
     let mut result = Vec::with_capacity(found.len());
-    for row in &found {
+    for row in found {
         let entry = scan(row)?;
         remaining -= crate::json::go_encoded_len(&entry) as isize + 1;
         if remaining < 0 {
@@ -186,6 +195,314 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
     .await
 }
 
+/// The columns of a MySQL relation with its primary-key positions (`mysqlStructureColumns`).
+const MYSQL_COLUMN_SCOPE: &str = "c.TABLE_SCHEMA=DATABASE()
+  AND CAST(c.TABLE_SCHEMA AS BINARY)=CAST(? AS BINARY) AND CAST(c.TABLE_NAME AS BINARY)=CAST(? AS BINARY)";
+
+fn mysql_columns_sql() -> String {
+    format!(
+        "SELECT c.COLUMN_NAME, LEFT(c.COLUMN_TYPE,4097), c.IS_NULLABLE='YES',
+    LEFT(COALESCE(NULLIF(c.GENERATION_EXPRESSION,''),c.COLUMN_DEFAULT),4097),
+    COALESCE(k.SEQ_IN_INDEX,0), COALESCE(LOCATE('auto_increment',c.EXTRA)>0,FALSE),
+    COALESCE(c.GENERATION_EXPRESSION<>'',FALSE)
+  FROM INFORMATION_SCHEMA.COLUMNS AS c
+  LEFT JOIN INFORMATION_SCHEMA.STATISTICS AS k ON k.TABLE_SCHEMA=c.TABLE_SCHEMA AND k.TABLE_NAME=c.TABLE_NAME
+    AND CAST(k.TABLE_SCHEMA AS BINARY)=CAST(c.TABLE_SCHEMA AS BINARY) AND CAST(k.TABLE_NAME AS BINARY)=CAST(c.TABLE_NAME AS BINARY)
+    AND CAST(k.COLUMN_NAME AS BINARY)=CAST(c.COLUMN_NAME AS BINARY) AND k.INDEX_NAME='PRIMARY'
+  WHERE {MYSQL_COLUMN_SCOPE} ORDER BY c.ORDINAL_POSITION LIMIT {}",
+        ROW_LIMIT + 1
+    )
+}
+
+/// `mysqlIndexPartsWithFallback`: the index parts of a MySQL table, with `unavailable` for a key part the catalog
+/// does not name.
+pub(crate) fn mysql_index_parts(fields: &std::collections::HashSet<String>, unavailable: &str) -> String {
+    let mut key_part = format!("COALESCE(s.COLUMN_NAME,{unavailable})");
+    let mut details = vec![
+        "CASE s.COLLATION WHEN 'A' THEN 'Ascending' WHEN 'D' THEN 'Descending' END".to_owned(),
+        "CASE WHEN s.SUB_PART IS NOT NULL THEN CONCAT('Prefix length ',s.SUB_PART) END".to_owned(),
+    ];
+    if fields.contains("STATISTICS.EXPRESSION") {
+        key_part = format!("COALESCE(s.COLUMN_NAME,s.EXPRESSION,{unavailable})");
+        details.push("CASE WHEN s.EXPRESSION IS NOT NULL THEN 'Expression' END".into());
+    }
+    if fields.contains("STATISTICS.IS_VISIBLE") {
+        details.push("CASE WHEN s.IS_VISIBLE = 'NO' THEN 'Invisible' END".into());
+    }
+    if fields.contains("STATISTICS.IGNORED") {
+        details.push("CASE WHEN s.IGNORED = 'YES' THEN 'Ignored' END".into());
+    }
+    format!(
+        "SELECT s.INDEX_NAME AS `Index`, CASE WHEN s.INDEX_NAME='PRIMARY' THEN 'Primary' WHEN s.NON_UNIQUE=0 THEN 'Unique' ELSE 'Index' END AS `Type`, \
+         s.INDEX_TYPE AS `Method`, s.SEQ_IN_INDEX AS `Position`, {key_part} AS `Key part`, CONCAT_WS(', ',{}) AS `Details` \
+         FROM INFORMATION_SCHEMA.STATISTICS AS s WHERE s.TABLE_SCHEMA = DATABASE() AND CAST(s.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY) \
+         AND CAST(s.TABLE_NAME AS BINARY) = CAST(? AS BINARY) ORDER BY (s.INDEX_NAME='PRIMARY') DESC, CAST(s.INDEX_NAME AS BINARY), s.SEQ_IN_INDEX",
+        details.join(",")
+    )
+}
+
+/// `readMySQLRelationStructure`.
+pub async fn relation_structure_mysql(source: &Source, object: &Object) -> Result<Structure, SchemaError> {
+    use crate::mysql::Conn;
+    use crate::mysql_catalog::{self as catalog, flag};
+    let deadline = std::time::Instant::now() + DEFAULT_OPERATION_TIMEOUT;
+    crate::mysql::run_conn(source, DEFAULT_OPERATION_TIMEOUT, deadline, false, async |conn: &mut Conn| {
+        catalog::begin_read_only(conn).await?;
+        catalog::require_visible(conn, object).await?;
+        // Resolve the full projection without reading values. The server keeps the relation's metadata lock through
+        // the read-only transaction.
+        conn.query(&format!("SELECT * FROM {} LIMIT 0", catalog::qualified(object))).await?.close().await?;
+        catalog::require_visible(conn, object).await?;
+        let arguments = [object.schema.as_str(), object.name.as_str()];
+        let (found, more) = catalog::rows(conn, &mysql_columns_sql(), &arguments, ROW_LIMIT).await?;
+        let types_clipped = std::cell::Cell::new(false);
+        let (columns, columns_truncated) = bounded(&found, more, |row| {
+            let name = catalog::text(&row[0])?;
+            let data_type = catalog::text(&row[1])?;
+            let nullable = flag(&row[2])?;
+            let primary_key = catalog::integer(&row[4])?;
+            let identity = flag(&row[5])?;
+            let generated = flag(&row[6])?;
+            check_identifiers(&[&name, &data_type])?;
+            let data_type = clip(data_type, TEXT_BYTES);
+            types_clipped.set(types_clipped.get() || data_type.truncated);
+            Ok(StructureColumn {
+                name,
+                data_type: data_type.text,
+                nullable,
+                default: row[3].clone().map(|expression| clip(expression, TEXT_BYTES)),
+                primary_key,
+                identity,
+                generated,
+            })
+        })?;
+        let mut structure = Structure {
+            relation: object.clone(),
+            columns,
+            constraints: Vec::new(),
+            indexes: Vec::new(),
+            definition: None,
+            columns_truncated: columns_truncated || types_clipped.get(),
+            constraints_truncated: false,
+            indexes_truncated: false,
+        };
+        verify_mysql_columns(conn, object, &structure.columns).await?;
+        if object.kind == "view" {
+            let (found, _) = catalog::rows(
+                conn,
+                "SELECT LEFT(VIEW_DEFINITION,16385) FROM INFORMATION_SCHEMA.VIEWS
+		  WHERE CAST(TABLE_SCHEMA AS BINARY)=CAST(? AS BINARY) AND CAST(TABLE_NAME AS BINARY)=CAST(? AS BINARY)",
+                &arguments,
+                1,
+            )
+            .await?;
+            if let Some(Some(body)) = found.first().map(|row| row[0].clone())
+                && !body.is_empty()
+            {
+                structure.definition = Some(clip(body, VIEW_BYTES));
+            }
+            let _ = conn.exec("ROLLBACK").await;
+            return Ok(structure);
+        }
+        let (constraints, limited) = mysql_structure_constraints(conn, object).await?;
+        structure.constraints_truncated = limited;
+        let mut remaining = SECTION_BYTES as isize;
+        for constraint in constraints {
+            if structure.constraints.len() == ROW_LIMIT {
+                structure.constraints_truncated = true;
+                break;
+            }
+            check_identifiers(&[&constraint.name])?;
+            let mut definition = clip(constraint.definition, TEXT_BYTES);
+            if definition.text.is_empty() || constraint.kind == "Foreign key" && definition.text.starts_with("Reported") {
+                definition.truncated = true;
+            }
+            let entry = Constraint { name: constraint.name, kind: constraint.kind, definition };
+            remaining -= crate::json::go_encoded_len(&entry) as isize + 1;
+            if remaining < 0 {
+                structure.constraints_truncated = true;
+                break;
+            }
+            structure.constraints.push(entry);
+        }
+        let fields = catalog::catalog_fields(conn).await?;
+        let statement = format!(
+            "SELECT `Index`,`Type`,`Method`,`Position`,LEFT(`Key part`,4097),`Details` FROM ({} LIMIT {}) AS parts ORDER BY (`Type`='Primary') DESC, CAST(`Index` AS BINARY), `Position`",
+            mysql_index_parts(&fields, "NULL"),
+            ROW_LIMIT + 1
+        );
+        let (found, more) = catalog::rows(conn, &statement, &arguments, ROW_LIMIT).await?;
+        (structure.indexes, structure.indexes_truncated) = bounded(&found, more, |row| {
+            let index = IndexPart {
+                name: catalog::text(&row[0])?,
+                kind: catalog::text(&row[1])?,
+                method: catalog::text(&row[2])?,
+                position: catalog::integer(&row[3])?,
+                key_part: row[4].clone().map_or(Text { text: "Unavailable".into(), truncated: true }, |part| clip(part, TEXT_BYTES)),
+                details: catalog::text(&row[5])?,
+                predicate: None,
+            };
+            check_identifiers(&[&index.name, &index.method])?;
+            Ok(index)
+        })?;
+        // The Go driver rolls back in a deferred call and ignores its result.
+        let _ = conn.exec("ROLLBACK").await;
+        Ok(structure)
+    })
+    .await
+}
+
+/// `verifyMySQLStructureColumns`: the catalog listed every column of the relation, in order.
+async fn verify_mysql_columns(conn: &mut crate::mysql::Conn, object: &Object, columns: &[StructureColumn]) -> Result<(), SchemaError> {
+    use crate::mysql_catalog as catalog;
+    if columns.is_empty() {
+        return Err(SchemaError::new("The MySQL connection did not return column metadata for the selected object."));
+    }
+    let (database, tables) = catalog::select_grants(conn, &[&object.name]).await?;
+    if database || tables.contains(&object.name) {
+        return Ok(());
+    }
+    let names = catalog::compare_column_names(conn, object).await?;
+    let found =
+        catalog::row(conn, &format!("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS AS c WHERE {MYSQL_COLUMN_SCOPE}"), &[&object.schema, &object.name])
+            .await?;
+    let visible = catalog::integer(&found[0])? as usize;
+    if visible == 0 || visible != names.len() || columns.len() > visible {
+        return Err(SchemaError::new("The MySQL connection does not expose all columns of the selected object."));
+    }
+    if columns.iter().zip(&names).any(|(column, name)| column.name != *name) {
+        return Err(SchemaError::new("The MySQL connection did not return the complete column metadata in relation order."));
+    }
+    Ok(())
+}
+
+/// `mysqlStructureConstraints`: the catalog's constraints and, on MariaDB, those `SHOW CREATE TABLE` declares, which
+/// MariaDB can hide from the catalog; the flag says the list may be incomplete.
+async fn mysql_structure_constraints(conn: &mut crate::mysql::Conn, object: &Object) -> Result<(Vec<crate::mysql_catalog::ConstraintRow>, bool), SchemaError> {
+    use crate::mysql_catalog as catalog;
+    let mut report = catalog::read_constraints(conn, object).await?;
+    let version = catalog::text(&catalog::row(conn, "SELECT VERSION()", &[]).await?[0])?;
+    if !version.to_lowercase().contains("mariadb") {
+        return Ok((report, false));
+    }
+    let Ok((ansi_quotes, escape_strings)) = catalog::ddl_mode(conn).await else { return Ok((report, true)) };
+    let definition = match catalog::create_table(conn, object).await {
+        Ok(definition) if definition.len() <= catalog::DDL_BYTE_LIMIT => definition,
+        _ => return Ok((report, true)),
+    };
+    let (declared, complete) = declared_constraints(&definition, ansi_quotes, escape_strings);
+    for row in declared {
+        match report.iter().position(|known| known.name == row.name && known.kind == row.kind) {
+            Some(index) => report[index] = row,
+            None => report.push(row),
+        }
+    }
+    report.sort_by(|left, right| left.name.cmp(&right.name).then_with(|| left.kind.cmp(&right.kind)));
+    Ok((report, !complete))
+}
+
+/// `mysqlDeclaredConstraints`: the constraints of the parenthesized list of a server-written table definition, and
+/// whether every clause was understood.
+fn declared_constraints(ddl: &str, ansi_quotes: bool, escape_strings: bool) -> (Vec<crate::mysql_catalog::ConstraintRow>, bool) {
+    let bytes = ddl.as_bytes();
+    let mut constraints = Vec::new();
+    let (mut depth, mut start, mut complete) = (0, 0, true);
+    let add = |end: usize, start: usize, complete: &mut bool, constraints: &mut Vec<_>| {
+        let (row, recognized) = declared_constraint(ddl[start..end].trim(), ansi_quotes);
+        *complete = *complete && recognized;
+        if let Some(row) = row {
+            if constraints.len() <= ROW_LIMIT {
+                constraints.push(row);
+            } else {
+                *complete = false;
+            }
+        }
+    };
+    let mut position = 0;
+    while position < bytes.len() {
+        let next = bytes[position];
+        let rest = &ddl[position..];
+        if matches!(next, b'`' | b'"' | b'\'') {
+            let Some(end) = crate::sql_check::quoted_end(bytes, position, next, escape_strings && (next == b'\'' || next == b'"' && !ansi_quotes)) else {
+                return (Vec::new(), false);
+            };
+            position = end;
+            continue;
+        }
+        if rest.starts_with("/*") {
+            complete = complete && !(depth == 1 && (rest.starts_with("/*!") || rest.starts_with("/*M!")));
+            let Some(end) = crate::mysql_catalog::block_comment_end(rest) else { return (Vec::new(), false) };
+            position += end;
+            continue;
+        }
+        if next == b'(' {
+            depth += 1;
+            if depth == 1 {
+                start = position + 1;
+            }
+        } else if next == b',' && depth == 1 {
+            add(position, start, &mut complete, &mut constraints);
+            start = position + 1;
+        } else if depth == 1 && position > start && matches!(bytes[position - 1], b' ' | b'\t') && (rest.starts_with("CHECK ") || rest.starts_with("CHECK(")) {
+            let head = ddl[start..position].trim();
+            if head.starts_with('`') || ansi_quotes && head.starts_with('"') {
+                // Inline checks do not always have an independently visible name.
+                complete = false;
+            }
+        } else if next == b')' {
+            if depth == 1 {
+                add(position, start, &mut complete, &mut constraints);
+                return (constraints, complete);
+            }
+            depth -= 1;
+        }
+        position += 1;
+    }
+    (Vec::new(), false)
+}
+
+/// `mysqlDeclaredConstraint`: the constraint one clause declares, if any, and whether the clause was understood.
+fn declared_constraint(clause: &str, ansi_quotes: bool) -> (Option<crate::mysql_catalog::ConstraintRow>, bool) {
+    use crate::mysql_catalog::ConstraintRow;
+    let row = |name: &str, kind: &str, definition: &str| Some(ConstraintRow { name: name.into(), kind: kind.into(), definition: definition.into() });
+    if clause.starts_with("PRIMARY KEY ") {
+        return (row("PRIMARY", "Primary key", clause), true);
+    }
+    if let Some(rest) = clause.strip_prefix("UNIQUE KEY ") {
+        return match ddl_identifier(rest, ansi_quotes) {
+            Some((name, _)) => (row(&name, "Unique", clause), true),
+            None => (None, false),
+        };
+    }
+    if let Some(rest) = clause.strip_prefix("CONSTRAINT ") {
+        if let Some((name, body)) = ddl_identifier(rest, ansi_quotes) {
+            if body.starts_with("FOREIGN KEY ") {
+                return (row(&name, "Foreign key", body), true);
+            }
+            if body.starts_with("CHECK ") || body.starts_with("CHECK(") {
+                return (row(&name, "Check", body), true);
+            }
+        }
+        return (None, false);
+    }
+    if clause.starts_with("CHECK ") || clause.starts_with("CHECK(") {
+        // Inline or unnamed checks do not have an independently verified name.
+        return (None, false);
+    }
+    (None, true)
+}
+
+/// `mysqlDDLIdentifier`: a quoted name at the start of `text` and the trimmed rest.
+fn ddl_identifier(text: &str, ansi_quotes: bool) -> Option<(String, &str)> {
+    let first = *text.as_bytes().first()?;
+    if text.len() < 2 || !(first == b'`' || ansi_quotes && first == b'"') {
+        return None;
+    }
+    let end = crate::sql_check::quoted_end(text.as_bytes(), 0, first, false).filter(|&end| end > 2)?;
+    let mark = char::from(first).to_string();
+    Some((text[1..end - 1].replace(&mark.repeat(2), &mark), text[end..].trim()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +513,16 @@ mod tests {
         assert!(clipped.truncated && clipped.text.len() == 4095);
         let whole = clip("abc".into(), TEXT_BYTES);
         assert!(!whole.truncated && whole.text == "abc");
+    }
+
+    #[test]
+    fn declared_mysql_constraints_follow_the_go_driver() {
+        let ddl = "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `c` int CHECK (`c` > 0),\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `u` (`c`),\n  CONSTRAINT `f` FOREIGN KEY (`c`) REFERENCES `x` (`id`),\n  CONSTRAINT `k` CHECK (`c` < 9)\n) ENGINE=InnoDB";
+        let (rows, complete) = declared_constraints(ddl, false, true);
+        let kinds: Vec<_> = rows.iter().map(|row| (row.name.as_str(), row.kind.as_str())).collect();
+        assert_eq!(kinds, [("PRIMARY", "Primary key"), ("u", "Unique"), ("f", "Foreign key"), ("k", "Check")]);
+        assert!(!complete);
+        assert_eq!(rows[3].definition, "CHECK (`c` < 9)");
+        assert_eq!(declared_constraints("CREATE TABLE `t` (`a` int)", false, true), (Vec::new(), true));
     }
 }

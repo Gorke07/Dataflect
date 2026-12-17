@@ -276,7 +276,11 @@ impl Request {
                     && self.object.is_none()
             }
             "relation-structure" | "object-relationships" => {
-                self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
+                (self.native_postgres() || self.operation == "relation-structure" && self.native_mysql())
+                    && self.sql.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.object.is_some()
             }
             "native-query-script" => {
                 (self.native_postgres() || self.native_mysql())
@@ -572,7 +576,11 @@ pub async fn run(request: &Request) -> Reply {
                 }
             }
         }
-        "relation-structure" => match crate::structure::relation_structure(&request.source, &request.object.clone().unwrap_or_default()).await {
+        "relation-structure" => match if request.source.engine == "mysql" {
+            crate::structure::relation_structure_mysql(&request.source, &request.object.clone().unwrap_or_default()).await
+        } else {
+            crate::structure::relation_structure(&request.source, &request.object.clone().unwrap_or_default()).await
+        } {
             Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),
         },
