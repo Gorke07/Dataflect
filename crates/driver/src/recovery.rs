@@ -695,6 +695,8 @@ fn backup_request(data: &[u8], operation: &str) -> Result<Source, Fail> {
         || !source.read_only
         || !source.direct_tls()
         || !ssh.is_empty()
+        // `writePostgresBackup` refuses this before looking for the tools.
+        || (operation == BACKUP && requires_explicit_ca(&source))
     {
         return refused;
     }

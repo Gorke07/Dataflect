@@ -499,7 +499,7 @@ mod files {
         // Parent handles are held without delete sharing while the descendant is opened.
         let handle = match win::create(path, access, win::SHARE_READ | win::SHARE_WRITE, win::OPEN_EXISTING, directory) {
             Ok(handle) => handle,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(1168) => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(Denied),
         };
         let info = win::information(handle.0).ok_or(Denied)?;

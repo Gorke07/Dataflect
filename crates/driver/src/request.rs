@@ -381,6 +381,11 @@ impl Request {
 
     /// No operation fields besides the connection.
     /// The format of an export request.
+    /// `validSQLServerSource`: what an export under the Windows cancellation event must name.
+    pub fn valid_sqlserver_source(&self) -> bool {
+        crate::sqlserver::valid_source(&self.source)
+    }
+
     /// Whether the request reads SQL Server through a read-only connection.
     pub fn sqlserver_read_only(&self) -> bool {
         self.source.engine == "sqlserver" && self.source.read_only

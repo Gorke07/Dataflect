@@ -138,6 +138,10 @@ fn main() -> ExitCode {
         return delegate::after_banner(&args, &input, banner.as_bytes());
     }
     let parsed = Request::parse(operation, &input);
+    // An export under the event reads only SQL Server (`errSQLServerRequest`): it fails with its status.
+    if cancel_event::negotiated() && export && parsed.as_ref().is_some_and(|request| !request.valid_sqlserver_source()) {
+        return ExitCode::FAILURE;
+    }
     if cancel_event::negotiated() && !export {
         if cancel_event::is_cancelled() {
             return reply_line(&request::Reply::read_issue(issue::Issue::Cancelled));
