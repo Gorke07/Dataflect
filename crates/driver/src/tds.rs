@@ -315,6 +315,60 @@ pub(crate) enum Token {
     ReturnStatus(i32),
 }
 
+/// An argument as go-mssqldb types a Go value (`makeParam`): a string as `nvarchar`, an `int64` as `bigint`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Param<'a> {
+    Text(&'a str),
+    Int(i64),
+}
+
+impl Param<'_> {
+    /// `makeDecl`: `nvarchar(max)` for an empty or long text, which goes as a PLP value.
+    fn declaration(&self) -> String {
+        match self {
+            Self::Text(text) => {
+                let size = text.encode_utf16().count() * 2;
+                if size == 0 || size > 8000 { "nvarchar(max)".into() } else { format!("nvarchar({})", size / 2) }
+            }
+            Self::Int(_) => "bigint".into(),
+        }
+    }
+
+    /// The parameter in an RPC request: its name, no flags, its TYPE_INFO and its value (`sendRpc`).
+    fn encode(&self, name: &str, out: &mut Vec<u8>) {
+        let name16 = utf16(name);
+        out.push((name16.len() / 2) as u8);
+        out.extend(name16);
+        out.push(0);
+        match self {
+            Self::Text(text) => {
+                let bytes = utf16(text);
+                out.push(ty::NVARCHAR);
+                // A zero collation, as go-mssqldb leaves it.
+                if bytes.is_empty() || bytes.len() > 8000 {
+                    out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+                    out.extend_from_slice(&[0; 5]);
+                    out.extend_from_slice(&(u64::MAX - 1).to_le_bytes());
+                    if !bytes.is_empty() {
+                        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                        out.extend(bytes);
+                    }
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                } else {
+                    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+                    out.extend_from_slice(&[0; 5]);
+                    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+                    out.extend(bytes);
+                }
+            }
+            Self::Int(value) => {
+                out.extend_from_slice(&[ty::INTN, 8, 8]);
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The connection.
 
@@ -470,10 +524,23 @@ impl Conn {
         self.begin_reply().await
     }
 
-    /// Sends an RPC request whose body (procedure and parameters) the caller encoded.
-    pub(crate) async fn rpc(&mut self, body: &[u8]) -> Result<(), Error> {
+    /// Sends a statement as database/sql does through go-mssqldb (`sendQuery`): a SQL batch without arguments,
+    /// otherwise `sp_executesql` with the statement, the declarations and the named arguments.
+    pub(crate) async fn query(&mut self, sql: &str, arguments: &[(&str, Param<'_>)]) -> Result<(), Error> {
+        if arguments.is_empty() {
+            return self.batch(sql).await;
+        }
         let mut message = self.headers();
-        message.extend_from_slice(body);
+        // sp_executesql by its number, without options.
+        message.extend_from_slice(&0xFFFFu16.to_le_bytes());
+        message.extend_from_slice(&10u16.to_le_bytes());
+        message.extend_from_slice(&0u16.to_le_bytes());
+        let declarations: Vec<String> = arguments.iter().map(|(name, value)| format!("@{name} {}", value.declaration())).collect();
+        Param::Text(sql).encode("", &mut message);
+        Param::Text(&declarations.join(",")).encode("", &mut message);
+        for (name, value) in arguments {
+            value.encode(&format!("@{name}"), &mut message);
+        }
         self.send(RPC, &message).await?;
         self.begin_reply().await
     }
@@ -963,6 +1030,7 @@ impl Conn {
                 Ok(match info.id {
                     ty::NVARCHAR | ty::NCHAR => Value::Text(nchar(&bytes)?),
                     ty::BIGVARBIN | ty::BIGBINARY => Value::Bytes(bytes),
+                    ty::BIGVARCHAR | ty::BIGCHAR if bytes.is_ascii() => Value::Text(String::from_utf8(bytes).map_err(|_| Error::Protocol)?),
                     _ => raw(bytes),
                 })
             }

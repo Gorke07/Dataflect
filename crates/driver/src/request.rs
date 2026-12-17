@@ -253,8 +253,8 @@ impl Request {
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
             "connection-diagnostics" => self.native_sqlserver() && self.no_fields(),
-            "objects" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
-            "native-schema-names" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
+            "objects" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
+            "native-schema-names" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
             "native-schema-snapshot" => {
                 (self.native_postgres() || self.native_mysql())
                     && self.sql.is_none()
@@ -305,15 +305,16 @@ impl Request {
                     && self.object.is_some()
             }
             "lookup-object" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
                     && self.object_search.is_none()
                     && self.object.is_some()
             }
+            // Go reads a SQL Server search without its input as a crash: that one is left to it.
             "search-objects" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() && self.object_search.is_some())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -350,7 +351,12 @@ impl Request {
             "session-activity" | "native-postgres-session-activity" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none()
             }
-            "sql-catalog" => (self.native_postgres() || self.native_mysql()) && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none(),
+            "sql-catalog" => {
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
+                    && self.sql.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+            }
             "open-object" => (self.native_postgres() || self.native_mysql()) && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
         }
@@ -665,6 +671,8 @@ pub async fn run(request: &Request) -> Reply {
         },
         "sql-catalog" => match if request.source.engine == "mysql" {
             crate::mysql::sql_catalog(&request.source, &request.object.clone().unwrap_or_default()).await
+        } else if request.source.engine == "sqlserver" {
+            crate::sqlserver::sql_catalog(&request.source, &request.object.clone().unwrap_or_default()).await
         } else {
             crate::sql_catalog::sql_catalog(&request.source, &request.object.clone().unwrap_or_default()).await
         } {
@@ -673,6 +681,8 @@ pub async fn run(request: &Request) -> Reply {
         },
         "objects" => match if request.source.engine == "mysql" {
             crate::mysql::list_objects(&request.source).await
+        } else if request.source.engine == "sqlserver" {
+            crate::sqlserver::objects(&request.source).await
         } else {
             crate::browse::list_objects(&request.source).await
         } {
@@ -683,6 +693,8 @@ pub async fn run(request: &Request) -> Reply {
             let object = request.object.clone().unwrap_or_default();
             match if request.source.engine == "mysql" {
                 crate::mysql::lookup_object(&request.source, &object).await
+            } else if request.source.engine == "sqlserver" {
+                crate::sqlserver::lookup_object(&request.source, &object).await
             } else {
                 crate::browse::lookup_object(&request.source, &object).await
             } {
@@ -694,6 +706,8 @@ pub async fn run(request: &Request) -> Reply {
             let search = request.object_search.clone().unwrap_or_default();
             match if request.source.engine == "mysql" {
                 crate::mysql::search_objects(&request.source, &search).await
+            } else if request.source.engine == "sqlserver" {
+                crate::sqlserver::search_objects(&request.source, &search).await
             } else {
                 crate::browse::search_objects(&request.source, &search).await
             } {
@@ -712,6 +726,10 @@ pub async fn run(request: &Request) -> Reply {
                 Err(issue) => Reply::read_issue(issue),
             }
         }
+        "native-schema-names" if request.source.engine == "sqlserver" => match crate::sqlserver::schema_names(&request.source).await {
+            Ok(names) => Reply { schema_names: Some(names), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
         "native-schema-names" => match crate::schema::schema_names(&request.source).await {
             Ok(names) => Reply { schema_names: Some(names), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),

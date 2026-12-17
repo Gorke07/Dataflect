@@ -256,6 +256,8 @@ fn prelogin_reply(kind: u8, options: &[(u8, &[u8])]) -> Vec<u8> {
 
 const FIXTURE: &str = "
 IF DB_ID('app') IS NULL CREATE DATABASE app;
+IF DB_ID('wide') IS NULL CREATE DATABASE wide;
+IF DB_ID('odd') IS NULL CREATE DATABASE odd;
 IF SUSER_ID('app') IS NULL CREATE LOGIN app WITH PASSWORD = 'App-Secret-1', CHECK_POLICY = OFF;
 IF SUSER_ID('other') IS NULL CREATE LOGIN other WITH PASSWORD = 'Other-Secret-1', CHECK_POLICY = OFF;
 ";
@@ -263,8 +265,36 @@ IF SUSER_ID('other') IS NULL CREATE LOGIN other WITH PASSWORD = 'Other-Secret-1'
 const APP_FIXTURE: &str = "
 CREATE USER app FOR LOGIN app;
 ALTER ROLE db_datareader ADD MEMBER app;
-CREATE TABLE dbo.items (id int PRIMARY KEY, name nvarchar(20) NOT NULL);
-INSERT INTO dbo.items VALUES (1, N'bir'), (2, N'iki');
+CREATE TABLE dbo.items (id int PRIMARY KEY, name nvarchar(20) NOT NULL, total AS id * 2, shape geography NULL, tree hierarchyid NULL, doc xml NULL, anything sql_variant NULL);
+INSERT INTO dbo.items (id, name) VALUES (1, N'bir'), (2, N'iki');
+EXEC('CREATE SCHEMA [şema]');
+EXEC('CREATE SCHEMA [Sales Data]');
+CREATE TABLE [şema].[Ürün] ([Adı] nvarchar(40), [fiyat] decimal(10,2));
+CREATE TABLE [Sales Data].[Order]] Lines] (id int PRIMARY KEY, [note] varchar(30));
+EXEC('CREATE VIEW dbo.item_names AS SELECT id, name FROM dbo.items');
+CREATE TABLE dbo.secret (id int, code int);
+DENY SELECT ON dbo.secret TO app;
+CREATE TABLE dbo.partial (id int, hidden_code int);
+DENY SELECT ON dbo.partial (hidden_code) TO app;
+CREATE TABLE dbo.history_items (id int PRIMARY KEY, valid_from datetime2 GENERATED ALWAYS AS ROW START, valid_to datetime2 GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (valid_from, valid_to)) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.history_items_old));
+";
+
+const WIDE_FIXTURE: &str = "
+CREATE USER app FOR LOGIN app;
+ALTER ROLE db_datareader ADD MEMBER app;
+DECLARE @i int = 0, @statement nvarchar(200);
+WHILE @i < 1005 BEGIN
+    SET @statement = N'CREATE TABLE dbo.t' + RIGHT('0000' + CAST(@i AS varchar(4)), 4) + N' (a int, b int, c int, d int, e int)';
+    EXEC(@statement);
+    SET @i += 1;
+END;
+";
+
+const ODD_FIXTURE: &str = "
+CREATE USER app FOR LOGIN app;
+ALTER ROLE db_datareader ADD MEMBER app;
+DECLARE @statement nvarchar(200) = N'CREATE TABLE dbo.[tab' + CHAR(9) + N'name] (id int)';
+EXEC(@statement);
 ";
 
 #[test]
@@ -275,7 +305,84 @@ fn sqlserver_reads_match_the_go_driver() {
     }
     server.exec("master", FIXTURE);
     server.exec("app", APP_FIXTURE);
+    server.exec("wide", WIDE_FIXTURE);
+    server.exec("odd", ODD_FIXTURE);
     connections_match(&server);
+    catalogs_match(&server);
+}
+
+/// Sets the request's database.
+fn database(name: &'static str) -> impl Fn(&mut serde_json::Value) {
+    move |value| value["source"]["database"] = name.into()
+}
+
+fn catalogs_match(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let check = |operation: &str, edit: &dyn Fn(&mut serde_json::Value), answer_here: bool| {
+        let body = request(operation, port, &ca, edit);
+        compare(operation, &body, answer_here).unwrap()
+    };
+    for name in ["app", "wide", "odd"] {
+        for operation in ["objects", "native-schema-names", "sql-catalog"] {
+            let reply = check(operation, &database(name), true);
+            assert!(!reply.contains("native_read_issue") || name == "odd", "{name} {operation}: {reply}");
+        }
+    }
+    let objects = check("objects", &|_| {}, true);
+    assert!(objects.contains("Order] Lines") && objects.contains("Ürün") && objects.contains("item_names"), "{objects}");
+    assert!(!objects.contains("secret") && objects.contains("partial"), "{objects}");
+    assert!(check("objects", &database("wide"), true).contains("\"more_objects\":true"));
+    assert!(check("sql-catalog", &database("wide"), true).contains("\"truncated\":true"));
+    // The selected relation's columns first; an invalid selection is ignored.
+    for object in [
+        serde_json::json!({"schema": "şema", "name": "Ürün"}),
+        serde_json::json!({"schema": "dbo", "name": "partial", "kind": "table"}),
+        serde_json::json!({"schema": "dbo", "name": "bad\u{200b}"}),
+        serde_json::json!({"schema": "", "name": ""}),
+    ] {
+        check("sql-catalog", &|value| value["object"] = object.clone(), true);
+    }
+    // Lookups: exact names only, with Go's refusals after connecting.
+    for object in [
+        serde_json::json!({"schema": "dbo", "name": "items"}),
+        serde_json::json!({"schema": "DBO", "name": "ITEMS"}),
+        serde_json::json!({"schema": "Sales Data", "name": "Order] Lines"}),
+        serde_json::json!({"schema": "dbo", "name": "item_names"}),
+        serde_json::json!({"schema": "dbo", "name": "secret"}),
+        serde_json::json!({"schema": "dbo", "name": "missing"}),
+        serde_json::json!({"schema": "dbo", "name": "items", "kind": "table"}),
+        serde_json::json!({"schema": "", "name": "items"}),
+        serde_json::json!({"schema": "dbo", "name": "x".repeat(129)}),
+    ] {
+        check("lookup-object", &|value| value["object"] = object.clone(), true);
+    }
+    // Searches, ignoring case; Go refuses paging, a schema, an empty or overlong text, and NUL.
+    for search in [
+        serde_json::json!({"query": "item"}),
+        serde_json::json!({"query": "ITEM"}),
+        serde_json::json!({"query": "ÜRÜN"}),
+        serde_json::json!({"query": "sales data.order]"}),
+        serde_json::json!({"query": "nothing"}),
+        serde_json::json!({"query": "item", "schema": "dbo"}),
+        serde_json::json!({"query": "item", "after": {"schema": "dbo", "name": "items"}}),
+        serde_json::json!({"query": ""}),
+        serde_json::json!({"query": "x".repeat(1025)}),
+        serde_json::json!({"query": "a\u{0}b"}),
+    ] {
+        check("search-objects", &|value| value["object_search"] = search.clone(), true);
+    }
+    let wide = check(
+        "search-objects",
+        &|value| {
+            value["source"]["database"] = "wide".into();
+            value["object_search"] = serde_json::json!({"query": "t0"});
+        },
+        true,
+    );
+    assert!(wide.contains("\"more_objects\":true"), "{wide}");
+    // A search without its input is left to Go.
+    check("search-objects", &|_| {}, false);
 }
 
 /// A change to a request.

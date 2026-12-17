@@ -207,3 +207,184 @@ fn diagnostic(label: &str, text: &str) -> Vec<crate::values::Value> {
     }
     vec![crate::values::Value { kind: "text", text: label.to_owned() }, crate::values::Value { kind: "text", text }]
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Catalog reads (`sqlserver_catalog.go`).
+
+const RELATION_JOIN: &str = " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
+const LOCAL_TABLE_JOIN: &str = "FROM sys.tables AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
+const USER_RELATIONS: &str = " WHERE o.type IN ('U','V') AND o.is_ms_shipped=0
+	AND s.name NOT IN (N'sys',N'INFORMATION_SCHEMA')";
+const SELECT_PERMISSION: &str = "HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','SELECT',QUOTENAME(c.name),'COLUMN')=1";
+const ORDINARY_TABLE: &str = " AND DB_ID()>4 AND o.is_external=0 AND o.is_filetable=0 AND o.is_memory_optimized=0 AND o.temporal_type=0 AND NOT EXISTS (SELECT 1 FROM sys.security_predicates AS p JOIN sys.security_policies AS pol ON p.object_id=pol.object_id
+		WHERE p.target_object_id=o.object_id AND p.predicate_type=0 AND pol.is_enabled=1)";
+/// The system type ids a grid can show (`sqlServerProjectionKinds`), in order.
+pub(crate) const PROJECTABLE_TYPES: [u8; 28] =
+    [34, 35, 36, 40, 41, 42, 43, 48, 52, 56, 58, 59, 60, 61, 62, 99, 104, 106, 108, 122, 127, 165, 167, 173, 175, 189, 231, 239];
+
+fn readable_relation() -> String {
+    format!(
+        " AND EXISTS (
+	SELECT 1 FROM sys.columns AS c WHERE c.object_id=o.object_id AND c.is_hidden=0
+	AND {SELECT_PERMISSION})"
+    )
+}
+
+fn readable_stored_column() -> String {
+    format!("c.is_hidden=0 AND c.is_computed=0 AND {SELECT_PERMISSION}")
+}
+
+fn projectable_column() -> String {
+    let ids: Vec<String> = PROJECTABLE_TYPES.iter().map(u8::to_string).collect();
+    format!(" AND c.system_type_id IN ({})", ids.join(","))
+}
+
+/// `validSQLServerIdentifier`: a catalog name of at most 128 UTF-16 units.
+pub(crate) fn valid_identifier(name: &str) -> bool {
+    crate::browse::valid_catalog_identifier(name) && name.encode_utf16().count() <= 128
+}
+
+/// A value scanned into a Go string (`convertAssign`): text as it is, integers in decimal, booleans as words. NULL
+/// and other values cannot be.
+fn scan_text(value: tds::Value) -> Result<String, Failure> {
+    match value {
+        tds::Value::Text(text) => Ok(text),
+        tds::Value::Int(number) => Ok(number.to_string()),
+        tds::Value::Bool(flag) => Ok(flag.to_string()),
+        _ => Err(Failure::Issue(Issue::Failed)),
+    }
+}
+
+/// Up to `limit` rows of a statement's first result, and whether there were more.
+async fn rows(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_>)], limit: usize) -> Result<(Vec<Vec<tds::Value>>, bool), Failure> {
+    conn.query(sql, arguments).await?;
+    let mut found = Vec::new();
+    let mut columns = false;
+    while let Some(token) = conn.next().await? {
+        match token {
+            Token::Columns(_) if columns => break,
+            Token::Columns(_) => columns = true,
+            Token::Row(row) => {
+                if found.len() == limit {
+                    // The Go driver stops here; the session ends with the operation.
+                    return Ok((found, true));
+                }
+                found.push(row);
+            }
+            _ => {}
+        }
+    }
+    Ok((found, false))
+}
+
+/// `sqlServerObjectRows`: schema, name and kind, each a valid SQL Server name.
+async fn object_rows(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_>)], limit: usize) -> Result<(Vec<crate::browse::Object>, bool), Failure> {
+    let (found, more) = rows(conn, sql, arguments, limit).await?;
+    let mut objects = Vec::with_capacity(found.len());
+    for row in found {
+        let [schema, name, kind] = <[tds::Value; 3]>::try_from(row).map_err(|_| Issue::Failed)?;
+        let object = crate::browse::Object { schema: scan_text(schema)?, name: scan_text(name)?, kind: scan_text(kind)? };
+        if !valid_identifier(&object.schema) || !valid_identifier(&object.name) {
+            return Err(Issue::Failed.into());
+        }
+        objects.push(object);
+    }
+    Ok((objects, more))
+}
+
+/// `objects`.
+pub(crate) async fn objects(source: &Source) -> Result<(Vec<crate::browse::Object>, bool), Issue> {
+    with_session(source, "objects", async |session, _| {
+        let sql = format!(
+            "SELECT TOP ({}) s.name,o.name,CASE WHEN o.type='V' THEN 'view' ELSE 'table' END{RELATION_JOIN}{USER_RELATIONS}{} ORDER BY CONVERT(varbinary(256),s.name),CONVERT(varbinary(256),o.name),o.object_id",
+            crate::browse::OBJECT_LIMIT + 1,
+            readable_relation()
+        );
+        object_rows(&mut session.conn, &sql, &[], crate::browse::OBJECT_LIMIT).await
+    })
+    .await
+}
+
+/// `lookup-object` (`lookupObject`): the relation with exactly this schema and name.
+pub(crate) async fn lookup_object(source: &Source, object: &crate::browse::Object) -> Result<Vec<crate::browse::Object>, Issue> {
+    with_session(source, "lookup-object", async |session, _| {
+        let valid = crate::browse::valid_catalog_identifier(&object.schema) && crate::browse::valid_catalog_identifier(&object.name) && object.kind.is_empty();
+        if !valid || !valid_identifier(&object.schema) || !valid_identifier(&object.name) {
+            return Err(Issue::Failed.into());
+        }
+        let sql = format!(
+            "SELECT TOP (1) s.name,o.name,CASE WHEN o.type='V' THEN 'view' ELSE 'table' END{RELATION_JOIN}{USER_RELATIONS} AND CONVERT(varbinary(256),s.name)=CONVERT(varbinary(256),@schema) AND CONVERT(varbinary(256),o.name)=CONVERT(varbinary(256),@name){}",
+            readable_relation()
+        );
+        let arguments = [("schema", tds::Param::Text(&object.schema)), ("name", tds::Param::Text(&object.name))];
+        Ok(object_rows(&mut session.conn, &sql, &arguments, 1).await?.0)
+    })
+    .await
+}
+
+/// `search-objects`: relations whose qualified name contains the text, ignoring case.
+pub(crate) async fn search_objects(source: &Source, search: &crate::browse::ObjectSearch) -> Result<(Vec<crate::browse::Object>, bool), Issue> {
+    with_session(source, "search-objects", async |session, _| {
+        if search.after.is_some() || search.schema.is_some() || search.query.is_empty() || search.query.len() > 1024 || search.query.contains('\0') {
+            return Err(Issue::Failed.into());
+        }
+        let sql = format!(
+            "SELECT TOP ({}) s.name,o.name,CASE WHEN o.type='V' THEN 'view' ELSE 'table' END{RELATION_JOIN}{USER_RELATIONS}{} AND CHARINDEX(LOWER(@term) COLLATE Latin1_General_100_BIN2, LOWER(s.name+N'.'+o.name) COLLATE Latin1_General_100_BIN2)>0 ORDER BY CONVERT(varbinary(256),s.name),CONVERT(varbinary(256),o.name)",
+            crate::browse::SEARCH_PAGE + 1,
+            readable_relation()
+        );
+        object_rows(&mut session.conn, &sql, &[("term", tds::Param::Text(&search.query))], crate::browse::SEARCH_PAGE).await
+    })
+    .await
+}
+
+/// `native-schema-names` (`sqlServerSchemaNames`): the schemas holding a readable relation, sorted.
+pub(crate) async fn schema_names(source: &Source) -> Result<Vec<String>, Issue> {
+    with_session(source, "native-schema-names", async |session, _| {
+        let sql = format!(
+            "SELECT TOP ({}) q.name FROM (SELECT DISTINCT s.name{RELATION_JOIN}{USER_RELATIONS}{}) AS q ORDER BY CONVERT(varbinary(256),q.name)",
+            crate::browse::OBJECT_LIMIT + 1,
+            readable_relation()
+        );
+        let (found, _) = rows(&mut session.conn, &sql, &[], usize::MAX).await?;
+        let mut names = Vec::with_capacity(found.len());
+        for row in found {
+            let [name] = <[tds::Value; 1]>::try_from(row).map_err(|_| Issue::Failed)?;
+            let name = scan_text(name)?;
+            if names.len() == crate::browse::OBJECT_LIMIT || !valid_identifier(&name) {
+                return Err(Issue::Failed.into());
+            }
+            names.push(name);
+        }
+        names.sort();
+        Ok(names)
+    })
+    .await
+}
+
+/// `sql-catalog` (`sqlServerCompletion`): the readable stored columns of ordinary tables, the selected one first.
+pub(crate) async fn sql_catalog(source: &Source, priority: &crate::browse::Object) -> Result<crate::sql_catalog::Catalog, Issue> {
+    let (schema, name) =
+        if valid_identifier(&priority.schema) && valid_identifier(&priority.name) { (priority.schema.as_str(), priority.name.as_str()) } else { ("", "") };
+    with_session(source, "sql-catalog", async |session, _| {
+        let sql = format!(
+            "SELECT TOP ({}) s.name,o.name,c.name,CAST(0 AS bit) {LOCAL_TABLE_JOIN} JOIN sys.columns AS c ON c.object_id=o.object_id{USER_RELATIONS}{ORDINARY_TABLE} AND {}{} ORDER BY CASE WHEN CONVERT(varbinary(256),s.name)=CONVERT(varbinary(256),@schema)
+		AND CONVERT(varbinary(256),o.name)=CONVERT(varbinary(256),@name) THEN 0 ELSE 1 END,
+		c.column_id,CONVERT(varbinary(256),s.name),CONVERT(varbinary(256),o.name),o.object_id",
+            crate::sql_catalog::COLUMN_LIMIT + 1,
+            readable_stored_column(),
+            projectable_column()
+        );
+        let arguments = [("schema", tds::Param::Text(schema)), ("name", tds::Param::Text(name))];
+        // The row past the limit too: the catalog marks itself truncated when it sees one.
+        let (found, _) = rows(&mut session.conn, &sql, &arguments, crate::sql_catalog::COLUMN_LIMIT + 1).await?;
+        let mut catalog_rows = Vec::with_capacity(found.len());
+        for row in found {
+            let [schema, name, column, visible] = <[tds::Value; 4]>::try_from(row).map_err(|_| Issue::Failed)?;
+            let tds::Value::Bool(visible) = visible else { return Err(Issue::Failed.into()) };
+            catalog_rows.push((scan_text(schema)?, scan_text(name)?, scan_text(column)?, visible));
+        }
+        Ok(crate::sql_catalog::collect(catalog_rows))
+    })
+    .await
+}
