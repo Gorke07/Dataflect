@@ -1718,6 +1718,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-rustls",
+ "windows 0.61.3",
  "x509-parser",
 ]
 

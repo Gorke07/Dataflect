@@ -71,8 +71,6 @@ const CAPABILITIES_ARGUMENT: &str = "--capabilities";
 const NATIVE_PROTOCOL_PREFIX: &str = "--native-protocol";
 /// The largest request an operation answered here reads, as the Go driver's default.
 const REQUEST_LIMIT: usize = 512 * 1024;
-/// Windows: the named event the app signals to cancel a recovery read.
-
 fn capabilities_reply() -> String {
     format!("{{\"component\":\"dataflect-database-driver\",\"native_protocol\":{NATIVE_PROTOCOL_VERSION}}}\n")
 }
