@@ -52,6 +52,10 @@ const POLICIES: &[&str] = &[
     r#"{"version":2,"allowed_write_environments":["staging"],"endpoints":[{"engine":"postgres","host":"db","port":1,"database":"a\u200bb","environment":"staging"}]}"#,
     r#"{"version":2,"allowed_write_environments":["staging"],"endpoints":[{"engine":"postgres","host":"db","port":1,"database":"app","environment":"staging","engine":"mysql"}]}"#,
     r#"{"version":2,"allowed_write_environments":["staging"],"endpoints":[{"engine":"postgres","host":"db","port":1,"database":"app","environment":"qa"}]}"#,
+    r#"{"Version":1,"allowed_write_environments":[]}"#,
+    r#"{"version":2,"allowed_write_environments":["staging"],"endpoints":[{"Engine":"postgres","host":"db","port":1,"database":"app","environment":"staging"}]}"#,
+    r#"{"version":1,"allowed_write_environments":["\udc00"]}"#,
+    r#"{"version":1e0,"allowed_write_environments":[]}"#,
     r#"[]"#,
     "",
 ];

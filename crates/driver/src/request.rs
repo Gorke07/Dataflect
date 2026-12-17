@@ -124,7 +124,8 @@ impl Request {
         }
         match self.operation.as_str() {
             // Staged edits to a writable PostgreSQL connection in a reviewed environment. Requests without an
-            // environment, and applies under a policy that classifies endpoints, stay with the Go build.
+            // environment, and every plan and apply under a policy that classifies endpoints, stay with the Go build, so
+            // a review and its apply are never split between the two drivers.
             "plan" | "apply" => {
                 self.source.engine == "postgres"
                     && !self.source.read_only
@@ -133,7 +134,7 @@ impl Request {
                     && self.changes.is_some()
                     && self.write_environment.is_some()
                     && self.no_other_fields()
-                    && (self.operation == "plan" || !crate::changes::classified_policy())
+                    && !crate::changes::classified_policy()
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),

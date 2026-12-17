@@ -2180,6 +2180,13 @@ const STAGED_FIXTURE: &[&str] = &[
     "INSERT INTO slow VALUES (1, 'a')",
     "CREATE FUNCTION slow_down() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(3); RETURN NEW; END'",
     "CREATE TRIGGER slow_update BEFORE UPDATE ON slow FOR EACH ROW EXECUTE FUNCTION slow_down()",
+    "CREATE TABLE committing (id integer PRIMARY KEY, value text)",
+    "INSERT INTO committing VALUES (1, 'a')",
+    "CREATE FUNCTION sleep_at_commit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(3); RETURN NULL; END'",
+    "CREATE CONSTRAINT TRIGGER committing_sleep AFTER UPDATE ON committing DEFERRABLE INITIALLY DEFERRED
+       FOR EACH ROW EXECUTE FUNCTION sleep_at_commit()",
+    "CREATE TABLE \"odd&<>\u{2028}\" (id integer PRIMARY KEY, \"na<me>&\u{2028}\u{1F600}\" text)",
+    "INSERT INTO \"odd&<>\u{2028}\" VALUES (1, 'x\u{1}y')",
 ];
 
 fn staged_cluster() -> Option<Cluster> {
@@ -2470,8 +2477,112 @@ fn staged_edits_match_the_go_driver() {
     }
     let env = [("DATAFLECT_DATABASE_POLICY", policy(&classified))];
     let env: Vec<(&str, &str)> = env.iter().map(|(key, value)| (*key, value.as_str())).collect();
-    compare_staged(&cluster, "plan", serde_json::json!({"object": items, "changes": changes}), true, &env);
+    compare_staged(&cluster, "plan", serde_json::json!({"object": items, "changes": changes}), false, &env);
     compare_staged(&cluster, "apply", apply(serde_json::json!({})), false, &env);
+}
+
+/// Run a staged edit in each driver on a fresh `app`, with SIGTERM after `sigterm` when given, and compare how each
+/// ended, whether it reported an unknown outcome, and the end state once the server is done.
+fn compare_staged_ending(
+    cluster: &Cluster,
+    operation: &str,
+    fields: serde_json::Value,
+    sigterm: Option<std::time::Duration>,
+    env: &[(&str, &str)],
+) -> Option<(String, String)> {
+    let go = common::go_driver()?;
+    let request = staged_request(cluster, operation, &fields);
+    let args = ["--native-protocol=32", operation];
+    let mut runs = Vec::new();
+    for (driver, answer_here) in [(go, false), (common::rust_driver(), true)] {
+        cluster.reset_app();
+        let (outcome, _) = common::run_timed(&driver, &args, request.as_bytes(), answer_here, sigterm, env);
+        std::thread::sleep(std::time::Duration::from_secs(if sigterm.is_some() { 4 } else { 0 }));
+        runs.push((outcome, cluster.dump_app()));
+    }
+    let (have, rust_state) = runs.pop().unwrap();
+    let (want, go_state) = runs.pop().unwrap();
+    let unknown = |outcome: &common::Outcome| outcome.stdout.contains("change_outcome_unknown");
+    assert_eq!(
+        (have.code, have.stdout.lines().count(), unknown(&have)),
+        (want.code, want.stdout.lines().count(), unknown(&want)),
+        "{}\n{}",
+        want.stdout,
+        have.stdout
+    );
+    assert!(rust_state == go_state, "{request}: the end states differ");
+    Some((want.stdout, have.stdout))
+}
+
+#[test]
+fn staged_edits_with_other_text_match_the_go_driver() {
+    let Some(cluster) = staged_cluster() else { return };
+    let object = serde_json::json!({"schema": "public", "name": "odd&<>\u{2028}", "kind": "table"});
+    let column = "na<me>&\u{2028}\u{1F600}";
+    let changes = serde_json::json!([{"kind": "update", "column": column, "original": {"id": text("1"), column: text("x\u{1}y")},
+        "replacement": text("<b>&\u{2028}\u{1F600}\u{7f}\u{1}")}]);
+    let Some(digest) = reviewed_digest(&cluster, &object, &changes) else { return };
+    let reply =
+        compare_staged(&cluster, "apply", serde_json::json!({"object": object, "changes": changes, "reviewed_change_digest": digest}), true, &[]).unwrap();
+    assert_eq!(reply_of(&reply), serde_json::json!({}));
+    let insert = serde_json::json!([{"kind": "insert", "column": "", "original": {}, "replacement": null_cell(), "values": {"id": text("2"), column: text("\u{2029}")}}]);
+    compare_staged(&cluster, "plan", serde_json::json!({"object": object, "changes": insert}), true, &[]);
+}
+
+#[test]
+fn a_locked_table_ends_a_staged_apply_as_in_go() {
+    let Some(cluster) = staged_cluster() else { return };
+    let Some(go) = common::go_driver() else { return };
+    let object = serde_json::json!({"schema": "public", "name": "loose", "kind": "table"});
+    let changes = serde_json::json!([{"kind": "insert", "column": "", "original": {}, "replacement": null_cell(), "values": {"id": text("2")}}]);
+    let Some(digest) = reviewed_digest(&cluster, &object, &changes) else { return };
+    let request = staged_request(&cluster, "apply", &serde_json::json!({"object": object, "changes": changes, "reviewed_change_digest": digest}));
+    let args = ["--native-protocol=32", "apply"];
+    let mut replies = Vec::new();
+    for (driver, answer_here) in [(go, false), (common::rust_driver(), true)] {
+        cluster.reset_app();
+        // Another session holds the table past the connection's lock timeout.
+        let mut locker = Command::new(cluster.bin.join("psql"))
+            .env("PGPASSWORD", "secret")
+            .args(["-X", "-q", "-h"])
+            .arg(cluster.dir.path())
+            .args(["-p", &cluster.port.to_string(), "-U", "postgres", "-d", "app", "-c"])
+            .arg("BEGIN; LOCK TABLE loose IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(7); COMMIT")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        replies.push(common::run(&driver, &args, request.as_bytes(), answer_here));
+        locker.wait().unwrap();
+    }
+    assert_eq!(replies[1], replies[0]);
+    assert!(replies[0].stdout.contains("lock timeout"), "{}", replies[0].stdout);
+}
+
+#[test]
+fn staged_applies_through_a_bastion_match_the_go_driver() {
+    let Some(cluster) = staged_cluster() else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let source = serde_json::json!({"ssh_bastion": "jump"});
+    let edit = |table: &str| {
+        let object = serde_json::json!({"schema": "public", "name": table, "kind": "table"});
+        let changes = serde_json::json!([{"kind": "update", "column": "value", "original": {"id": text("1"), "value": text("a")}, "replacement": text("b")}]);
+        let plan = compare_staged(&cluster, "plan", serde_json::json!({"object": object, "changes": changes, "source": source}), true, &env)?;
+        let digest = reply_of(&plan)["change_digest"].as_str().unwrap().to_owned();
+        Some(serde_json::json!({"object": object, "changes": changes, "reviewed_change_digest": digest, "source": source}))
+    };
+    let Some(plain) = edit("committing") else { return };
+    compare_staged_ending(&cluster, "apply", plain, None, &env);
+    // The driver listens for SIGTERM through a bastion: during an update the batch is rolled back; during the
+    // commit its outcome is unknown.
+    let sigterm = Some(std::time::Duration::from_millis(1000));
+    let (go, rust) = compare_staged_ending(&cluster, "apply", edit("slow").unwrap(), sigterm, &env).unwrap();
+    assert_eq!((reply_of(&go), &rust), (serde_json::json!({"error": "context canceled"}), &go));
+    let (go, rust) = compare_staged_ending(&cluster, "apply", edit("committing").unwrap(), sigterm, &env).unwrap();
+    let unknown = serde_json::json!({"change_outcome_unknown": true, "error": "The database did not confirm commit: context canceled"});
+    assert_eq!((reply_of(&go), &rust), (unknown, &go));
 }
 
 #[test]

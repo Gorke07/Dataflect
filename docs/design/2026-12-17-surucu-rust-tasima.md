@@ -222,7 +222,10 @@ korunuyor.
      sınıflandıran bir politika altındaki `apply` Go'ya gidiyor (karar ayrıştırmada, sunucuya dokunmadan). Canlı
      test her durumu iki sürücüde aynı şablondan kopyalanan veritabanında çalıştırıp yanıtı ve `pg_dump` çıktısını
      karşılaştırıyor: 32 plan, 16 uygulama (ertelenmiş benzersizlik ihlaliyle onay hatası dahil), politika
-     retleri, ek politikalar, SSH üzerinden plan ve uygulama, SIGTERM ile kesilen uygulama.
+     retleri, ek politikalar, ASCII dışı ve denetim karakterli ad ve değerler (özet baytları), kilit zaman aşımı,
+     doğrudan bağlantıda SIGTERM, SSH üzerinden uygulama ve SSH üzerinden güncelleme ya da onay sırasında SIGTERM
+     (ikincisi `change_outcome_unknown`). Uç nokta sınıflandıran politika altında plan da Go'ya gidiyor; böylece
+     inceleme ile uygulama hiç iki sürücüye bölünmüyor.
 5. MySQL ve MariaDB için aynı sıra.
 6. SQL Server. `tiberius`'un çalışan bir isteği iptal edip edemediği ve Go'daki her kimlik doğrulama ve TLS
    kipini destekleyip desteklemediği önce denenecek.
