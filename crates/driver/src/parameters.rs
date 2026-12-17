@@ -1,7 +1,7 @@
 //! `{{name}}` SQL parameters of a PostgreSQL workspace query (`query_parameters.go`): where they are in the text and
 //! the statement with `$N` markers in their place.
 
-use crate::sql_check::{Rejection, dollar_quote_delimiter, escape_string_end, find, keyword_char, nested_comment_end, quoted_end};
+use crate::sql_check::{Dialect, Rejection, dollar_quote_delimiter, escape_string_end, find, keyword_char, line_comment, nested_comment_end, quoted_end};
 
 /// Distinct names a query may use (`maxQueryParameterNames`).
 const MAX_NAMES: usize = 24;
@@ -197,9 +197,25 @@ pub fn sites(statement: &str) -> Result<Vec<Site>, Rejection> {
     scan_sites(statement, false).map_err(|error| if error == SiteError::Lexical { Rejection::Lexical } else { Rejection::Other })
 }
 
+/// The parameter sites of a statement in `dialect` (`queryParameterSites`). A MySQL statement that also uses `?`
+/// cannot use `{{name}}`.
+pub fn sites_in(statement: &str, dialect: Dialect) -> Result<Vec<Site>, Rejection> {
+    scan_sites_in(statement, false, dialect).map_err(|error| if error == SiteError::Lexical { Rejection::Lexical } else { Rejection::Other })
+}
+
 /// `scanQueryParameterSites`: with `reject_native_bind`, `$N` is refused even without any `{{name}}`.
 pub fn scan_sites(statement: &str, reject_native_bind: bool) -> Result<Vec<Site>, SiteError> {
+    scan_sites_in(statement, reject_native_bind, Dialect::Postgres)
+}
+
+/// [`scan_sites`] in `dialect`.
+pub fn scan_sites_in(statement: &str, reject_native_bind: bool, dialect: Dialect) -> Result<Vec<Site>, SiteError> {
     use SiteError::{Lexical, Occurrences, Other};
+    let postgres = dialect == Dialect::Postgres;
+    let (escapes, ansi_quotes) = match dialect {
+        Dialect::Postgres => (false, false),
+        Dialect::MySql { backslash_escapes, ansi_quotes } => (backslash_escapes, ansi_quotes),
+    };
     let text = statement.as_bytes();
     let mut sites = Vec::new();
     let mut native_bind = false;
@@ -207,16 +223,22 @@ pub fn scan_sites(statement: &str, reject_native_bind: bool) -> Result<Vec<Site>
     while index < text.len() {
         let rest = &text[index..];
         let char = rest[0];
-        if rest.starts_with(b"--") {
-            index = match rest.iter().position(|&byte| byte == b'\r' || byte == b'\n') {
+        if line_comment(rest, postgres) {
+            let newline = if postgres { rest.iter().position(|&byte| byte == b'\r' || byte == b'\n') } else { rest.iter().position(|&byte| byte == b'\n') };
+            index = match newline {
                 Some(newline) => index + newline + 1,
                 None => text.len(),
             };
         } else if rest.starts_with(b"/*") {
-            index += nested_comment_end(rest).ok_or(Lexical)?;
-        } else if char == b'\'' || char == b'"' {
-            index = quoted_end(text, index, char, false).ok_or(Lexical)?;
-        } else if char == b'$' {
+            let end = if postgres { nested_comment_end(rest) } else { find(&rest[2..], b"*/").map(|end| end + 4) };
+            index += end.ok_or(Lexical)?;
+        } else if char == b'\'' || char == b'"' || char == b'`' && !postgres {
+            let backslash = escapes && (char == b'\'' || char == b'"' && !ansi_quotes);
+            index = quoted_end(text, index, char, backslash).ok_or(Lexical)?;
+        } else if char == b'?' && !postgres {
+            native_bind = true;
+            index += 1;
+        } else if char == b'$' && postgres {
             let delimiter = dollar_quote_delimiter(rest);
             if delimiter == 0 {
                 native_bind = native_bind || rest.get(1).is_some_and(u8::is_ascii_digit);
@@ -238,7 +260,7 @@ pub fn scan_sites(statement: &str, reject_native_bind: bool) -> Result<Vec<Site>
             while index < text.len() && identifier_byte(text[index]) {
                 index += 1;
             }
-            if index == start + 1 && (char == b'e' || char == b'E') && text.get(index) == Some(&b'\'') {
+            if postgres && index == start + 1 && (char == b'e' || char == b'E') && text.get(index) == Some(&b'\'') {
                 index = escape_string_end(text, index).ok_or(Lexical)?;
             }
         } else {
@@ -270,6 +292,40 @@ pub(crate) fn site(statement: &str, start: usize) -> Option<Site> {
         return None;
     }
     Some(Site { start, end: end + 2, name: statement[name_start..end].to_owned() })
+}
+
+/// A parameter value as go-sql-driver sends it in a prepared statement (`parseQueryParameter`'s Go value).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Typed {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Boolean(bool),
+    Text(String),
+}
+
+/// The typed value of a parameter that [`bind`] accepted.
+pub fn typed(parameter: &Parameter) -> Result<Typed, ()> {
+    Ok(match (parameter.kind.as_deref().unwrap_or_default(), argument(parameter)?) {
+        (_, None) => Typed::Null,
+        ("integer", Some(text)) => Typed::Integer(text.parse().map_err(|_| ())?),
+        ("real", Some(text)) => Typed::Real(finite_number(&text).ok_or(())?),
+        ("boolean", Some(text)) => Typed::Boolean(text == "true"),
+        (_, Some(text)) => Typed::Text(text),
+    })
+}
+
+/// `rewriteQueryParameters` for MySQL: each site becomes `?`.
+pub fn rewrite_marks(statement: &str, sites: &[Site]) -> String {
+    let mut sql = String::with_capacity(statement.len());
+    let mut previous = 0;
+    for site in sites {
+        sql.push_str(&statement[previous..site.start]);
+        sql.push('?');
+        previous = site.end;
+    }
+    sql.push_str(&statement[previous..]);
+    sql
 }
 
 /// `$N` for the parameter at `index` (`postgresParameterMarker`).
@@ -321,5 +377,22 @@ mod tests {
         assert_eq!(discover(&statement, &sites(&statement).unwrap()), Err(Rejection::Other));
         let statement = format!("SELECT {}", vec!["{{p}}"; 129].join(", "));
         assert_eq!(sites(&statement), Err(Rejection::Other));
+    }
+
+    #[test]
+    fn mysql_parameter_sites() {
+        let mysql = Dialect::mysql("");
+        let found = sites_in("SELECT {{a}}, '{{b}}\\'', `{{c}}`, $$ {{d}} $$, # {{e}}\n{{f}} -- {{g}}\n, /* {{h}} */ {{a}}", mysql).unwrap();
+        let names: Vec<&str> = found.iter().map(|site| site.name.as_str()).collect();
+        assert_eq!(names, ["a", "d", "f", "a"]);
+        assert_eq!(rewrite_marks("SELECT {{a}}, {{b}}", &found[..0]), "SELECT {{a}}, {{b}}");
+        let statement = "SELECT {{a}}, {{b}}, {{a}}";
+        assert_eq!(rewrite_marks(statement, &sites_in(statement, mysql).unwrap()), "SELECT ?, ?, ?");
+        assert_eq!(sites_in("SELECT {{a}}, ?", mysql), Err(Rejection::Other));
+        assert_eq!(sites_in("SELECT ?", mysql), Ok(Vec::new()));
+        assert_eq!(sites_in("SELECT {{a}}, '?'", mysql).unwrap().len(), 1);
+        assert_eq!(sites_in("SELECT {{a}}, 'x\\'", mysql), Err(Rejection::Lexical));
+        assert_eq!(sites_in("SELECT {{a}}, 'x\\'", Dialect::mysql("NO_BACKSLASH_ESCAPES")).unwrap().len(), 1);
+        assert_eq!(sites_in("SELECT {{a}} --{{b}}", mysql).unwrap().len(), 2);
     }
 }

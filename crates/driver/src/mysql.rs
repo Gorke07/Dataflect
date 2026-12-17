@@ -806,9 +806,10 @@ impl Conn {
         Ok(Statement { id, params, columns })
     }
 
-    /// `stmt.query` without arguments: COM_STMT_EXECUTE and the binary result.
-    pub(crate) async fn execute<'a>(&'a mut self, statement: &'a mut Statement) -> Result<BinaryRows<'a>, Error> {
-        if statement.params != 0 {
+    /// `stmt.query`: COM_STMT_EXECUTE with the arguments (`writeExecutePacket`) and the binary result.
+    pub(crate) async fn execute<'a>(&'a mut self, statement: &'a mut Statement, arguments: &[crate::parameters::Typed]) -> Result<BinaryRows<'a>, Error> {
+        use crate::parameters::Typed;
+        if statement.params != arguments.len() {
             // "argument count mismatch"
             return Err(Error::Failed);
         }
@@ -820,6 +821,41 @@ impl Conn {
         data.extend_from_slice(&statement.id.to_le_bytes());
         data.push(0);
         data.extend_from_slice(&1u32.to_le_bytes());
+        if !arguments.is_empty() {
+            let mut mask = vec![0u8; arguments.len().div_ceil(8)];
+            let mut types = Vec::with_capacity(arguments.len() * 2);
+            let mut values = Vec::new();
+            for (index, argument) in arguments.iter().enumerate() {
+                let field = match argument {
+                    Typed::Null => {
+                        mask[index / 8] |= 1 << (index & 7);
+                        field::NULL
+                    }
+                    Typed::Integer(number) => {
+                        values.extend_from_slice(&number.to_le_bytes());
+                        field::LONG_LONG
+                    }
+                    Typed::Real(number) => {
+                        values.extend_from_slice(&number.to_bits().to_le_bytes());
+                        field::DOUBLE
+                    }
+                    Typed::Boolean(value) => {
+                        values.push(u8::from(*value));
+                        field::TINY
+                    }
+                    Typed::Text(text) => {
+                        append_lenenc_int(&mut values, text.len() as u64);
+                        values.extend_from_slice(text.as_bytes());
+                        field::STRING
+                    }
+                };
+                types.extend_from_slice(&[field, 0]);
+            }
+            data.extend_from_slice(&mask);
+            data.push(1);
+            data.extend_from_slice(&types);
+            data.extend_from_slice(&values);
+        }
         self.write_packet(&data).await?;
         let (count, follows) = self.read_statement_header().await?;
         if count == 0 {
@@ -1396,11 +1432,22 @@ async fn set_preview_deadline(conn: &mut Conn, flavor: &str, deadline: tokio::ti
     conn.exec(&format!("SET SESSION {variable} = {limit}")).await
 }
 
-/// `query` and `explain` for MySQL and MariaDB (`runQueryRequest` without a cursor or parameters): the statement
-/// in a read-only transaction, prepared and run with the binary protocol, and its first rows as a grid.
-pub async fn run_query(source: &Source, sql: &str, plan: bool) -> Result<(crate::postgres::Grid, u128), Issue> {
-    use crate::postgres::{COLUMN_LIMIT, Grid, MAX_SQL_BYTES, QUERY_GRID_BYTES, QUERY_ROW_LIMIT};
+/// What the statement is checked as (`readQueryPurpose`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Workspace,
+    Explain,
+    Bound,
+    Cursor,
+}
+
+/// `query` and `explain` for MySQL and MariaDB (`runQueryRequest`): the statement, or the one at the cursor, with
+/// its `{{name}}` parameters bound, in a read-only transaction, prepared and run with the binary protocol, and its
+/// first rows as a grid.
+pub async fn run_query(source: &Source, request: &crate::postgres::QueryText<'_>, plan: bool) -> Result<crate::postgres::Answer, Issue> {
+    use crate::postgres::{Answer, COLUMN_LIMIT, Grid, MAX_SQL_BYTES, QUERY_GRID_BYTES, QUERY_ROW_LIMIT};
     const BUDGET: Duration = Duration::from_secs(12);
+    let sql = request.sql;
     let settings = settings(source)?;
     if sql.trim().is_empty() || sql.len() > MAX_SQL_BYTES {
         return Err(Issue::Failed);
@@ -1417,18 +1464,56 @@ pub async fn run_query(source: &Source, sql: &str, plan: bool) -> Result<(crate:
         let [Some(mode), Some(version), Some(comment)] = row.as_slice() else { return Err(Error::Failed) };
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         let dialect = crate::sql_check::Dialect::mysql(&text(mode));
-        let allowed = if plan { crate::sql_check::explain_allowed_in(sql, dialect) } else { crate::sql_check::read_query_allowed_in(sql, dialect) };
+        let mut purpose = if plan { Purpose::Explain } else { Purpose::Workspace };
+        let mut statement = sql;
+        let mut span = None;
+        if let Some(cursor) = request.cursor {
+            let resolved = crate::spans::at_cursor_in(sql, cursor, dialect).map_err(|_| Error::Failed)?;
+            if resolved.start >= resolved.end || request.span.is_some_and(|expected| expected != resolved) {
+                return Err(Error::Failed);
+            }
+            span = Some(resolved);
+            statement = &sql[resolved.start..resolved.end];
+            purpose = Purpose::Cursor;
+        }
+        let mut checked = statement.to_owned();
+        let mut arguments = Vec::new();
+        let mut required = Vec::new();
+        if request.parameters.is_some() || statement.contains("{{") {
+            let sites = if statement.contains("{{") { crate::parameters::sites_in(statement, dialect).map_err(|_| Error::Failed)? } else { Vec::new() };
+            let bound = crate::parameters::bind(statement, &sites, request.parameters).map_err(|()| Error::Failed)?;
+            required = bound.required;
+            checked = crate::parameters::rewrite_marks(statement, &sites);
+            if let Some(values) = request.parameters {
+                arguments = sites
+                    .iter()
+                    .map(|site| values.get(&site.name).ok_or(()).and_then(crate::parameters::typed))
+                    .collect::<Result<_, ()>>()
+                    .map_err(|()| Error::Failed)?;
+            }
+            if purpose == Purpose::Workspace && (!arguments.is_empty() || !required.is_empty()) {
+                purpose = Purpose::Bound;
+            }
+        }
+        let allowed = match purpose {
+            Purpose::Workspace => crate::sql_check::read_query_allowed_in(&checked, dialect),
+            Purpose::Explain => crate::sql_check::explain_allowed_in(&checked, dialect),
+            Purpose::Bound | Purpose::Cursor => crate::sql_check::bound_allowed_in(&checked, dialect),
+        };
         if !allowed {
             return Err(Error::Failed);
         }
-        let statement = if plan { format!("EXPLAIN {sql}") } else { sql.to_owned() };
+        if request.parameters.is_none() && !required.is_empty() {
+            return Ok(Answer::Required { names: required, span });
+        }
+        let statement = if purpose == Purpose::Explain { format!("EXPLAIN {checked}") } else { checked };
         if let Some(flavor) = server_flavor(&text(version), &text(comment)) {
             set_preview_deadline(session, flavor, deadline).await?;
         }
         let started = std::time::Instant::now();
         let mut prepared = session.prepare(&statement).await?;
         let grid = {
-            let mut rows = session.execute(&mut prepared).await?;
+            let mut rows = session.execute(&mut prepared, &arguments).await?;
             if rows.columns.is_empty() {
                 // "This statement did not return any columns."
                 return Err(Error::Failed);
@@ -1466,7 +1551,7 @@ pub async fn run_query(source: &Source, sql: &str, plan: bool) -> Result<(crate:
         session.close_statement(prepared).await?;
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = session.exec("ROLLBACK").await;
-        Ok((grid, elapsed))
+        Ok(Answer::Preview { grid, elapsed_ms: elapsed, span })
     };
     let result = match tokio::time::timeout_at(deadline, work).await {
         Ok(result) => result,

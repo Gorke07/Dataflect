@@ -292,7 +292,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `connection-diagnostics` | S | — |
 | `objects`, `lookup-object`, `search-objects`, `sql-catalog` | P M S | P (salt okunur) |
 | `open-object` | P M S | P (salt okunur) |
-| `query`, `explain` | P M S | P (salt okunur), M (salt okunur, imleçsiz ve parametresiz) |
+| `query`, `explain` | P M S | P, M (salt okunur) |
 | `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur) |
 | `native-data-snapshot` | P M | P (salt okunur) |
 | `relation-structure`, `object-relationships` | P M S | P (salt okunur) |
@@ -365,13 +365,16 @@ biçimler:
   bilinmeyen ve yetkisiz kullanıcı, olmayan ve yetkisiz veritabanı, yanlış ad, kapalı port, yanlış ve geçersiz CA,
   sistem kökleri, `REQUIRE X509` ile sertifikasız ve sertifikalı giriş), `sha256_password` ve `client_ed25519`
   kullanıcıları ve TLS'siz sunucular Go ile aynı. Oturum saat dilimi ve SSH atlama sunucusu hâlâ Go'da.
-- **MySQL `query` ve `explain` (imleçsiz, parametresiz): bitti.** İkili protokol (`COM_STMT_PREPARE`/`EXECUTE`/
+- **MySQL `query` ve `explain`: bitti.** İkili protokol (`COM_STMT_PREPARE`/`EXECUTE`/
   `CLOSE`, `binaryRows.readRow` ve go-sql-driver'ın tarih ve saat biçimleri), `sql_mode`'a göre MySQL lehçesiyle
   okuma denetimi (`sql_check::Dialect`), `mysqlServerFlavor` ve önizleme süre sınırı, `typeDatabaseName`'e göre
   ikili sütunların onaltılık önizlemesi. Canlı testte iki sunucuda tüm sayı, kayan nokta, ondalık, bit, tarih ve
   saat (sıfır tarih, eksi ve 100+ saat, kesirli saniye), metin, ikili, JSON, ENUM/SET ve geometri tipleri, satır ve
   sütun sınırı, `SHOW`, `TABLE`, `VALUES`, reddedilen ifadeler, sunucu hataları, `NO_BACKSLASH_ESCAPES` ve
-  `ANSI_QUOTES` oturumları ve süre aşımı Go ile aynı. İmleçteki ifade ve `{{ad}}` parametreleri hâlâ Go'da.
+  `ANSI_QUOTES` oturumları ve süre aşımı Go ile aynı. İmleçteki ifade (`spans::scan_in`: `#` ve `-- ` yorumları,
+  ters tırnak, `--\x7f`, çalıştırılabilir yorum, `DELIMITER` ve yordamsal ifadelerin reddi) ve `{{ad}}`
+  parametreleri (`?` işaretleri; değerler go-sql-driver gibi LONGLONG, DOUBLE, TINY, STRING ya da NULL olarak
+  `COM_STMT_EXECUTE` içinde) de Go ile aynı. İmleçteki `explain` PostgreSQL'deki gibi Go'da.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

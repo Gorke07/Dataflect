@@ -45,6 +45,14 @@ pub fn read_query_allowed_in(statement: &str, dialect: Dialect) -> bool {
     check(statement.as_bytes(), false, dialect).is_ok()
 }
 
+/// Whether `statement` passes the check for bound parameters or the statement at the cursor in `dialect`: one
+/// read-only SELECT, WITH, VALUES or SHOW statement, or TABLE in PostgreSQL.
+pub fn bound_allowed_in(statement: &str, dialect: Dialect) -> bool {
+    !statement.contains('\0')
+        && check(statement.as_bytes(), true, dialect)
+            .is_ok_and(|leading| matches!(leading.as_str(), "SELECT" | "WITH" | "VALUES" | "SHOW") || dialect == Dialect::Postgres && leading == "TABLE")
+}
+
 /// Whether `statement` is one SELECT or WITH query in `dialect`, as a query plan needs.
 pub fn explain_allowed_in(statement: &str, dialect: Dialect) -> bool {
     !statement.contains('\0') && check(statement.as_bytes(), true, dialect).is_ok_and(|leading| leading == "SELECT" || leading == "WITH")
@@ -163,7 +171,7 @@ fn check(text: &[u8], single: bool, dialect: Dialect) -> Result<String, Rejectio
 }
 
 /// `lineComment`: `--` in PostgreSQL; in MySQL `#`, or `--` followed by a space, a control character or the end.
-fn line_comment(rest: &[u8], postgres: bool) -> bool {
+pub(crate) fn line_comment(rest: &[u8], postgres: bool) -> bool {
     if postgres {
         return rest.starts_with(b"--");
     }

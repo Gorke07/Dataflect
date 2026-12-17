@@ -224,19 +224,8 @@ impl Request {
             // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
             // placeholders, which ask for parameter values first.
             // An explain at the cursor runs the statement itself in Go; the editor never asks for one.
-            // MySQL: a whole-text preview without parameter placeholders; a cursor or parameters go to Go.
-            "query" | "explain" if self.source.engine == "mysql" => {
-                self.native_mysql()
-                    && self.object.is_none()
-                    && self.browse.is_none()
-                    && self.schema_name.is_none()
-                    && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{"))
-                    && self.sql_cursor.is_none()
-                    && self.sql_span.is_none()
-                    && self.parameters.is_none()
-            }
             "query" | "explain" => {
-                self.native_postgres()
+                (self.native_postgres() || self.native_mysql())
                     && self.object.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -468,12 +457,6 @@ pub async fn run(request: &Request) -> Reply {
             Ok(()) => Reply { profile_verified: true, ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
-        "query" | "explain" if request.source.engine == "mysql" => {
-            match crate::mysql::run_query(&request.source, request.sql.as_deref().unwrap_or_default(), request.operation == "explain").await {
-                Ok((grid, elapsed_ms)) => Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), ..Reply::default() },
-                Err(issue) => Reply::read_issue(issue),
-            }
-        }
         "query" | "explain" => {
             let text = crate::postgres::QueryText {
                 sql: request.sql.as_deref().unwrap_or_default(),
@@ -481,7 +464,13 @@ pub async fn run(request: &Request) -> Reply {
                 span: request.sql_span,
                 parameters: request.parameters.as_ref(),
             };
-            match crate::postgres::run_query(&request.source, &text, request.operation == "explain").await {
+            let plan = request.operation == "explain";
+            let answer = if request.source.engine == "mysql" {
+                crate::mysql::run_query(&request.source, &text, plan).await
+            } else {
+                crate::postgres::run_query(&request.source, &text, plan).await
+            };
+            match answer {
                 Ok(crate::postgres::Answer::Preview { grid, elapsed_ms, span }) => {
                     Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), sql_span: span, ..Reply::default() }
                 }
@@ -851,13 +840,12 @@ mod tests {
             assert!(request(&format!(r#"{{"operation":"verify-profile",{}}}"#, mysql.replace(from, to))).is_none(), "{to}");
         }
         assert!(Request::parse("objects", format!(r#"{{"operation":"objects",{mysql}}}"#).as_bytes()).is_none());
-        // A MySQL preview of the whole text is answered here; placeholders, a cursor or parameters go to Go.
-        let query = |extra: &str| Request::parse("query", format!(r#"{{"operation":"query",{mysql}{extra}}}"#).as_bytes());
-        assert!(query(r#","sql":"SELECT 1""#).is_some());
-        assert!(Request::parse("explain", format!(r#"{{"operation":"explain",{mysql},"sql":"SELECT 1"}}"#).as_bytes()).is_some());
-        assert!(query(r#","sql":"SELECT {{a}}""#).is_none());
-        assert!(query(r#","sql":"SELECT 1","sql_cursor":0"#).is_none());
-        assert!(query(r#","sql":"SELECT 1","parameters":{}"#).is_none());
+        // MySQL previews are answered here, with a cursor and parameters too; an explain at the cursor goes to Go.
+        let query = |operation: &str, extra: &str| Request::parse(operation, format!(r#"{{"operation":"{operation}",{mysql}{extra}}}"#).as_bytes());
+        assert!(query("query", r#","sql":"SELECT 1""#).is_some());
+        assert!(query("explain", r#","sql":"SELECT 1""#).is_some());
+        assert!(query("query", r#","sql":"SELECT {{a}}","parameters":{"a":{"kind":"text","text":"x"}},"sql_cursor":0"#).is_some());
+        assert!(query("explain", r#","sql":"SELECT 1","sql_cursor":0"#).is_none());
     }
 
     #[test]

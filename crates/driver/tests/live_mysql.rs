@@ -286,8 +286,15 @@ fn servers_without_tls_match_the_go_driver() {
 /// Run a `query` or `explain` through both drivers as `app`: the same reply up to the elapsed time, which the Rust
 /// code answered. The Go reply.
 fn sql_operation(server: &Server, operation: &str, sql: &str) -> Option<String> {
+    sql_request(server, operation, sql, serde_json::json!({}))
+}
+
+/// [`sql_operation`] with more request fields: a cursor, its span or parameters.
+fn sql_request(server: &Server, operation: &str, sql: &str, extra: serde_json::Value) -> Option<String> {
     let go = common::go_driver()?;
-    let request = serde_json::json!({"operation": operation, "source": server.source(), "sql": sql}).to_string();
+    let mut request = serde_json::json!({"operation": operation, "source": server.source(), "sql": sql});
+    request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let request = request.to_string();
     let args = ["--native-protocol=32", operation];
     let want = common::run(&go, &args, request.as_bytes(), false);
     let have = common::run(&common::rust_driver(), &args, request.as_bytes(), true);
@@ -369,10 +376,67 @@ fn query_previews_match(flavor: Flavor) {
     ] {
         sql_operation(&server, "explain", sql).unwrap();
     }
+    // The statement at the cursor, and `{{name}}` parameters.
+    let script = "SELECT 1 AS a;\n# note\nSELECT id, 'x;y' FROM types WHERE id = {{id}} ORDER BY id;\nSHOW TABLES;\nINSERT INTO types (id) VALUES (8)";
+    let second = script.find("SELECT id").unwrap();
+    let span = serde_json::json!({"start": second, "end": script.find("\nSHOW").unwrap()});
+    let int = |text: &str| serde_json::json!({"kind": "integer", "text": text});
+    let values = |kind: &str, text: &str| serde_json::json!({"kind": kind, "text": text});
+    let parameterized = "SELECT {{t}} AS t, {{i}} AS i, {{r}} AS r, {{b}} AS b, {{n}} AS n, {{t}} = 'é' AS same";
+    let all = serde_json::json!({
+        "t": values("text", "é 'quoted' \\ {{x}}"), "i": int("-9223372036854775808"), "r": values("real", "1.5e-7"),
+        "b": values("boolean", "true"), "n": values("null", ""),
+    });
+    let cases = [
+        (script, serde_json::json!({"sql_cursor": 0})),
+        (script, serde_json::json!({"sql_cursor": second + 3})),
+        (script, serde_json::json!({"sql_cursor": second + 3, "parameters": {"id": int("1")}})),
+        (script, serde_json::json!({"sql_cursor": second + 3, "sql_span": span, "parameters": {"id": int("2")}})),
+        (script, serde_json::json!({"sql_cursor": second + 3, "sql_span": {"start": 0, "end": 14}, "parameters": {"id": int("2")}})),
+        (script, serde_json::json!({"sql_cursor": script.find("SHOW").unwrap()})),
+        (script, serde_json::json!({"sql_cursor": script.find("INSERT").unwrap()})),
+        (script, serde_json::json!({"sql_cursor": script.find("# note").unwrap()})),
+        (script, serde_json::json!({"sql_cursor": script.len()})),
+        ("SELECT `a;b` FROM (SELECT 1 AS `a;b`) t; IF 1 THEN", serde_json::json!({"sql_cursor": 2})),
+        ("SELECT 1\nDELIMITER //", serde_json::json!({"sql_cursor": 0})),
+        ("/*!50000 SELECT 1 */", serde_json::json!({"sql_cursor": 0})),
+        (parameterized, serde_json::json!({})),
+        (parameterized, serde_json::json!({"parameters": all.clone()})),
+        (parameterized, serde_json::json!({"parameters": {"t": values("text", "x")}})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": int("1"), "b": int("2")}})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": values("integer", "1.5")}})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": values("boolean", "TRUE")}})),
+        ("SELECT {{a}}, ?", serde_json::json!({"parameters": {"a": int("1")}})),
+        ("SELECT 1", serde_json::json!({"parameters": {"a": int("1")}})),
+        ("SELECT '{{a}}', `{{b}}` # {{c}}", serde_json::json!({})),
+        ("SELECT * FROM types WHERE id IN ({{a}}, {{b}}) ORDER BY id", serde_json::json!({"parameters": {"a": int("1"), "b": values("text", "3")}})),
+        ("SHOW TABLES LIKE {{p}}", serde_json::json!({"parameters": {"p": values("text", "ty%")}})),
+        ("TABLE types", serde_json::json!({"parameters": {}})),
+        ("INSERT INTO types (id) VALUES ({{a}})", serde_json::json!({"parameters": {"a": int("7")}})),
+        ("SELECT {{a}} FROM types FOR UPDATE", serde_json::json!({"parameters": {"a": int("7")}})),
+        ("SELECT {{a}} LOCK IN SHARE MODE", serde_json::json!({"parameters": {"a": int("7")}})),
+    ];
+    let mut grids = 0;
+    let mut required = 0;
+    for (sql, extra) in cases {
+        let answer = reply(&sql_request(&server, "query", sql, extra).unwrap());
+        grids += usize::from(answer["grid"]["rows"].as_array().is_some_and(|rows| !rows.is_empty()));
+        required += usize::from(answer["required_parameters"].is_array());
+    }
+    let bound = reply(&sql_request(&server, "query", parameterized, serde_json::json!({"parameters": all.clone()})).unwrap());
+    assert_eq!(bound["grid"]["rows"][0][3]["text"], "1", "{bound}");
+    assert!(grids >= 6 && required >= 2, "{grids} {required}");
+    sql_request(&server, "explain", "SELECT * FROM types WHERE id = {{id}}", serde_json::json!({"parameters": {"id": int("1")}})).unwrap();
+    sql_request(&server, "explain", "SELECT * FROM types WHERE id = {{id}}", serde_json::json!({})).unwrap();
     // The session's sql_mode decides how quoted text lexes.
     server.sql("SET GLOBAL sql_mode = 'NO_BACKSLASH_ESCAPES,ANSI_QUOTES'");
     for sql in ["SELECT 'a\\', 'INTO'", "SELECT \"a\\\" INTO\"", "SELECT \"id\" FROM types ORDER BY 1"] {
         sql_operation(&server, "query", sql).unwrap();
+    }
+    for (sql, cursor) in [("SELECT 'a\\'; SELECT 2", 14), ("SELECT {{a}}, 'b\\', {{c}}", 0)] {
+        let parameters = serde_json::json!({"a": int("1"), "c": int("2")});
+        sql_request(&server, "query", sql, serde_json::json!({"sql_cursor": cursor})).unwrap();
+        sql_request(&server, "query", sql, serde_json::json!({"parameters": parameters})).unwrap();
     }
     let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
     assert!(codes.contains(&"grid") && codes.contains(&"failed") && codes.contains(&"syntax_error") && codes.contains(&"permission_denied"), "{codes:?}");

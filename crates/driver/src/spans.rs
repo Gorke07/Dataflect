@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::sql_check::{dollar_quote_delimiter, escape_string_end, find, keyword_char, nested_comment_end, quoted_end};
+use crate::sql_check::{Dialect, dollar_quote_delimiter, escape_string_end, find, keyword_char, line_comment, nested_comment_end, quoted_end};
 
 /// A statement's byte range in the editor's text (`querySpan`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,9 +22,20 @@ fn space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'\x0b')
 }
 
-/// `unsupportedCursorStatement` for PostgreSQL.
-fn unsupported_statement(word: &str) -> bool {
-    matches!(word.to_ascii_uppercase().as_str(), "CREATE" | "BEGIN" | "COPY" | "DO")
+/// `unsupportedCursorStatement`.
+fn unsupported_statement(word: &str, postgres: bool) -> bool {
+    match word.to_ascii_uppercase().as_str() {
+        "CREATE" | "BEGIN" => true,
+        "COPY" | "DO" => postgres,
+        "DELIMITER" | "SOURCE" | "SYSTEM" | "CASE" | "DECLARE" | "FOR" | "IF" | "LOOP" | "REPEAT" | "WHILE" => !postgres,
+        _ => false,
+    }
+}
+
+/// `cursorSQLLineStart`: only spaces, tabs, form feeds and vertical tabs since the last line break.
+fn line_start(prefix: &[u8]) -> bool {
+    let line = prefix.iter().rposition(|&byte| byte == b'\r' || byte == b'\n').map_or(prefix, |newline| &prefix[newline + 1..]);
+    line.iter().all(|&byte| matches!(byte, b' ' | b'\t' | b'\x0c' | b'\x0b'))
 }
 
 /// Where the scan stops.
@@ -38,6 +49,16 @@ pub enum Scan {
 
 /// `scanQuerySpans` for PostgreSQL.
 pub fn scan(script: &str, scan: Scan) -> Result<Vec<Span>, Refused> {
+    scan_in(script, scan, Dialect::Postgres)
+}
+
+/// `scanQuerySpans` in `dialect`.
+pub fn scan_in(script: &str, scan: Scan, dialect: Dialect) -> Result<Vec<Span>, Refused> {
+    let postgres = dialect == Dialect::Postgres;
+    let (escapes, ansi_quotes) = match dialect {
+        Dialect::Postgres => (false, false),
+        Dialect::MySql { backslash_escapes, ansi_quotes } => (backslash_escapes, ansi_quotes),
+    };
     let text = script.as_bytes();
     let cursor = match scan {
         Scan::Cursor(cursor) => Some(cursor),
@@ -59,15 +80,20 @@ pub fn scan(script: &str, scan: Scan) -> Result<Vec<Span>, Refused> {
             index += 1;
             continue;
         }
-        if rest.starts_with(b"--") {
-            index = match rest.iter().position(|&byte| byte == b'\r' || byte == b'\n') {
+        if line_comment(rest, postgres) || !postgres && rest.starts_with(b"--\x7f") {
+            let newline = if postgres { rest.iter().position(|&byte| byte == b'\r' || byte == b'\n') } else { rest.iter().position(|&byte| byte == b'\n') };
+            index = match newline {
                 Some(newline) => index + newline + 1,
                 None => text.len(),
             };
             continue;
         }
         if rest.starts_with(b"/*") {
-            index += nested_comment_end(rest).ok_or(Refused)?;
+            if !postgres && (rest.starts_with(b"/*!") || rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"/*M!")) {
+                return Err(Refused);
+            }
+            let end = if postgres { nested_comment_end(rest) } else { find(&rest[2..], b"*/").map(|end| end + 4) };
+            index += end.ok_or(Refused)?;
             continue;
         }
         if char == b';' {
@@ -102,9 +128,10 @@ pub fn scan(script: &str, scan: Scan) -> Result<Vec<Span>, Refused> {
         }
         if char == b'\\' {
             return Err(Refused);
-        } else if char == b'\'' || char == b'"' {
-            index = quoted_end(text, index, char, false).ok_or(Refused)?;
-        } else if char == b'$' {
+        } else if char == b'\'' || char == b'"' || char == b'`' && !postgres {
+            let backslash = escapes && (char == b'\'' || char == b'"' && !ansi_quotes);
+            index = quoted_end(text, index, char, backslash).ok_or(Refused)?;
+        } else if char == b'$' && postgres {
             let delimiter = dollar_quote_delimiter(rest);
             if delimiter == 0 {
                 index += 1;
@@ -119,10 +146,12 @@ pub fn scan(script: &str, scan: Scan) -> Result<Vec<Span>, Refused> {
                 index += 1;
             }
             let word = &script[word_start..index];
-            if cursor.is_some() && leading && unsupported_statement(word) {
+            if cursor.is_some() && leading && unsupported_statement(word, postgres)
+                || !postgres && word.eq_ignore_ascii_case("DELIMITER") && line_start(&text[..word_start])
+            {
                 return Err(Refused);
             }
-            if word.len() == 1 && (char == b'E' || char == b'e') && text.get(index) == Some(&b'\'') {
+            if postgres && word.len() == 1 && (char == b'E' || char == b'e') && text.get(index) == Some(&b'\'') {
                 index = escape_string_end(text, index).ok_or(Refused)?;
             }
         } else {
@@ -159,6 +188,11 @@ pub fn at_cursor(script: &str, cursor: usize) -> Result<Span, Refused> {
     Ok(scan(script, Scan::Cursor(cursor))?[0])
 }
 
+/// `queryAtCursor` in `dialect`.
+pub fn at_cursor_in(script: &str, cursor: usize, dialect: Dialect) -> Result<Span, Refused> {
+    Ok(scan_in(script, Scan::Cursor(cursor), dialect)?[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +215,20 @@ mod tests {
         assert_eq!(scan("SELECT 1; SELECT 2; SELECT 3", Scan::All(2)), Err(Refused));
         assert_eq!(scan("SELECT (1", Scan::All(2)), Err(Refused));
         assert_eq!(scan("CREATE TABLE t ()", Scan::All(2)).unwrap(), [Span { start: 0, end: 17 }]);
+    }
+
+    #[test]
+    fn mysql_cursor_statements() {
+        let mysql = Dialect::mysql("");
+        let script = "SELECT 'a\\';b'; # c;\nSELECT `x;y` -- d;\n;";
+        assert_eq!(at_cursor_in(script, 0, mysql), Ok(Span { start: 0, end: 15 }));
+        assert_eq!(at_cursor_in(script, 25, mysql), Ok(Span { start: 21, end: script.len() }));
+        assert_eq!(at_cursor_in("SELECT 'a\\';b'", 0, Dialect::mysql("NO_BACKSLASH_ESCAPES")), Ok(Span { start: 0, end: 12 }));
+        assert_eq!(at_cursor_in("SELECT $$;$$", 0, mysql), Ok(Span { start: 0, end: 10 }));
+        assert_eq!(at_cursor_in("SELECT 1 --\x7f;\n", 0, mysql), Ok(Span { start: 0, end: 8 }));
+        for script in ["/*!50000 SELECT 1 */", "IF 1 THEN", "DELIMITER //", "SELECT 1\n  delimiter ;", "SELECT /* open", "SELECT 'open"] {
+            assert_eq!(at_cursor_in(script, 0, mysql), Err(Refused), "{script}");
+        }
+        assert_eq!(at_cursor_in("SELECT 1 /* /* */", 0, mysql), Ok(Span { start: 0, end: 8 }));
     }
 }
