@@ -216,17 +216,17 @@ fn machine_path() -> Option<&'static str> {
 
 /// `currentDatabasePolicy`: the machine policy, narrowed by the supplemental one when it is configured.
 pub fn current() -> Result<Policy, Denied> {
-    let base = machine();
+    let base = machine_path().ok_or(Denied).and_then(read_machine);
     match std::env::var_os(SUPPLEMENTAL_ENV) {
         Some(path) => add_supplemental(base, &path),
         None => base,
     }
 }
 
-/// `currentMachineDatabasePolicy`.
-fn machine() -> Result<Policy, Denied> {
-    // Tests stand in for the root-owned machine policy with a file of their own, only in a debug build made with
-    // the `test-machine-policy` feature.
+/// `currentMachineDatabasePolicy` for a SQL Server row write.
+fn sqlserver_machine() -> Result<Policy, Denied> {
+    // Tests of SQL Server row edits stand in for the root-owned machine policy with a file of their own, only in a
+    // debug build made with the `test-machine-policy` feature. Other writes never read it.
     #[cfg(feature = "test-machine-policy")]
     if let Some(path) = std::env::var_os("DATAFLECT_TEST_MACHINE_POLICY") {
         return read_file(std::path::Path::new(&path));
@@ -240,7 +240,7 @@ compile_error!("the test-machine-policy feature is for debug test builds only");
 /// `checkSQLServerRowWritePolicy`: only an exact rule of a classifying machine policy grants a SQL Server row write,
 /// and a supplemental policy can only narrow it.
 pub(crate) fn sqlserver_row_write(source: &crate::source::Source, environment: &str) -> bool {
-    machine().is_ok_and(|machine| authorize_sqlserver_row_write(machine, std::env::var_os(SUPPLEMENTAL_ENV).as_deref(), source, environment))
+    sqlserver_machine().is_ok_and(|machine| authorize_sqlserver_row_write(machine, std::env::var_os(SUPPLEMENTAL_ENV).as_deref(), source, environment))
 }
 
 /// `authorizeSQLServerRowWrite`.

@@ -807,7 +807,7 @@ fn exports_match(server: &Server) {
         }
         let statements = [
             "SELECT id, c_bigint, c_int, c_bit, c_decimal, c_numeric, c_money, c_smallmoney, c_float, c_real, c_date, c_time, c_datetime, c_smalldatetime, c_datetime2, c_dto, c_dto0, c_char, c_varchar, c_text, c_nchar, c_nvarchar, c_ntext, c_varcharmax, c_binary, c_varbinary, c_image, c_rowversion, c_guid FROM dbo.kinds ORDER BY id",
-            "SELECT id, c_bigint, c_bit, c_decimal, c_money, c_smallmoney, c_float, c_real, c_time, c_datetime, c_dto, c_dto0, c_char, c_varchar, c_nchar, c_nvarchar, c_binary, c_varbinary, c_rowversion, c_guid FROM dbo.kinds WHERE id <> 4 ORDER BY id DESC",
+            "SELECT id, c_bigint, c_int, c_bit, c_decimal, c_numeric, c_money, c_smallmoney, c_float, c_real, c_date, c_time, c_datetime, c_smalldatetime, c_datetime2, c_dto, c_dto0, c_char, c_varchar, c_text, c_nchar, c_nvarchar, c_ntext, c_varcharmax, c_binary, c_varbinary, c_image, c_rowversion, c_guid FROM dbo.kinds WHERE id <> 4 ORDER BY id DESC",
             "SELECT * FROM dbo.code_pages",
             "SELECT * FROM dbo.formulas",
             "SELECT COUNT(*) AS total, COUNT_BIG(DISTINCT grp) AS groups FROM dbo.paged",
