@@ -240,6 +240,17 @@ korunuyor.
      Canlı test 14 uygulanan, 41 reddedilen ifadeyi, parametre türlerini ve retlerini, istek ve politika durumlarını,
      tutulan tabloda kilit zaman aşımını ve SIGTERM'i (salt okunur incelemede `cancelled`, yazılabilir uygulamada
      süreç sonu) iki sürücüde karşılaştırıyor.
+   - **Şema göçü** (`migration.rs`). Kaynak ad alanının tablolarının sonuna eklenmiş sütunları hedefe ekliyor; iki
+     anlık görüntünün ekleme kanıtları (yapı ve sütun bildirim özetleri, tanıklar) başka hiçbir farkın olmadığını
+     göstermeli. Kaynak salt okunur ikinci bağlantıdan, hedef aynı işlemde okunuyor; adımlar tablo adının bayt
+     sırasıyla, kanıtların çıkardığı eklemelerle birebir eşleşmeli. Özet iki bağlantının parolasız yolunu, tablo
+     kimliklerini (veritabanı, ad alanı, ilişki OID'leri) ve deyimleri bağlıyor; uygulama `ACCESS EXCLUSIVE` kilidi
+     (2 sn kilit zaman aşımı), olay tetikleyici denetimi, son görüntü karşılaştırması ve iki politika okumasıyla
+     işliyor. Go her göç için SIGTERM dinlediğinden Rust da dinliyor (salt okunur incelemede iptal isteği, yazılabilir
+     uygulamada bağlantıyı kesme). Canlı test başarılı göçleri, 13 kanıtlanmayan ya da uyuşmayan planı, 24 istek
+     denetimini, politikayı, olay tetikleyiciyi, kilit zaman aşımını, SIGTERM'i ve SSH atlama sunucusu üzerinden
+     (her iki bağlantı, yalnız hedef, yalnız kaynak) incelemeyi ve uygulamayı karşılaştırıyor. Özet veritabanı
+     OID'sini bağladığından uygulamalar çapraz doğrulanıyor: Go'nun özetiyle Rust, Rust'ın özetiyle Go uyguluyor.
 5. MySQL ve MariaDB için aynı sıra.
 6. SQL Server. `tiberius`'un çalışan bir isteği iptal edip edemediği ve Go'daki her kimlik doğrulama ve TLS
    kipini destekleyip desteklemediği önce denenecek.
@@ -271,7 +282,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `check-row-edits` | M | — |
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı) |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P |
-| `native-migration-review`, `native-migration-apply` | P M | — |
+| `native-migration-review`, `native-migration-apply` | P M | P |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | — |
 | `native-export-csv`, `native-export-jsonl` | P M S | P (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | — |

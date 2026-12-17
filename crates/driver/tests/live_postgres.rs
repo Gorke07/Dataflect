@@ -2872,3 +2872,304 @@ fn interrupted_sql_writes_match_the_go_driver() {
         assert_eq!(runs[0].0.stdout.lines().nth(1), expected, "{operation} {sigterm:?}");
     }
 }
+
+/// A source namespace with columns added at the end of tables the target namespace also has.
+const MIGRATION_FIXTURE: &[&str] = &[
+    "CREATE SCHEMA src",
+    "CREATE SCHEMA dst",
+    "CREATE TABLE src.t1 (id integer PRIMARY KEY, name text, amount numeric(10,2), at timestamptz(3), flag boolean,
+       counter integer NOT NULL DEFAULT 0, big bigint NOT NULL DEFAULT -5, huge bigint NOT NULL DEFAULT 3000000000, doc jsonb,
+       plain timestamp, ratio double precision, raw bytea)",
+    "CREATE TABLE dst.t1 (id integer PRIMARY KEY, name text)",
+    "INSERT INTO dst.t1 VALUES (1, 'one'), (2, 'two')",
+    "CREATE TABLE src.t2 (id integer PRIMARY KEY, u uuid, d date, small smallint NOT NULL DEFAULT -1, j json, r real)",
+    "CREATE TABLE dst.t2 (id integer PRIMARY KEY)",
+    "CREATE TABLE src.same (id integer PRIMARY KEY)",
+    "CREATE TABLE dst.same (id integer PRIMARY KEY)",
+    "CREATE TABLE src.texts (id integer PRIMARY KEY, body text, wide numeric)",
+    "CREATE TABLE dst.texts (id integer PRIMARY KEY)",
+    "CREATE TABLE src.checked (id integer PRIMARY KEY, n integer CHECK (n > 0))",
+    "CREATE TABLE dst.checked (id integer PRIMARY KEY)",
+    "CREATE TABLE src.only_source (id integer PRIMARY KEY, n integer)",
+    "CREATE TABLE src.reordered (id integer PRIMARY KEY, a text, b text)",
+    "CREATE TABLE dst.reordered (id integer PRIMARY KEY, b text)",
+    "CREATE TABLE src.parent (id integer PRIMARY KEY)",
+    "CREATE TABLE dst.parent (id integer PRIMARY KEY)",
+    "CREATE TABLE src.child (id integer PRIMARY KEY, parent integer REFERENCES src.parent, n integer)",
+    "CREATE TABLE dst.child (id integer PRIMARY KEY, parent integer REFERENCES dst.parent)",
+    "CREATE TABLE src.\"Odd \"\"name\"\"\" (id integer PRIMARY KEY, \"new <col>\" integer)",
+    "CREATE TABLE dst.\"Odd \"\"name\"\"\" (id integer PRIMARY KEY)",
+];
+
+/// The connection fields of the migration source: the same database, read-only.
+fn migration_source(cluster: &Cluster) -> serde_json::Value {
+    serde_json::json!({
+        "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+        "user": "postgres", "password": "secret", "ca_certificate_pem": cluster.ca("ca"), "read_only": true,
+    })
+}
+
+/// A `native_migration` request field.
+fn migration_fields(cluster: &Cluster, steps: &serde_json::Value, digest: Option<&str>) -> serde_json::Value {
+    let mut input = serde_json::json!({
+        "source": migration_source(cluster), "source_schema": "src", "target_schema": "dst",
+        "environment": "development", "steps": steps,
+    });
+    if let Some(digest) = digest {
+        input["digest"] = digest.into();
+    }
+    serde_json::json!({"write_environment": null, "source": {"read_only": digest.is_none()}, "native_migration": input})
+}
+
+/// The tables of a namespace's snapshot, as the Rust driver reads it on a fresh `app`.
+fn migration_snapshot(cluster: &Cluster, schema: &str) -> serde_json::Value {
+    let request = staged_request(
+        cluster,
+        "native-schema-snapshot",
+        &serde_json::json!({"write_environment": null, "schema_name": schema, "source": {"read_only": true}}),
+    );
+    let outcome = common::run_timed(&common::rust_driver(), &["--native-protocol=32", "native-schema-snapshot"], request.as_bytes(), true, None, &[]).0;
+    reply_of(&outcome.stdout)["snapshot"]["tables"].clone()
+}
+
+/// The steps the app derives from both snapshots for `tables`: each column the source table has after the target's.
+fn migration_steps(cluster: &Cluster, tables: &[&str]) -> serde_json::Value {
+    use sha2::Digest;
+    cluster.reset_app();
+    let (source, target) = (migration_snapshot(cluster, "src"), migration_snapshot(cluster, "dst"));
+    let find = |snapshot: &serde_json::Value, name: &str| snapshot.as_array().unwrap().iter().find(|table| table["object"]["name"] == name).cloned();
+    let witness = |proof: &serde_json::Value| {
+        let mut hash = sha2::Sha256::new();
+        hash.update(b"codeyard-native-migration-append-v1");
+        hash.update(proof["structure"].as_str().unwrap_or_default().as_bytes());
+        for column in proof["columns"].as_array().into_iter().flatten() {
+            hash.update(column["declaration"].as_str().unwrap().as_bytes());
+        }
+        hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    };
+    let mut steps = Vec::new();
+    for name in tables {
+        let want = find(&source, name).unwrap_or_else(|| panic!("{name} in src"));
+        let n = find(&target, name).map_or(0, |got| got["columns"].as_array().unwrap().len());
+        let got_proof = find(&target, name).map(|got| got["migration_append"].clone()).unwrap_or_default();
+        let proof = &want["migration_append"];
+        for (index, column) in want["columns"].as_array().unwrap().iter().enumerate().skip(n) {
+            let added = &proof["columns"][index];
+            let mut step = serde_json::json!({
+                "table": name, "column": column["name"], "add_type": added["add_type"].as_str().unwrap_or("pg_integer"),
+                "data_type": column["type"], "source_witness": witness(proof), "target_witness": witness(&got_proof),
+            });
+            if let Some(value) = added["add_default"].as_str() {
+                step["add_default"] = value.into();
+            }
+            steps.push(step);
+        }
+    }
+    serde_json::Value::Array(steps)
+}
+
+/// One driver's answer to a migration request on the current `app`.
+fn migration_run(
+    cluster: &Cluster,
+    rust: bool,
+    operation: &str,
+    fields: &serde_json::Value,
+    env: &[(&str, &str)],
+    sigterm: Option<std::time::Duration>,
+) -> common::Outcome {
+    let driver = if rust { common::rust_driver() } else { common::go_driver().unwrap() };
+    let request = staged_request(cluster, operation, fields);
+    common::run_timed(&driver, &["--native-protocol=32", operation], request.as_bytes(), rust, sigterm, env).0
+}
+
+/// Review `steps` in both drivers on one `app` (the digest binds the database's identity), then apply them in each
+/// driver on a fresh `app` with the other driver's review digest. Returns the Go review and apply replies.
+fn review_and_apply_migration(cluster: &Cluster, steps: &serde_json::Value, env: &[(&str, &str)]) -> (serde_json::Value, serde_json::Value) {
+    let fields = migration_fields(cluster, steps, None);
+    cluster.reset_app();
+    let want = migration_run(cluster, false, "native-migration-review", &fields, env, None);
+    let have = migration_run(cluster, true, "native-migration-review", &fields, env, None);
+    assert_eq!((have.code, &have.stdout), (want.code, &want.stdout), "{fields}");
+    let review = reply_of(&want.stdout);
+    let mut applies = Vec::new();
+    for rust in [false, true] {
+        cluster.reset_app();
+        let reviewed = reply_of(&migration_run(cluster, !rust, "native-migration-review", &fields, env, None).stdout);
+        let digest = reviewed["native_migration"]["digest"].as_str().map_or("0".repeat(64), str::to_owned);
+        let outcome = migration_run(cluster, rust, "native-migration-apply", &migration_fields(cluster, steps, Some(&digest)), env, None);
+        applies.push((outcome, cluster.dump_app()));
+    }
+    assert_eq!((applies[1].0.code, &applies[1].0.stdout), (applies[0].0.code, &applies[0].0.stdout), "{fields}");
+    assert!(applies[1].1 == applies[0].1, "{fields}: the end states differ");
+    (review, reply_of(&applies[0].0.stdout))
+}
+
+#[test]
+fn migrations_match_the_go_driver() {
+    let Some(cluster) = template_cluster(MIGRATION_FIXTURE) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    // Migrations that apply.
+    for tables in [&["t1", "t2"][..], &["t1"], &["t2"], &["Odd \"name\""], &["child"]] {
+        let steps = migration_steps(&cluster, tables);
+        let (review, apply) = review_and_apply_migration(&cluster, &steps, &[]);
+        assert!(review["native_migration"]["statements"].is_array(), "{tables:?}: {review}");
+        assert!(apply["native_migration"]["applied"].is_number(), "{tables:?}: {apply}");
+    }
+    // Plans the snapshots do not prove, or steps that do not match them.
+    let all = migration_steps(&cluster, &["t1", "t2"]);
+    let mut cases: Vec<serde_json::Value> = Vec::new();
+    cases.push(serde_json::Value::Array(all.as_array().unwrap()[..2].to_vec()));
+    let mut reversed = all.as_array().unwrap().clone();
+    reversed.reverse();
+    cases.push(serde_json::Value::Array(reversed));
+    let mut tampered = all.clone();
+    tampered[0]["source_witness"] = "0".repeat(64).into();
+    cases.push(tampered);
+    let mut tampered = all.clone();
+    tampered[0]["data_type"] = "numeric(10,3)".into();
+    cases.push(tampered);
+    let mut tampered = all.clone();
+    tampered[3]["add_default"] = "1".into();
+    cases.push(tampered);
+    let mut tampered = all.clone();
+    tampered[0]["column"] = "other".into();
+    cases.push(tampered);
+    let witness = all[0]["source_witness"].clone();
+    let step = |table: &str, column: &str, add_type: &str, data_type: &str| serde_json::json!({"table": table, "column": column, "add_type": add_type, "data_type": data_type, "source_witness": witness, "target_witness": witness});
+    for (table, column, add_type, data_type) in [
+        ("same", "x", "pg_integer", "integer"),
+        ("checked", "n", "pg_integer", "integer"),
+        ("only_source", "n", "pg_integer", "integer"),
+        ("reordered", "a", "pg_boolean", "boolean"),
+        ("absent", "n", "pg_integer", "integer"),
+        ("texts", "wide", "pg_numeric", "numeric(10,2)"),
+    ] {
+        cases.push(serde_json::json!([step(table, column, add_type, data_type)]));
+    }
+    cases.push(migration_steps(&cluster, &["checked"]));
+    cases.push(migration_steps(&cluster, &["reordered"]));
+    for steps in &cases {
+        review_and_apply_migration(&cluster, steps, &[]);
+    }
+    // Requests Go refuses before connecting.
+    let steps = migration_steps(&cluster, &["t1"]);
+    let mut requests = Vec::new();
+    let mut case = |edit: &dyn Fn(&mut serde_json::Value), apply: bool| {
+        let mut fields = migration_fields(&cluster, &steps, apply.then(|| "0".repeat(64)).as_deref());
+        edit(&mut fields);
+        requests.push((if apply { "native-migration-apply" } else { "native-migration-review" }, fields));
+    };
+    case(&|fields| fields["source"]["read_only"] = false.into(), false);
+    case(&|fields| fields["source"]["read_only"] = true.into(), true);
+    case(&|fields| fields["native_migration"]["source"]["read_only"] = false.into(), false);
+    case(&|fields| fields["native_migration"]["target_schema"] = "src".into(), false);
+    case(&|fields| fields["native_migration"]["environment"] = "production".into(), false);
+    case(&|fields| fields["native_migration"]["environment"] = "".into(), true);
+    case(&|fields| fields["native_migration"]["digest"] = "0".repeat(64).into(), false);
+    case(&|fields| fields["native_migration"]["digest"] = "A".repeat(64).into(), true);
+    case(&|fields| fields["native_migration"]["steps"] = serde_json::json!([]), false);
+    case(&|fields| fields["native_migration"]["steps"] = serde_json::Value::Array(vec![fields["native_migration"]["steps"][0].clone(); 51]), false);
+    case(&|fields| fields["native_migration"]["steps"][1] = fields["native_migration"]["steps"][0].clone(), false);
+    case(&|fields| fields["native_migration"]["steps"][0]["table"] = "x".repeat(64).into(), false);
+    case(&|fields| fields["native_migration"]["steps"][0]["column"] = "a\u{85}b".into(), false);
+    case(&|fields| fields["native_migration"]["steps"][0]["add_type"] = "pg_text".into(), false);
+    case(&|fields| fields["native_migration"]["steps"][0]["add_default"] = "1".into(), false);
+    case(&|fields| fields["native_migration"]["steps"][0]["target_witness"] = "g".repeat(64).into(), false);
+    case(&|fields| fields["native_migration"]["source_schema"] = "".into(), false);
+    case(&|fields| fields["native_migration"]["source"]["port"] = 1.into(), false);
+    case(&|fields| fields["native_migration"]["source"]["host"] = "[::1".into(), false);
+    case(&|fields| fields["native_migration"]["target_schema"] = "missing".into(), false);
+    case(&|fields| fields["native_migration"]["source_schema"] = "missing".into(), false);
+    case(&|fields| fields["native_migration"]["source"]["password"] = "wrong".into(), false);
+    case(&|fields| fields["source"]["password"] = "wrong".into(), true);
+    case(&|fields| fields["object"] = serde_json::json!({"schema": "dst", "name": "t1", "kind": "table"}), false);
+    for (operation, fields) in requests {
+        // Go refuses any field besides the migration; this program leaves those requests to it.
+        let here = fields.get("object").is_none();
+        compare_staged(&cluster, operation, fields, here, &[]);
+    }
+    // The managed policy, for the review and the apply.
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging.json");
+    std::fs::write(&staging, r#"{"version":1,"allowed_write_environments":["staging"]}"#).unwrap();
+    let (review, apply) = review_and_apply_migration(&cluster, &steps, &[("DATAFLECT_DATABASE_POLICY", staging.to_str().unwrap())]);
+    assert_eq!((review["policy_denied"].clone(), apply["policy_denied"].clone()), (true.into(), true.into()));
+    let mut fields = migration_fields(&cluster, &steps, None);
+    fields["native_migration"]["environment"] = "staging".into();
+    let env = [("DATAFLECT_DATABASE_POLICY", staging.to_str().unwrap())];
+    cluster.reset_app();
+    let want = migration_run(&cluster, false, "native-migration-review", &fields, &env, None);
+    assert_eq!(migration_run(&cluster, true, "native-migration-review", &fields, &env, None).stdout, want.stdout);
+    assert!(reply_of(&want.stdout)["native_migration"]["digest"].is_string());
+    // An enabled event trigger stops both.
+    cluster.psql_in("pristine", "CREATE FUNCTION public.ddl_noop() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'");
+    cluster.psql_in("pristine", "CREATE EVENT TRIGGER ddl_noop ON ddl_command_start EXECUTE FUNCTION public.ddl_noop()");
+    let (review, _) = review_and_apply_migration(&cluster, &steps, &[]);
+    assert_eq!(review["native_migration_issue"]["code"], "event_triggers");
+}
+
+#[test]
+fn interrupted_migrations_match_the_go_driver() {
+    let Some(cluster) = template_cluster(MIGRATION_FIXTURE) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    let steps = migration_steps(&cluster, &["t1"]);
+    // A held table: the apply's own lock timeout, and SIGTERM while it waits.
+    for sigterm in [None, Some(std::time::Duration::from_millis(1000))] {
+        let mut runs = Vec::new();
+        for rust in [false, true] {
+            cluster.reset_app();
+            let reviewed = reply_of(&migration_run(&cluster, !rust, "native-migration-review", &migration_fields(&cluster, &steps, None), &[], None).stdout);
+            let digest = reviewed["native_migration"]["digest"].as_str().unwrap().to_owned();
+            let mut locker = cluster.hold("dst.t1", 4);
+            let outcome = migration_run(&cluster, rust, "native-migration-apply", &migration_fields(&cluster, &steps, Some(&digest)), &[], sigterm);
+            locker.wait().unwrap();
+            runs.push((outcome, cluster.dump_app()));
+        }
+        assert_eq!(runs[1].0, runs[0].0, "{sigterm:?}");
+        assert!(runs[1].1 == runs[0].1);
+        let code = if sigterm.is_some() { "cancelled" } else { "lock_unavailable" };
+        assert_eq!(reply_of(&runs[0].0.stdout)["native_migration_issue"]["code"], code);
+    }
+}
+
+#[test]
+fn migrations_through_a_bastion_match_the_go_driver() {
+    let Some(cluster) = template_cluster(MIGRATION_FIXTURE) else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let steps = migration_steps(&cluster, &["t1", "t2"]);
+    // Both connections, then only the target or only the source, through the jump host: the digest binds each route.
+    for (target, source) in [(true, true), (true, false), (false, true)] {
+        let mut fields = migration_fields(&cluster, &steps, None);
+        if target {
+            fields["source"]["ssh_bastion"] = "jump".into();
+        }
+        if source {
+            fields["native_migration"]["source"]["ssh_bastion"] = "jump".into();
+        }
+        cluster.reset_app();
+        let want = migration_run(&cluster, false, "native-migration-review", &fields, &env, None);
+        assert_eq!(migration_run(&cluster, true, "native-migration-review", &fields, &env, None).stdout, want.stdout);
+        let digest = reply_of(&want.stdout)["native_migration"]["digest"].as_str().unwrap().to_owned();
+        let mut apply = fields.clone();
+        apply["source"]["read_only"] = false.into();
+        apply["native_migration"]["digest"] = digest.into();
+        let have = migration_run(&cluster, true, "native-migration-apply", &apply, &env, None);
+        assert_eq!(reply_of(&have.stdout)["native_migration"]["applied"], 15, "{}", have.stdout);
+        // A digest reviewed over another route is stale.
+        cluster.reset_app();
+        let mut other = apply.clone();
+        other["source"].as_object_mut().unwrap().remove("ssh_bastion");
+        other["native_migration"]["source"]["ssh_bastion"] = "jump".into();
+        let want = migration_run(&cluster, false, "native-migration-apply", &other, &env, None);
+        assert_eq!(migration_run(&cluster, true, "native-migration-apply", &other, &env, None).stdout, want.stdout);
+    }
+}

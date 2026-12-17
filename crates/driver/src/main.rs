@@ -22,6 +22,7 @@ mod identity;
 mod import_values;
 mod issue;
 mod json;
+mod migration;
 mod parameters;
 mod policy;
 mod postgres;

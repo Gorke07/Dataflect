@@ -38,6 +38,8 @@ pub fn answered_here(operation: &str) -> bool {
             | "apply"
             | "native-sql-write-review"
             | "native-sql-write-apply"
+            | "native-migration-review"
+            | "native-migration-apply"
     )
 }
 
@@ -81,6 +83,8 @@ pub struct Request {
     reviewed_change_digest: Option<String>,
     #[serde(default)]
     native_sql_write: Option<crate::sql_write::Input>,
+    #[serde(default)]
+    native_migration: Option<crate::migration::Input>,
 }
 
 impl Request {
@@ -106,6 +110,8 @@ impl Request {
                 | "apply"
                 | "native-sql-write-review"
                 | "native-sql-write-apply"
+                | "native-migration-review"
+                | "native-migration-apply"
         ) && !strict::deep(input)
         {
             return None;
@@ -132,6 +138,10 @@ impl Request {
         }
         if self.native_data_scan.is_some() && self.operation != "native-data-scan" || self.native_data_probe.is_some() && self.operation != "native-data-probe"
         {
+            return false;
+        }
+        let migration = matches!(self.operation.as_str(), "native-migration-review" | "native-migration-apply");
+        if !migration && self.native_migration.is_some() {
             return false;
         }
         let staged = matches!(self.operation.as_str(), "plan" | "apply");
@@ -162,6 +172,17 @@ impl Request {
                     && self.object_search.is_none()
                     && self.sql_script.is_none()
                     && self.parameters.as_ref().is_none_or(|parameters| crate::parameters::valid_script_names(parameters.keys()))
+            }
+            // A migration between two TLS PostgreSQL connections, with no other field: Go refuses any other field, and
+            // MySQL migrations stay with it.
+            "native-migration-review" | "native-migration-apply" => {
+                self.source.engine == "postgres"
+                    && self.source.direct_tls()
+                    && self.native_migration.as_ref().is_some_and(crate::migration::Input::covered)
+                    && self.object.is_none()
+                    && self.no_other_fields()
+                    && self.sql_cursor.is_none()
+                    && self.sql_span.is_none()
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
@@ -297,7 +318,11 @@ pub struct Reply {
     ssh_issue: Option<crate::ssh::SshIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_sql_write: Option<crate::sql_write::Receipt>,
-    // Go's SQL Server edit and migration fields come here when those operations move.
+    // Go's SQL Server edit fields come here when those operations move.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_migration: Option<crate::migration::Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_migration_issue: Option<crate::migration::Stop>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_sql_write_issue: Option<crate::sql_write::Stop>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -448,6 +473,16 @@ pub async fn run(request: &Request) -> Reply {
                 }
                 crate::sql_write::Outcome::Stopped(stop) => {
                     Reply { native_sql_write_issue: Some(stop), change_outcome_unknown: stop == crate::sql_write::Stop::CommitUnconfirmed, ..Reply::default() }
+                }
+            }
+        }
+        "native-migration-review" | "native-migration-apply" => {
+            let apply = request.operation == "native-migration-apply";
+            match crate::migration::run(apply, &request.source, request.native_migration.as_ref()).await {
+                Ok(receipt) => Reply { native_migration: Some(receipt), ..Reply::default() },
+                Err(crate::migration::Stop::Denied) => Reply { policy_denied: true, error: Some(crate::policy::DENIED.into()), ..Reply::default() },
+                Err(stop) => {
+                    Reply { native_migration_issue: Some(stop), change_outcome_unknown: stop == crate::migration::Stop::CommitUnconfirmed, ..Reply::default() }
                 }
             }
         }

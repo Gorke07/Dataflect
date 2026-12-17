@@ -176,96 +176,96 @@ pub async fn schema_names(source: &Source) -> Result<Vec<String>, SchemaError> {
 /// A snapshot (`catalogSnapshot`), with Go's field order.
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
-    engine: &'static str,
-    tables: Vec<Table>,
+    pub(crate) engine: &'static str,
+    pub(crate) tables: Vec<Table>,
     #[serde(skip_serializing_if = "String::is_empty")]
-    schema_name: String,
+    pub(crate) schema_name: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    namespaces: Vec<String>,
+    pub(crate) namespaces: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    scope_complete: Option<bool>,
+    pub(crate) scope_complete: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    relationships_limited: bool,
+    pub(crate) relationships_limited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    migration_relation_names: Option<Vec<String>>,
+    pub(crate) migration_relation_names: Option<Vec<String>>,
 }
 
-#[derive(Debug, Serialize)]
-struct Table {
-    object: Object,
-    columns: Vec<Column>,
-    facets: BTreeMap<String, String>,
-    foreign_keys: Vec<ForeignKey>,
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Table {
+    pub(crate) object: Object,
+    pub(crate) columns: Vec<Column>,
+    pub(crate) facets: BTreeMap<String, String>,
+    pub(crate) foreign_keys: Vec<ForeignKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    migration_append: Option<AppendProof>,
+    pub(crate) migration_append: Option<AppendProof>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    migration_indexes: Option<IndexesProof>,
+    pub(crate) migration_indexes: Option<IndexesProof>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    limitations: Vec<String>,
+    pub(crate) limitations: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct Column {
-    name: String,
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Column {
+    pub(crate) name: String,
     #[serde(rename = "type")]
-    data_type: String,
-    nullable: bool,
-    default: Option<String>,
-    primary_key: i64,
-    options: String,
+    pub(crate) data_type: String,
+    pub(crate) nullable: bool,
+    pub(crate) default: Option<String>,
+    pub(crate) primary_key: i64,
+    pub(crate) options: String,
 }
 
-#[derive(Debug, Serialize)]
-struct ForeignKey {
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ForeignKey {
     #[serde(skip_serializing_if = "String::is_empty")]
-    name: String,
-    target_schema: String,
-    target_name: String,
-    columns: Vec<ColumnPair>,
-    on_update: String,
-    on_delete: String,
+    pub(crate) name: String,
+    pub(crate) target_schema: String,
+    pub(crate) target_name: String,
+    pub(crate) columns: Vec<ColumnPair>,
+    pub(crate) on_update: String,
+    pub(crate) on_delete: String,
     #[serde(rename = "match")]
-    match_type: String,
+    pub(crate) match_type: String,
 }
 
-#[derive(Debug, Serialize)]
-struct ColumnPair {
-    from: String,
-    to: Option<String>,
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ColumnPair {
+    pub(crate) from: String,
+    pub(crate) to: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-struct AppendProof {
-    structure: String,
-    columns: Vec<AppendColumn>,
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct AppendProof {
+    pub(crate) structure: String,
+    pub(crate) columns: Vec<AppendColumn>,
 }
 
-#[derive(Debug, Serialize)]
-struct AppendColumn {
-    name: String,
-    declaration: String,
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct AppendColumn {
+    pub(crate) name: String,
+    pub(crate) declaration: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    add_type: String,
+    pub(crate) add_type: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    add_default: String,
+    pub(crate) add_default: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    add_default_constraint: String,
+    pub(crate) add_default_constraint: String,
 }
 
-#[derive(Debug, Serialize)]
-struct IndexesProof {
-    structure: String,
-    indexes: Vec<MigrationIndex>,
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct IndexesProof {
+    pub(crate) structure: String,
+    pub(crate) indexes: Vec<MigrationIndex>,
 }
 
-#[derive(Debug, Serialize)]
-struct MigrationIndex {
-    name: String,
-    columns: Vec<String>,
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct MigrationIndex {
+    pub(crate) name: String,
+    pub(crate) columns: Vec<String>,
 }
 
 /// The SHA-256 of a value encoded as Go encodes it, in hex (`migrationHash`).
-fn go_hash<T: Serialize>(value: &T) -> Result<String, SchemaError> {
+pub(crate) fn go_hash<T: Serialize>(value: &T) -> Result<String, SchemaError> {
     let encoded = crate::json::go_encode(value).map_err(|error| SchemaError::new(error.to_string()))?;
     Ok(hex(&Sha256::digest(encoded.as_bytes())))
 }
@@ -299,7 +299,7 @@ pub async fn schema_snapshot(source: &Source, schema: &str) -> Result<Snapshot, 
 }
 
 /// `readNativeSchemaInTx`.
-async fn snapshot_in_transaction(client: &tokio_postgres::Client, schema: &str) -> Result<Snapshot, SchemaError> {
+pub(crate) async fn snapshot_in_transaction(client: &tokio_postgres::Client, schema: &str) -> Result<Snapshot, SchemaError> {
     execute(client, "SET LOCAL search_path TO pg_catalog").await?;
     let namespaces = namespace_names(client).await?;
     if !namespaces.iter().any(|name| name == schema) {
@@ -544,7 +544,7 @@ async fn relation_names(client: &tokio_postgres::Client, schema: &str) -> Result
 }
 
 /// `postgresAppendSignedDefault`: an integer default the migration can add as a literal, or "".
-fn signed_default(expression: &str, add_type: &str) -> String {
+pub(crate) fn signed_default(expression: &str, add_type: &str) -> String {
     let mut value = expression;
     if let Some(quoted) = expression.strip_prefix('\'') {
         let Some((literal, cast)) = quoted.split_once("'::") else { return String::new() };
@@ -564,7 +564,7 @@ fn signed_default(expression: &str, add_type: &str) -> String {
 }
 
 /// `migrationSignedInteger`: a canonical integer that fits the type.
-fn signed_integer(value: &str, add_type: &str) -> bool {
+pub(crate) fn signed_integer(value: &str, add_type: &str) -> bool {
     let bits = match add_type {
         "mysql_tinyint" => 8,
         "pg_smallint" | "mysql_smallint" => 16,
