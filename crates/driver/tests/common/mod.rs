@@ -33,6 +33,8 @@ pub fn go_driver() -> Option<PathBuf> {
 pub struct Outcome {
     pub stdout: String,
     pub code: Option<i32>,
+    /// The exact bytes, for output that is not text.
+    pub raw: Vec<u8>,
 }
 
 /// How long a driver may take to print its first line before the test gives up on it.
@@ -100,7 +102,7 @@ pub fn run_timed(
     let status = child.wait().unwrap();
     let elapsed = started.elapsed();
     let stdout = reader.join().unwrap();
-    (Outcome { stdout: String::from_utf8_lossy(&stdout).into_owned(), code: status.code() }, elapsed)
+    (Outcome { stdout: String::from_utf8_lossy(&stdout).into_owned(), code: status.code(), raw: stdout }, elapsed)
 }
 
 /// The Go reply, after checking that the Rust driver gives the same one. `answer_here` also requires that the Rust

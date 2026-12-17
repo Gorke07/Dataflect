@@ -152,7 +152,7 @@ pub fn format_float(number: f64) -> String {
 
 /// Microseconds since 2000-01-01 00:00:00 UTC as Go's RFC3339Nano in a zone `offset` seconds east of UTC:
 /// fractional seconds without trailing zeros, `Z` for UTC, else the offset in hours and minutes.
-fn rfc3339(micros: i64, offset: i64) -> String {
+pub(crate) fn rfc3339(micros: i64, offset: i64) -> String {
     const UNIX_TO_2000: i64 = 946_684_800;
     let local = i128::from(micros) + i128::from(UNIX_TO_2000 + offset) * 1_000_000;
     let seconds = local.div_euclid(1_000_000);
@@ -183,7 +183,7 @@ fn rfc3339(micros: i64, offset: i64) -> String {
 }
 
 /// The proleptic Gregorian date of a day count from 1970-01-01 (Howard Hinnant's algorithm).
-fn civil_from_days(days: i128) -> (i128, u32, u32) {
+pub(crate) fn civil_from_days(days: i128) -> (i128, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z.rem_euclid(146_097);
@@ -198,7 +198,7 @@ fn civil_from_days(days: i128) -> (i128, u32, u32) {
 
 /// The offset of the driver's local zone, in seconds east of UTC, at an instant given in microseconds since
 /// 2000-01-01 UTC. Go reads the same zone: the app starts the driver without `TZ`, so both use `/etc/localtime`.
-fn local_offset(micros: i64) -> Result<i64, ()> {
+pub(crate) fn local_offset(micros: i64) -> Result<i64, ()> {
     #[cfg(unix)]
     {
         let unix = micros.div_euclid(1_000_000) + 946_684_800;

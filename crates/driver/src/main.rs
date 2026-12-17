@@ -15,6 +15,8 @@ mod data;
 mod data_scan;
 mod delegate;
 mod diagnosis;
+mod export;
+mod go_text;
 mod identity;
 mod issue;
 mod json;
@@ -104,6 +106,13 @@ fn answer(request: &Request) -> ExitCode {
         Ok(runtime) => runtime,
         Err(_) => return ExitCode::FAILURE,
     };
+    // An export writes frames instead of a reply line; a failure is only its exit status.
+    if let Some(format) = request.export_format() {
+        return match runtime.block_on(request.export(format)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let reply = runtime.block_on(request::run(request));
     let Ok(mut line) = json::go_encode(&reply) else { return ExitCode::FAILURE };
     line.push('\n');

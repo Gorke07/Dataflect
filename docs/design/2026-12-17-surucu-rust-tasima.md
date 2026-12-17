@@ -192,6 +192,15 @@ korunuyor.
      `native-data-probe` istenen anahtarların güncel satır sürümünü istek sırasıyla veriyor; olmayan satır `null`.
      Anlık görüntü ile aynı satır yürüyüşünü (`data::walk`) paylaşıyor. Go'nun gevşek çözdüğü istekler (ör. `null`
      alan, eksik imleç) Go'ya bırakılıyor.
+   - **Dışa aktarma** (`export.rs`). `native-export-csv` ve `native-export-jsonl` bir sorguyu (parametreleriyle) ya
+     da bir ilişkiyi (ızgaranın süzgeç, sıralama ve aramasıyla, sayfasız) okuyor ve stdout'a çerçeveli yazıyor:
+     `CYDBEXP1`, en çok 64 KiB'lık uzunluk önekli çerçeveler, sıfır uzunluk ve satır sayısı. Hata yalnızca çıkış kodu
+     1 ve sondaki sayının yokluğu; Go hiçbir ileti yazmıyor. Çerçeve sınırlarının anlamı yok (Go tamponu nerede
+     boşaltırsa orada), test dosyanın kendisini ve sayıyı karşılaştırıyor. Değerler pgx'in database/sql değerleri
+     olarak yazılıyor: tamsayılar sayı, `float4` genişletilmiş `float64`, `date`/`timestamp` UTC, `timestamptz` yerel
+     dilimde, json/jsonb/xml metin, gerisi PostgreSQL'in metni. CSV elektronik tablo korumalı (`'=` öneki), `\r`
+     içeren hücre Go'nun `strconv.Quote` biçiminde; bunun için Go 1.27'nin `IsPrint` tablosu `go_text.rs`'e döküldü.
+     `check-row-edits` Go'da yalnızca MySQL; MySQL diliminde.
 4. PostgreSQL yazma ve inceleme: `apply`, `plan`, `native-sql-write-*`, `native-migration-*`, içe ve dışa aktarma,
    yedek alma ve geri yükleme.
 5. MySQL ve MariaDB için aynı sıra.
@@ -222,11 +231,12 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-query-script` | P M S | P (salt okunur) |
 | `native-data-scan`, `native-data-probe` | P M | P (salt okunur) |
 | `native-data-transfer` | P M | — |
-| `check-row-edits`, `plan`, `apply` | P M | — |
+| `check-row-edits` | M | — |
+| `plan`, `apply` | P M | — |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | — |
 | `native-migration-review`, `native-migration-apply` | P M | — |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | — |
-| `native-export-csv`, `native-export-jsonl` | P M S | — |
+| `native-export-csv`, `native-export-jsonl` | P M S | P (salt okunur) |
 | `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | — |
 | `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |
 | `session-activity` (M), `native-postgres-session-activity` (P) | P M | P (salt okunur) |

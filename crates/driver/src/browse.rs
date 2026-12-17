@@ -251,10 +251,10 @@ fn search_sql(search: &ObjectSearch) -> Result<(String, Vec<String>), Issue> {
 }
 
 /// A browse request after `applyRemoteBrowse`: filters as `contains`, sorts with a direction, a page and a search.
-struct Settings<'a> {
+pub(crate) struct Settings<'a> {
     filters: Vec<(&'a str, &'a str)>,
     sorts: Vec<(&'a str, bool)>,
-    page: u64,
+    pub(crate) page: u64,
     search: &'a str,
 }
 
@@ -262,12 +262,12 @@ fn valid_term(term: &str) -> bool {
     term.len() <= TERM_LIMIT && !term.contains('\0')
 }
 
-fn valid_column(name: &str) -> bool {
+pub(crate) fn valid_column(name: &str) -> bool {
     !name.is_empty() && name.len() <= IDENTIFIER_LIMIT && !name.contains('\0')
 }
 
 /// Check the browse settings before connecting, as the Go driver does.
-fn settings(browse: Option<&Browse>) -> Result<Settings<'_>, Issue> {
+pub(crate) fn settings(browse: Option<&Browse>) -> Result<Settings<'_>, Issue> {
     let Some(browse) = browse else { return Ok(Settings { filters: Vec::new(), sorts: Vec::new(), page: 0, search: "" }) };
     let page = u64::try_from(browse.page).ok().filter(|page| *page <= MAX_PAGE).ok_or(Issue::Failed)?;
     if !valid_term(&browse.search) || browse.filters.len() > FILTER_LIMIT || browse.sorts.len() > SORT_LIMIT {
@@ -342,8 +342,20 @@ fn data_query<'a>(object: &Object, columns: &[(String, i64)], settings: &Setting
         filter.push_str(&format!("({})", matches.join(" OR ")));
     }
     let ordering = if ordering.is_empty() { String::new() } else { format!(" ORDER BY {}", ordering.join(", ")) };
-    let sql = format!("SELECT * FROM {}{filter}{ordering} LIMIT {} OFFSET {}", qualified(object), PAGE_SIZE + 1, settings.page * PAGE_SIZE as u64);
-    Ok((sql, params))
+    Ok((format!("SELECT * FROM {}{filter}{ordering}", qualified(object)), params))
+}
+
+/// The `SELECT` for the rows of `object` that match `settings`, without paging (`dataQuery`).
+pub(crate) async fn relation_select<'a>(client: &tokio_postgres::Client, object: &Object, settings: &Settings<'a>) -> Result<(String, Vec<&'a str>), Issue> {
+    let (rows, _) = text_rows(client, COLUMNS, &[&object.schema, &object.name], usize::MAX).await?;
+    let columns = rows
+        .into_iter()
+        .map(|row| match (row.first(), row.get(4)) {
+            (Some(Some(name)), Some(Some(primary))) => primary.parse().map(|primary| (name.clone(), primary)).map_err(|_| Issue::Failed),
+            _ => Err(Issue::Failed),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    data_query(object, &columns, settings)
 }
 
 /// `requireVisibleCatalogObject`: the object must still be in the object list, with the same kind.
@@ -374,15 +386,8 @@ pub async fn open_object(source: &Source, object: &Object, browse: Option<&Brows
         let client = &session.client;
         client.batch_execute("begin read only").await.map_err(session_issue)?;
         require_visible(client, object).await?;
-        let (rows, _) = text_rows(client, COLUMNS, &[&object.schema, &object.name], usize::MAX).await?;
-        let columns = rows
-            .into_iter()
-            .map(|row| match (row.first(), row.get(4)) {
-                (Some(Some(name)), Some(Some(primary))) => primary.parse().map(|primary| (name.clone(), primary)).map_err(|_| Issue::Failed),
-                _ => Err(Issue::Failed),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let (sql, params) = data_query(object, &columns, &settings)?;
+        let (sql, params) = relation_select(client, object, &settings).await?;
+        let sql = format!("{sql} LIMIT {} OFFSET {}", PAGE_SIZE + 1, settings.page * PAGE_SIZE as u64);
         let params: Vec<Option<&str>> = params.into_iter().map(Some).collect();
         let grid = postgres::collect_grid(client, &sql, &params, PAGE_SIZE, None).await?;
         let _ = client.batch_execute("rollback").await;
@@ -403,7 +408,7 @@ mod tests {
     fn pages_are_ordered_by_sorts_then_the_primary_key() {
         let columns = vec![("id".to_owned(), 2), ("name".to_owned(), 0), ("tenant".to_owned(), 1)];
         let plain = settings(None).unwrap();
-        assert_eq!(data_query(&object(), &columns, &plain).unwrap().0, r#"SELECT * FROM "app"."Or""ders" ORDER BY "tenant", "id" LIMIT 51 OFFSET 0"#);
+        assert_eq!(data_query(&object(), &columns, &plain).unwrap().0, r#"SELECT * FROM "app"."Or""ders" ORDER BY "tenant", "id""#);
         let browse = Browse {
             filters: vec![BrowseFilter { column: "name".into(), value: "ab".into() }],
             sorts: vec![BrowseSort { column: "id".into(), descending: true }],
@@ -413,7 +418,7 @@ mod tests {
         let (sql, params) = data_query(&object(), &columns, &settings(Some(&browse)).unwrap()).unwrap();
         assert_eq!(
             sql,
-            r#"SELECT * FROM "app"."Or""ders" WHERE strpos(lower(CAST("name" AS TEXT)),lower($1))>0 AND (strpos(lower(CAST("id" AS TEXT)),lower($2))>0 OR strpos(lower(CAST("name" AS TEXT)),lower($3))>0 OR strpos(lower(CAST("tenant" AS TEXT)),lower($4))>0) ORDER BY "id" DESC, "tenant" LIMIT 51 OFFSET 100"#
+            r#"SELECT * FROM "app"."Or""ders" WHERE strpos(lower(CAST("name" AS TEXT)),lower($1))>0 AND (strpos(lower(CAST("id" AS TEXT)),lower($2))>0 OR strpos(lower(CAST("name" AS TEXT)),lower($3))>0 OR strpos(lower(CAST("tenant" AS TEXT)),lower($4))>0) ORDER BY "id" DESC, "tenant""#
         );
         assert_eq!(params, ["ab", "x", "x", "x"]);
     }
@@ -455,7 +460,7 @@ mod tests {
         let (sql, params) = data_query(&object(), &columns, &settings).unwrap();
         assert_eq!(params, [literal, "mIx"]);
         assert!(!sql.contains(literal) && sql.matches(" AND ").count() == 1, "{sql}");
-        assert!(sql.contains(r#" ORDER BY "title" ASC, "tag" DESC, "tenant", "id" "#), "{sql}");
+        assert!(sql.ends_with(r#" ORDER BY "title" ASC, "tag" DESC, "tenant", "id""#), "{sql}");
         settings.filters[0].0 = "Title";
         assert!(data_query(&object(), &columns, &settings).is_err());
     }

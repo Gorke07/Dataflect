@@ -32,6 +32,8 @@ pub fn answered_here(operation: &str) -> bool {
             | "native-query-script"
             | "native-data-scan"
             | "native-data-probe"
+            | "native-export-csv"
+            | "native-export-jsonl"
     )
 }
 
@@ -80,7 +82,9 @@ impl Request {
         }
         // A script request is strict at every level in Go (`decodeNativeQueryScript`). Scan and probe requests are
         // looser there; the strict ones, which the editor sends, are answered here and the rest left to Go.
-        if matches!(operation, "native-query-script" | "native-data-scan" | "native-data-probe") && !strict::deep(input) {
+        if matches!(operation, "native-query-script" | "native-data-scan" | "native-data-probe" | "native-export-csv" | "native-export-jsonl")
+            && !strict::deep(input)
+        {
             return None;
         }
         (request.operation == operation && request.covered()).then_some(request)
@@ -92,7 +96,8 @@ impl Request {
         }
         let query = self.operation == "query" || self.operation == "explain";
         let script = self.operation == "native-query-script";
-        if !query && (self.sql_cursor.is_some() || self.sql_span.is_some()) || !query && !script && self.parameters.is_some() {
+        let export = self.export_format().is_some();
+        if !query && (self.sql_cursor.is_some() || self.sql_span.is_some()) || !query && !script && !export && self.parameters.is_some() {
             return false;
         }
         if !script && (self.sql_script.is_some() || self.query_row_limit.is_some() || self.query_timeout_seconds.is_some()) {
@@ -130,6 +135,18 @@ impl Request {
                     && self.object.is_some()
                     && self.native_data_probe.as_ref().is_some_and(crate::data_scan::ProbeInput::decodes)
                     && self.no_other_fields()
+            }
+            // A query with parameters, or a relation with the grid's settings. Go reads an empty parameter object as
+            // an error; that and other odd requests are left to it.
+            "native-export-csv" | "native-export-jsonl" => {
+                self.native_postgres()
+                    && self.schema_name.is_none()
+                    && self.sql_script.is_none()
+                    && match (&self.sql, &self.object) {
+                        (Some(_), None) => self.browse.is_none() && self.parameters.as_ref().is_none_or(|parameters| !parameters.is_empty()),
+                        (None, Some(_)) => self.parameters.is_none(),
+                        _ => false,
+                    }
             }
             "native-data-snapshot" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
@@ -174,6 +191,25 @@ impl Request {
     }
 
     /// No operation fields besides the connection.
+    /// The format of an export request.
+    pub fn export_format(&self) -> Option<crate::export::Format> {
+        match self.operation.as_str() {
+            "native-export-csv" => Some(crate::export::Format::Csv),
+            "native-export-jsonl" => Some(crate::export::Format::Jsonl),
+            _ => None,
+        }
+    }
+
+    /// Run an export request: frames on stdout, or an error.
+    pub async fn export(&self, format: crate::export::Format) -> Result<(), crate::issue::Issue> {
+        let rows = match (&self.sql, &self.object) {
+            (Some(sql), _) => crate::export::Rows::Query { sql, parameters: self.parameters.as_ref() },
+            (None, Some(object)) => crate::export::Rows::Relation { object, browse: self.browse.as_ref() },
+            (None, None) => return Err(crate::issue::Issue::Failed),
+        };
+        crate::export::run(&self.source, format, rows).await
+    }
+
     /// No field but the connection, the object and the operation's own input.
     fn no_other_fields(&self) -> bool {
         self.sql.is_none()

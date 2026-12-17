@@ -1954,3 +1954,174 @@ fn data_scans_and_probes_match_the_go_driver() {
         compare_delegated(&cluster, operation, fields);
     }
 }
+
+/// The file inside an export's frames, and its row count; `None` for an export without a trailer.
+fn deframe(raw: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let rest = raw.strip_prefix(b"dataflect-database-driver native-protocol=32\n".as_slice())?;
+    let mut rest = rest.strip_prefix(b"CYDBEXP1".as_slice())?;
+    let mut file = Vec::new();
+    loop {
+        let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        rest = &rest[4..];
+        if length == 0 {
+            let count = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
+            return (rest.len() == 4).then_some((file, count));
+        }
+        assert!(length <= 64 * 1024);
+        file.extend_from_slice(rest.get(..length)?);
+        rest = &rest[length..];
+    }
+}
+
+/// Run an export through both drivers: the same status, and on success the same file and row count.
+fn compare_export(cluster: &Cluster, user: &str, operation: &str, fields: serde_json::Value, answer_here: bool, env: &[(&str, &str)]) -> Option<(String, u32)> {
+    let go = common::go_driver()?;
+    let mut request = serde_json::json!({
+        "operation": operation,
+        "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+            "user": user, "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        },
+    });
+    for (key, value) in fields.as_object().unwrap() {
+        request[key] = value.clone();
+    }
+    let request = request.to_string();
+    let args = ["--native-protocol=32", operation];
+    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
+    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), answer_here, None, env).0;
+    assert_eq!(have.code, want.code, "{request}");
+    let (want, have) = (deframe(&want.raw), deframe(&have.raw));
+    assert_eq!(have.is_some(), want.is_some(), "{request}");
+    let (want_file, want_count) = want?;
+    let (have_file, have_count) = have.unwrap();
+    assert_eq!(String::from_utf8_lossy(&have_file), String::from_utf8_lossy(&want_file), "{request}");
+    assert_eq!(have_count, want_count, "{request}");
+    Some((String::from_utf8(want_file).unwrap(), want_count))
+}
+
+#[test]
+fn exports_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in [
+        "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+        "CREATE TABLE public.kinds (id int PRIMARY KEY, small smallint, big bigint, num numeric, f4 real, f8 float8, flag bool, \
+         note text, day date, at timestamp, zoned timestamptz, doc jsonb, raw json, x xml, u uuid, span interval, list int[], \
+         addr inet, cash money)",
+        "INSERT INTO public.kinds VALUES \
+         (1, -3, 9007199254740993, -12.50, 0.1, 1e20, true, '=SUM(A1)', '2024-02-29', '2024-02-29 13:14:15.123456', \
+          '2024-02-29 13:14:15.5+03', '{\"a\": \"<b>&\"}', '[1, 2]', '<a>x</a>', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', \
+          '1 day 02:00', '{1,NULL,3}', '10.0.0.1/8', 12.5), \
+         (2, NULL, NULL, 'NaN', 'Infinity', '-1e-7', false, E'line\\r\\nnext', 'infinity', '-infinity', 'infinity', \
+          'null', '\"s\"', NULL, NULL, NULL, '{}', NULL, -3), \
+         (3, 0, 0, '1e5', '-0', 1e21, NULL, E'\\\\back', '0044-03-15 BC', '0001-01-01 00:00:00', '0001-01-01 00:00:00+00', \
+          NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), \
+         (4, 1, 1, '-7', NULL, NULL, NULL, '', '10000-01-01', '1999-12-31 23:59:59', '2000-01-01 00:00:00+00', \
+          NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), \
+         (5, 2, 2, '0.000', NULL, NULL, NULL, E' \\u200b-lead, \"q\"', '1999-01-01', '0044-03-15 12:00 BC', '1900-06-01 12:00+00', \
+          NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+        "CREATE TABLE public.blobs (id int PRIMARY KEY, b bytea)",
+        "INSERT INTO public.blobs VALUES (1, '\\x00ff10'), (2, ''), (3, NULL)",
+        "CREATE VIEW public.kinds_view AS SELECT id, note FROM public.kinds",
+        "CREATE MATERIALIZED VIEW public.kinds_mv AS SELECT id, num FROM public.kinds",
+        "CREATE TABLE public.\"=odd\" (\"=name\" text, \" spaced\" int, \"dup\" int)",
+        "INSERT INTO public.\"=odd\" VALUES ('@a', 1, 2)",
+        "CREATE TABLE public.secret (a int)",
+        "GRANT SELECT ON public.kinds TO reader",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let table = |name: &str, kind: &str| serde_json::json!({"schema": "public", "name": name, "kind": kind});
+    let both = |fields: serde_json::Value| {
+        let csv = compare_export(&cluster, "postgres", "native-export-csv", fields.clone(), true, &[]);
+        let jsonl = compare_export(&cluster, "postgres", "native-export-jsonl", fields, true, &[]);
+        (csv, jsonl)
+    };
+    // Every type, both ways; NaN numeric and infinite floats cannot be JSON, bytea cannot be CSV.
+    let (csv, jsonl) = both(serde_json::json!({"object": table("kinds", "table")}));
+    assert_eq!(csv.expect("the kinds table as CSV").1, 5);
+    assert!(jsonl.is_none());
+    let (csv, jsonl) = both(serde_json::json!({"sql": "SELECT * FROM public.kinds WHERE id <> 2 ORDER BY id"}));
+    assert!(csv.is_some() && jsonl.is_none());
+    let (_, jsonl) = both(serde_json::json!({"sql": "SELECT * FROM public.kinds WHERE id = 1"}));
+    assert_eq!(jsonl.unwrap().1, 1);
+    let (csv, jsonl) = both(serde_json::json!({"object": table("blobs", "table")}));
+    assert!(csv.is_none() && jsonl.unwrap().0.contains("$binary"));
+    // The local zone of the driver shapes timestamptz values.
+    for zone in ["Asia/Kolkata", "America/St_Johns", "UTC"] {
+        for operation in ["native-export-csv", "native-export-jsonl"] {
+            compare_export(&cluster, "postgres", operation, serde_json::json!({"sql": "SELECT zoned FROM public.kinds WHERE id <> 2"}), true, &[("TZ", zone)]);
+        }
+    }
+    // Relations with the grid's settings, other kinds, odd names, and refusals.
+    for fields in [
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [{"column": "note", "value": "e"}], "sorts": [{"column": "big", "descending": true}], "page": 0, "search": ""}}),
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [], "sorts": [], "page": 0, "search": "2"}}),
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [], "sorts": [], "page": 1, "search": ""}}),
+        serde_json::json!({"object": table("kinds", "table"), "browse": {"filters": [{"column": "missing", "value": "e"}], "sorts": [], "page": 0, "search": ""}}),
+        serde_json::json!({"object": table("kinds_view", "view")}),
+        serde_json::json!({"object": table("kinds_mv", "materialized view")}),
+        serde_json::json!({"object": table("kinds_view", "table")}),
+        serde_json::json!({"object": table("missing", "table")}),
+        serde_json::json!({"object": table("kinds", "sequence")}),
+        serde_json::json!({"object": table("=odd", "table")}),
+        serde_json::json!({"sql": "SELECT 1 AS a, 2 AS a"}),
+        serde_json::json!({"sql": "SELECT '=1' AS \"=x\", '-2'::numeric AS n, '-x'::numeric AS bad"}),
+        serde_json::json!({"sql": "SELECT x FROM generate_series(1, 100000) x"}),
+        serde_json::json!({"sql": "SELECT x FROM generate_series(1, 100001) x"}),
+        serde_json::json!({"sql": "SELECT repeat('a', 70000) AS long, 'tail' AS t"}),
+        serde_json::json!({"sql": "SELECT 1 WHERE false"}),
+        serde_json::json!({"sql": "DELETE FROM public.kinds"}),
+        serde_json::json!({"sql": "SELECT 1; SELECT 2"}),
+        serde_json::json!({"sql": "   "}),
+        serde_json::json!({"sql": "SELECT {{n}}::int + 1 AS n"}),
+        serde_json::json!({"sql": "SELECT {{n}}::int + 1 AS n", "parameters": {"n": {"kind": "integer", "text": "41"}}}),
+        serde_json::json!({"sql": "SELECT {{t}} AS t", "parameters": {"t": {"kind": "text", "text": "=hi"}}}),
+        serde_json::json!({"sql": "SELECT 1 AS n", "parameters": {"n": {"kind": "integer", "text": "41"}}}),
+        serde_json::json!({"sql": "SELECT 1/0 AS boom"}),
+    ] {
+        both(fields);
+    }
+    let (csv, _) = both(serde_json::json!({"sql": "SELECT x FROM generate_series(1, 100000) x"}));
+    assert_eq!(csv.unwrap().1, 100_000);
+    // Another user, a closed port, and requests left to the Go build.
+    for operation in ["native-export-csv", "native-export-jsonl"] {
+        compare_export(&cluster, "reader", operation, serde_json::json!({"object": table("kinds", "table")}), true, &[]);
+        compare_export(&cluster, "reader", operation, serde_json::json!({"object": table("secret", "table")}), true, &[]);
+        compare_export(&cluster, "reader", operation, serde_json::json!({"sql": "SELECT * FROM public.secret"}), true, &[]);
+        for fields in [
+            serde_json::json!({"sql": "SELECT 1", "parameters": {}}),
+            serde_json::json!({"sql": "SELECT 1", "object": table("kinds", "table")}),
+            serde_json::json!({"sql": "SELECT 1", "browse": {"filters": [], "sorts": [], "page": 0, "search": ""}}),
+            serde_json::json!({"object": table("kinds", "table"), "parameters": {"n": {"kind": "integer", "text": "1"}}}),
+            serde_json::json!({"sql": null, "object": table("kinds", "table")}),
+            serde_json::json!({}),
+        ] {
+            compare_export(&cluster, "postgres", operation, fields, false, &[]);
+        }
+    }
+    let mut closed = serde_json::json!({"sql": "SELECT 1"});
+    closed["source"] = serde_json::json!({"engine": "postgres", "host": "127.0.0.1", "port": 1, "database": "app", "user": "postgres",
+        "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca")});
+    compare_export(&cluster, "postgres", "native-export-csv", closed, true, &[]);
+}
+
+#[test]
+fn sigterm_stops_an_export_on_the_server_as_in_go() {
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(go) = common::go_driver() else { return };
+    let request = serde_json::json!({"operation": "native-export-jsonl", "source": {
+        "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+        "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+    }, "sql": "SELECT x, pg_sleep(CASE WHEN x = 2 THEN 8 ELSE 0 END) FROM generate_series(1, 3) x"})
+    .to_string();
+    let args = ["--native-protocol=32", "native-export-jsonl"];
+    let delay = Some(std::time::Duration::from_millis(1500));
+    let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &[]);
+    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &[]);
+    assert_eq!((have.code, want.code), (Some(1), Some(1)));
+    assert!(deframe(&have.raw).is_none() && deframe(&want.raw).is_none());
+    assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
+    let log = cluster.log();
+    assert_eq!(log.matches("canceling statement due to user request").count(), 2, "{log}");
+}

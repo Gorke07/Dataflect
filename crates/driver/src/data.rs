@@ -142,7 +142,7 @@ fn display(text: &str) -> Value {
 }
 
 /// Go's `strconv.FormatFloat(n, 'g', -1, 64)`: the shortest digits, with an exponent below 1e-4 or from 1e6 on.
-fn format_g(number: f64) -> String {
+pub(crate) fn format_g(number: f64) -> String {
     let scientific = format!("{number:e}");
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
@@ -178,7 +178,7 @@ fn decimal_identity(input: &str) -> Option<String> {
 }
 
 /// A JSON number as `encoding/json` accepts one for `json.Number`.
-fn json_number(text: &str) -> bool {
+pub(crate) fn json_number(text: &str) -> bool {
     let rest = text.strip_prefix('-').unwrap_or(text);
     let (int, rest) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len()));
     if int.is_empty() || (int.len() > 1 && int.starts_with('0')) {
