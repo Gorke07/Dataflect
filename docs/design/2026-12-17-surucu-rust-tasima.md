@@ -218,14 +218,18 @@ korunuyor.
      onaylıyor. Onay sırasındaki hata ya da kesinti `change_outcome_unknown` ve "The database did not confirm
      commit: …". Go gibi doğrudan yazılabilir bağlantıda SIGTERM dinlenmiyor (süreç ölüyor, sunucu geri alıyor),
      zaman aşımında istek iptal edilmiyor, bağlantı kapatılıyor; SSH üzerinden SIGTERM dinleniyor. Yalnızca
-     `write_environment` taşıyan istekler (uygulama hep gönderiyor) burada; ortamsız eski istekler ve uç nokta
-     sınıflandıran bir politika altındaki `apply` Go'ya gidiyor (karar ayrıştırmada, sunucuya dokunmadan). Canlı
+     `write_environment` taşıyan istekler (uygulama hep gönderiyor) burada; ortamsız eski istekler Go'ya gidiyor. Canlı
      test her durumu iki sürücüde aynı şablondan kopyalanan veritabanında çalıştırıp yanıtı ve `pg_dump` çıktısını
      karşılaştırıyor: 32 plan, 16 uygulama (ertelenmiş benzersizlik ihlaliyle onay hatası dahil), politika
      retleri, ek politikalar, ASCII dışı ve denetim karakterli ad ve değerler (özet baytları), kilit zaman aşımı,
      doğrudan bağlantıda SIGTERM, SSH üzerinden uygulama ve SSH üzerinden güncelleme ya da onay sırasında SIGTERM
-     (ikincisi `change_outcome_unknown`). Uç nokta sınıflandıran politika altında plan da Go'ya gidiyor; böylece
-     inceleme ile uygulama hiç iki sürücüye bölünmüyor.
+     (ikincisi `change_outcome_unknown`). Uç nokta sınıflandıran politika altında (`protectClassifiedRowEdits`)
+     uygulama tabloyu içe aktarma gibi kilitliyor; desteklenmeyen tür ya da güvensiz operatör, başka tabloya basamaklanan
+     silme, üretilmiş sütun ve basamaklı yabancı anahtarın başvurduğu sütunun güncellenmesi reddediliyor. MySQL'de
+     silme Oracle MySQL'de InnoDB sözlüğünden gelen yabancı anahtar olmadığıyla, yazmadan önce ve sonra kanıtlanıyor
+     (MariaDB'de reddediliyor); güncellemede dizinli ve `ON UPDATE` sütunları korunuyor. Onaydan önce politika yeniden
+     okunuyor; işlem sırasında sınıflandırmaya başlayan politika reddediyor. Canlı testler bunları (MySQL incelenen SQL
+     yazmaları dahil) iki sürücüde karşılaştırıyor.
    - **İncelenen SQL yazma** (`sql_write.rs`, `import_values.rs`). Tek bir `INSERT`, `UPDATE` ya da `DELETE` küçük
      bir dilde ayrıştırılıyor (Go'nun belirteç sınırları, ayrılmış sözcükleri ve sayı dilbilgisiyle), `{{ad}}`
      parametreleri bağlanıyor, değerler hedef sütunun türüne göre denetlenip metin olarak gönderiliyor: tamsayı
@@ -303,7 +307,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-data-transfer` | P M | P, M |
 | `check-row-edits` | M | M (salt okunur, `native_review`) |
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı), M (yazılabilir, `native_review`) |
-| `native-sql-write-review`, `native-sql-write-apply` | P M | P, M (sınıflandıran politika yokken) |
+| `native-sql-write-review`, `native-sql-write-apply` | P M | P, M |
 | `native-migration-review`, `native-migration-apply` | P M | P, M (doğrudan bağlantılar) |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P, M |
 | `native-export-csv`, `native-export-jsonl` | P M S | P, M (salt okunur) |

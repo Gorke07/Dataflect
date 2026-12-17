@@ -706,13 +706,13 @@ fn check(
 
 /// `checkDatabaseWritePolicy` for an apply: unreadable policy files, or a policy that does not allow this connection
 /// in this environment, deny it.
-pub(crate) fn policy_allows(source: &Source, environment: &str) -> Result<(), Stop> {
+pub(crate) fn policy_allows(source: &Source, environment: &str) -> Result<bool, Stop> {
     let policy = crate::policy::current().map_err(|_| Stop::Denied)?;
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
     if !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment) {
         return Err(Stop::Denied);
     }
-    Ok(())
+    Ok(policy.classified())
 }
 
 /// A review or apply.
@@ -897,7 +897,7 @@ async fn guard_effects(client: &tokio_postgres::Client, statement: &Statement, f
 }
 
 /// `nativeDataProtectedColumns` for PostgreSQL: referenced columns whose change could cascade or reset another table.
-async fn protected_columns(client: &tokio_postgres::Client, object: &Object) -> Option<Vec<String>> {
+pub(crate) async fn protected_columns(client: &tokio_postgres::Client, object: &Object) -> Option<Vec<String>> {
     let rows = client
         .query(
             "SELECT DISTINCT a.attname

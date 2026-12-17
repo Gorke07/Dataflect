@@ -117,7 +117,12 @@ async fn transaction(
     conn.exec("SET SESSION foreign_key_checks=1, unique_checks=1").await.map_err(failed)?;
     conn.exec("SET SESSION sql_mode = CONCAT_WS(',',NULLIF(@@session.sql_mode,''),'STRICT_ALL_TABLES'), sql_notes = 1").await.map_err(failed)?;
     conn.exec("SET SESSION sql_mode=CONCAT_WS(',',NULLIF(@@session.sql_mode,''),'NO_AUTO_VALUE_ON_ZERO')").await.map_err(failed)?;
-    policy_allows(source, &input.environment)?;
+    let classified = policy_allows(source, &input.environment)?;
+    // Classified deletes prove the absence of inbound foreign-key actions under the write transaction.
+    let proven_delete = classified && statement.action == "delete";
+    if proven_delete && !crate::mysql_data::classified_delete_proven(conn, object).await {
+        return Err(Stop::Denied);
+    }
     let mut prepared = conn.prepare(&compiled.statement).await.map_err(|_| Stop::TargetUnavailable)?;
     let written = match conn.execute(&mut prepared, &typed(&compiled.args)).await {
         Ok(rows) => rows.close().await,
@@ -134,8 +139,13 @@ async fn transaction(
         return Err(Stop::Conflict);
     }
     closed.map_err(|_| Stop::Failed)?;
-    // `enforceClassifiedDatabaseCommit`: the policy is read once more before the commit.
-    policy_allows(source, &input.environment)?;
+    if proven_delete && !crate::mysql_data::classified_delete_proven(conn, object).await {
+        return Err(Stop::Denied);
+    }
+    // `enforceClassifiedDatabaseCommit`: the policy is read once more; a delete it newly classifies was not proven.
+    if policy_allows(source, &input.environment)? && !classified && statement.action == "delete" {
+        return Err(Stop::Denied);
+    }
     committing.set(true);
     match conn.exec("COMMIT").await {
         Ok(()) => {

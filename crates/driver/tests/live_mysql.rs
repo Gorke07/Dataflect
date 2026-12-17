@@ -1571,15 +1571,20 @@ fn compare_apply(server: &Server, request: &serde_json::Value) -> Option<serde_j
 
 /// A write through each driver after `reset`: the same reply and the same `dump` after it.
 fn compare_write(server: &Server, operation: &str, request: &serde_json::Value, reset: &str, dump: &str) -> Option<serde_json::Value> {
+    compare_write_in(server, operation, request, reset, dump, &[])
+}
+
+/// `compare_write` with `env` set for both drivers.
+fn compare_write_in(server: &Server, operation: &str, request: &serde_json::Value, reset: &str, dump: &str, env: &[(&str, &str)]) -> Option<serde_json::Value> {
     let go = common::go_driver()?;
     let (args, request) = (["--native-protocol=32", operation], request.to_string());
     server.sql(reset);
-    let want = common::run(&go, &args, request.as_bytes(), false);
+    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
     let want_rows = server.sql(dump);
     server.sql(reset);
-    let have = common::run(&common::rust_driver(), &args, request.as_bytes(), true);
+    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, env).0;
     let have_rows = server.sql(dump);
-    assert_eq!(have, want, "{request}");
+    assert_eq!((have.code, &have.stdout), (want.code, &want.stdout), "{request}");
     assert_eq!(have_rows, want_rows, "{request}");
     Some(reply(&want.stdout))
 }
@@ -2636,4 +2641,85 @@ fn recovery_tool_reports_match_the_go_driver() {
         assert_eq!((have.code, &have.raw), (want.code, &want.raw), "{args:?}");
         eprintln!("{args:?}: {:?} {}", want.code, want.stdout);
     }
+}
+
+const CLASSIFIED_RESET: &str = "
+    DELETE FROM app.kids; DELETE FROM app.parents;
+    INSERT INTO app.parents VALUES (1, 10, 'a'), (2, 20, 'b'); INSERT INTO app.kids VALUES (1, 10), (2, NULL);
+    DELETE FROM app.people; INSERT INTO app.people (id, name, note, score) VALUES (1, 'a', NULL, 1.50), (2, 'b', 'é<&>', -3.25)";
+
+const CLASSIFIED_DUMP: &str = "SELECT * FROM app.parents ORDER BY id; SELECT * FROM app.kids ORDER BY id; SELECT * FROM app.people ORDER BY id";
+
+/// Staged edits and SQL writes under a policy that classifies the endpoint: Oracle MySQL proves a delete has no
+/// inbound foreign key, MariaDB cannot, and no update may set an indexed or generated column.
+fn classified_writes_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    server.sql(EDIT_FIXTURE);
+    server.sql(
+        "CREATE TABLE app.parents (id int PRIMARY KEY, code int NOT NULL UNIQUE, label varchar(10));
+         CREATE TABLE app.kids (id int PRIMARY KEY, parent_code int, FOREIGN KEY (parent_code) REFERENCES app.parents (code) ON UPDATE CASCADE ON DELETE CASCADE);
+         GRANT PROCESS ON *.* TO 'app'@'%'",
+    );
+    server.sql(CLASSIFIED_RESET);
+    let dir = tempfile::tempdir().unwrap();
+    let policy = dir.path().join("classified.json");
+    std::fs::write(
+        &policy,
+        format!(
+            r#"{{"version":2,"allowed_write_environments":["development"],"endpoints":[{{"engine":"mysql","host":"127.0.0.1","port":{},"database":"app","environment":"development"}}]}}"#,
+            server.port
+        ),
+    )
+    .unwrap();
+    let env = [("DATAFLECT_DATABASE_POLICY", policy.to_str().unwrap())];
+    let table = |name: &str| serde_json::json!({"schema": "app", "name": name, "kind": "table"});
+    let text = |value: &str| serde_json::json!({"kind": "text", "text": value});
+    let update = |column: &str, original: serde_json::Value, replacement: &str| serde_json::json!({"kind": "update", "column": column, "original": original, "replacement": text(replacement)});
+    let delete = |original: serde_json::Value| serde_json::json!({"kind": "delete", "column": "", "original": original});
+    let mysql = flavor == Flavor::MySql;
+    let edits = [
+        ("parents", serde_json::json!([update("label", serde_json::json!({"id": text("1"), "label": text("a")}), "z")]), true),
+        ("parents", serde_json::json!([update("code", serde_json::json!({"id": text("1"), "code": text("10")}), "11")]), false),
+        ("parents", serde_json::json!([delete(serde_json::json!({"id": text("2"), "code": text("20"), "label": text("b")}))]), false),
+        ("kids", serde_json::json!([delete(serde_json::json!({"id": text("2"), "parent_code": {"kind": "null", "text": ""}}))]), mysql),
+        ("people", serde_json::json!([update("name", serde_json::json!({"id": text("1"), "name": text("a")}), "z")]), false),
+    ];
+    for (name, changes, applied) in &edits {
+        server.sql(CLASSIFIED_RESET);
+        let plan = edit_request(&server, "plan", serde_json::json!({"object": table(name), "changes": changes}));
+        let digest = same_reply("plan", plan).unwrap()["change_digest"].clone();
+        let request = edit_request(&server, "apply", serde_json::json!({"object": table(name), "changes": changes, "reviewed_change_digest": digest}));
+        let answer = compare_write_in(&server, "apply", &request, CLASSIFIED_RESET, CLASSIFIED_DUMP, &env).unwrap();
+        eprintln!("classified edit {changes}: {answer}");
+        assert_eq!(answer == serde_json::json!({}), *applied, "{changes}: {answer}");
+    }
+    let writes = [
+        ("UPDATE app.parents SET label = 'z' WHERE id = 1", true),
+        ("DELETE FROM app.parents WHERE id = 2", false),
+        ("DELETE FROM app.kids WHERE id = 2", mysql),
+        ("INSERT INTO app.kids (id, parent_code) VALUES (3, 20)", true),
+    ];
+    for (sql, applied) in writes {
+        server.sql(CLASSIFIED_RESET);
+        let review = same_reply("native-sql-write-review", sql_write_request(&server, false, sql, serde_json::json!({}))).unwrap();
+        let digest = review["native_sql_write"]["digest"].clone();
+        let extra = serde_json::json!({"native_sql_write": {"environment": "development", "digest": digest}});
+        let request = sql_write_request(&server, true, sql, extra);
+        let answer = compare_write_in(&server, "native-sql-write-apply", &request, CLASSIFIED_RESET, CLASSIFIED_DUMP, &env).unwrap();
+        eprintln!("classified write {sql}: {answer}");
+        assert_eq!(answer["native_sql_write"]["rows"] == 1, applied, "{sql}: {answer}");
+    }
+}
+
+#[test]
+fn mysql_classified_writes_match_the_go_driver() {
+    classified_writes_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_classified_writes_match_the_go_driver() {
+    classified_writes_match(Flavor::MariaDb);
 }

@@ -121,7 +121,10 @@ async fn apply_changes(
     conn.exec("SET SESSION foreign_key_checks=1, unique_checks=1").await?;
     // `enableStrictMySQLWrites`: keep the session's other modes and count notes as warnings.
     conn.exec("SET SESSION sql_mode = CONCAT_WS(',',NULLIF(@@session.sql_mode,''),'STRICT_ALL_TABLES'), sql_notes = 1").await?;
-    crate::changes::policy_allows(source, review)?;
+    let classified = crate::changes::policy_allows(source, review)?;
+    if classified {
+        protect_classified(conn, object, changes).await?;
+    }
     for update in &plan.updates {
         if let Some(guard) = &update.guard {
             verify_guard(conn, guard).await?;
@@ -135,10 +138,38 @@ async fn apply_changes(
             return Err(error("MySQL reported a warning while applying a reviewed value. The transaction was rolled back."));
         }
     }
-    // `enforceClassifiedDatabaseCommit`: the policy is read once more before the commit.
-    crate::changes::policy_allows(source, review)?;
+    if classified && crate::changes::edited(changes).1 && !crate::mysql_data::classified_delete_proven(conn, object).await {
+        return Err(WriteError::denied());
+    }
+    // `enforceClassifiedDatabaseCommit`: the policy is read once more, and may not have started classifying.
+    if crate::changes::policy_allows(source, review)? && !classified {
+        return Err(WriteError::denied());
+    }
     committing.set(true);
     conn.exec("COMMIT").await?;
+    Ok(())
+}
+
+/// `protectClassifiedRowEdits` for MySQL: under a classifying policy a delete must be proven free of inbound foreign
+/// keys, and no update may set a generated column, an indexed column or any column of a table with `ON UPDATE`.
+async fn protect_classified(conn: &mut Conn, object: &Object, changes: &[Change]) -> Result<(), WriteError> {
+    let (updated, deletes) = crate::changes::edited(changes);
+    if deletes && !crate::mysql_data::classified_delete_proven(conn, object).await {
+        return Err(WriteError::denied());
+    }
+    if updated.is_empty() {
+        return Ok(());
+    }
+    let fields = columns(conn, object).await.map_err(|_| WriteError::denied())?;
+    if fields.iter().any(|field| field.Generated) {
+        return Err(WriteError::denied());
+    }
+    let projection: Vec<crate::data::DataColumn> =
+        fields.iter().map(|field| crate::data::DataColumn { name: field.Name.clone(), data_type: String::new(), kind: "", primary_key: 0 }).collect();
+    let protected = crate::mysql_sql_write::protected_columns(conn, object, &projection).await.map_err(|_| WriteError::denied())?;
+    if updated.iter().any(|name| protected.contains(*name)) {
+        return Err(WriteError::denied());
+    }
     Ok(())
 }
 

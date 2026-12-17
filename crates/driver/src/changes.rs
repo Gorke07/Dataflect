@@ -160,7 +160,7 @@ impl WriteError {
         Self { error: SchemaError::new(text), denied: false, outcome_unknown: false }
     }
 
-    fn denied() -> Self {
+    pub(crate) fn denied() -> Self {
         Self { denied: true, ..Self::text(crate::policy::DENIED) }
     }
 }
@@ -201,19 +201,45 @@ fn preflight(source: &Source, environment: &str, apply: bool, digest: Option<&st
     Ok(())
 }
 
-/// `checkDatabaseWritePolicy` for an apply. A classified policy never reaches this module.
-pub(crate) fn policy_allows(source: &Source, environment: &str) -> Result<(), WriteError> {
+/// `checkDatabaseWritePolicy` for an apply: whether the policy classifies endpoints, or a denial.
+pub(crate) fn policy_allows(source: &Source, environment: &str) -> Result<bool, WriteError> {
     let policy = crate::policy::current().map_err(|_| WriteError::denied())?;
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
-    if policy.classified() || !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment) {
+    if !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment) {
+        return Err(WriteError::denied());
+    }
+    Ok(policy.classified())
+}
+
+/// The columns the edits update, and whether any edit deletes a row.
+pub(crate) fn edited(changes: &[Change]) -> (Vec<&str>, bool) {
+    let updated = changes.iter().filter(|change| matches!(change.kind.as_str(), "" | "update")).map(|change| change.column.as_str()).collect();
+    (updated, changes.iter().any(|change| change.kind == "delete"))
+}
+
+/// `protectClassifiedRowEdits` for PostgreSQL: under a classifying policy the table is locked as an import locks it,
+/// must hold only supported types and no unsafe operators, a delete must not cascade into another table, and no
+/// update may set a generated column or one a cascading foreign key references.
+async fn protect_classified(client: &tokio_postgres::Client, object: &Object, changes: &[Change]) -> Result<(), WriteError> {
+    let (_, fields) = crate::import::lock_target(client, object, true).await.map_err(|_| WriteError::denied())?;
+    if !crate::import::classified_target_safe(client, object, &fields).await {
+        return Err(WriteError::denied());
+    }
+    let (updated, deletes) = edited(changes);
+    if deletes && crate::data::mutating_delete_cascades(client, object).await {
+        return Err(WriteError::denied());
+    }
+    if updated.is_empty() {
+        return Ok(());
+    }
+    if fields.iter().any(|field| field.Generated) {
+        return Err(WriteError::denied());
+    }
+    let protected = crate::sql_write::protected_columns(client, object).await.ok_or_else(WriteError::denied)?;
+    if updated.iter().any(|name| protected.iter().any(|field| field == name)) {
         return Err(WriteError::denied());
     }
     Ok(())
-}
-
-/// Whether an apply under the current policy needs the classified checks, which are still in the Go build.
-pub fn classified_policy() -> bool {
-    crate::policy::current().is_ok_and(|policy| policy.classified())
 }
 
 /// `plan` or `apply` as the request names it: a plan for a review, nothing for an applied batch.
@@ -296,7 +322,10 @@ async fn apply_changes(
     if digest != plan.digest {
         return Err(WriteError::text("The staged plan changed after review. Review it again before applying."));
     }
-    policy_allows(source, environment)?;
+    let classified = policy_allows(source, environment)?;
+    if classified {
+        protect_classified(client, object, changes).await?;
+    }
     for update in &plan.updates {
         if let Some(guard) = &update.guard {
             verify_guard(client, guard).await?;
@@ -305,8 +334,10 @@ async fn apply_changes(
             return Err(conflict());
         }
     }
-    // `enforceClassifiedDatabaseCommit`: the policy is read once more before the commit.
-    policy_allows(source, environment)?;
+    // `enforceClassifiedDatabaseCommit`: the policy is read once more, and may not have started classifying.
+    if policy_allows(source, environment)? && !classified {
+        return Err(WriteError::denied());
+    }
     committing.set(true);
     client.batch_execute("COMMIT").await.map_err(server)
 }

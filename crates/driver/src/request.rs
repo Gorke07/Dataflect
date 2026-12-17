@@ -193,7 +193,6 @@ impl Request {
                     && self.object.is_some()
                     && self.changes.is_some()
                     && self.no_other_fields()
-                    && !crate::changes::classified_policy()
             }
             "check-row-edits" => {
                 self.source.engine == "mysql"
@@ -204,8 +203,7 @@ impl Request {
                     && self.no_other_fields()
             }
             // Staged edits to a writable PostgreSQL connection in a reviewed environment. Requests without an
-            // environment, and every plan and apply under a policy that classifies endpoints, stay with the Go build, so
-            // a review and its apply are never split between the two drivers.
+            // environment stay with the Go build.
             "plan" | "apply" => {
                 self.source.engine == "postgres"
                     && !self.source.read_only
@@ -214,13 +212,10 @@ impl Request {
                     && self.changes.is_some()
                     && self.write_environment.is_some()
                     && self.no_other_fields()
-                    && !crate::changes::classified_policy()
             }
-            // A reviewed SQL write on PostgreSQL. Parameters Go refuses while decoding (none, too many or badly named)
-            // are left to it.
-            // MySQL under a policy that classifies endpoints needs delete checks that are still in the Go build.
+            // A reviewed SQL write. Parameters Go refuses while decoding (none, too many or badly named) are left to it.
             "native-sql-write-review" | "native-sql-write-apply" => {
-                (self.source.engine == "postgres" || self.source.engine == "mysql" && !crate::changes::classified_policy())
+                matches!(self.source.engine.as_str(), "postgres" | "mysql")
                     && self.source.direct_tls()
                     && self.browse.is_none()
                     && self.schema_name.is_none()

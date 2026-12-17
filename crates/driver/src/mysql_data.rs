@@ -262,6 +262,12 @@ pub(crate) async fn delete_topology_lock_supported(conn: &mut Conn) -> bool {
     crate::mysql::server_flavor(version, comment) == Some("mysql")
 }
 
+/// `proveClassifiedMySQLDelete`: Oracle MySQL, which fences inbound foreign-key definitions under the write lock,
+/// and no foreign key in any database referencing the table.
+pub(crate) async fn classified_delete_proven(conn: &mut Conn, object: &Object) -> bool {
+    delete_topology_lock_supported(conn).await && matches!(has_inbound_foreign_key(conn, object).await, Ok(false))
+}
+
 /// Whether a dictionary name is plain ASCII the InnoDB dictionary spells as-is (`portableMySQLDictionaryIdentifier`).
 fn portable_identifier(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
