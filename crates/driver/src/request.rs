@@ -211,20 +211,21 @@ mod tests {
         assert!(request(&format!(r#"{{"operation":"verify-profile",{SOURCE}}}"#)).is_some());
         // The command line and the request must name the same operation.
         assert!(Request::parse("objects", format!(r#"{{"operation":"verify-profile",{SOURCE}}}"#).as_bytes()).is_none());
-        // Unknown fields, trailing data, other engines, writable or SSH connections and client certificates go to Go.
+        // Unknown fields, trailing data, other engines, writable or SSH connections go to Go; client certificates stay.
         assert!(request(&format!(r#"{{"operation":"verify-profile",{SOURCE},"sql":"x"}}"#)).is_none());
         assert!(request(&format!(r#"{{"operation":"verify-profile",{SOURCE}}} x"#)).is_none());
         for (from, to) in [
             ("postgres", "mysql"),
             ("\"read_only\":true", "\"read_only\":false"),
             ("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""),
-            ("\"read_only\":true", "\"read_only\":true,\"client_certificate_pem\":\"x\""),
             ("\"read_only\":true", "\"read_only\":true,\"local_plaintext\":true"),
             ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"+00:00\""),
             ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":null"),
         ] {
             assert!(request(&format!(r#"{{"operation":"verify-profile",{}}}"#, SOURCE.replace(from, to))).is_none(), "{to}");
         }
+        let identity = SOURCE.replace("\"read_only\":true", "\"read_only\":true,\"client_certificate_pem\":\"x\"");
+        assert!(request(&format!(r#"{{"operation":"verify-profile",{identity}}}"#)).is_some());
     }
 
     #[test]

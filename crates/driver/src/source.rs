@@ -22,9 +22,9 @@ pub struct Source {
     #[serde(default)]
     pub ca_certificate_pem: Option<String>,
     #[serde(default)]
-    client_certificate_pem: Option<String>,
+    pub client_certificate_pem: Option<String>,
     #[serde(default)]
-    client_private_key_pem: Option<String>,
+    pub client_private_key_pem: Option<String>,
     #[serde(default)]
     ssh_bastion: Option<String>,
     /// Present at all, even as `null`: Go rejects a `null` here, and any value outside MySQL.
@@ -45,15 +45,15 @@ fn set(value: &Option<String>) -> bool {
 }
 
 impl Source {
-    /// A TLS connection straight to the server, without a client certificate or an SSH hop: the connection kind the
-    /// Rust driver answers so far.
+    /// A TLS connection straight to the server, with or without a client certificate, but without an SSH hop: the
+    /// connection kind the Rust driver answers so far.
     pub fn direct_tls(&self) -> bool {
-        !set(&self.client_certificate_pem)
-            && !set(&self.client_private_key_pem)
-            && !set(&self.ssh_bastion)
-            && !self.mysql_session_time_zone
-            && !set(&self.path)
-            && self.local_plaintext != Some(true)
+        !set(&self.ssh_bastion) && !self.mysql_session_time_zone && !set(&self.path) && self.local_plaintext != Some(true)
+    }
+
+    /// Whether the connection names a client certificate or key: Go then requires both, and presents them.
+    pub fn has_client_identity(&self) -> bool {
+        set(&self.client_certificate_pem) || set(&self.client_private_key_pem)
     }
 
     /// The CA bundle, when one is set.

@@ -13,6 +13,7 @@ mod browse;
 mod catalog_sql;
 mod data;
 mod delegate;
+mod identity;
 mod issue;
 mod json;
 mod postgres;

@@ -88,6 +88,37 @@ fn certificates(dir: &Path) {
     }
 }
 
+/// Client certificates: `client` for `certuser` from the test CA, and `stranger` for `certuser` from the other CA.
+fn client_certificates(dir: &Path) {
+    std::fs::write(dir.join("client.ext"), "basicConstraints=CA:FALSE\nextendedKeyUsage=clientAuth\n").unwrap();
+    for (name, ca) in [("client", "ca"), ("stranger", "other-ca")] {
+        openssl(
+            dir,
+            &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", &format!("{name}.key"), "-out", &format!("{name}.csr"), "-subj", "/CN=certuser"],
+        );
+        openssl(
+            dir,
+            &[
+                "x509",
+                "-req",
+                "-in",
+                &format!("{name}.csr"),
+                "-CA",
+                &format!("{ca}.pem"),
+                "-CAkey",
+                &format!("{ca}.key"),
+                "-CAcreateserial",
+                "-out",
+                &format!("{name}.pem"),
+                "-days",
+                "2",
+                "-extfile",
+                "client.ext",
+            ],
+        );
+    }
+}
+
 /// A running cluster, stopped on drop.
 struct Cluster {
     bin: PathBuf,
@@ -97,11 +128,16 @@ struct Cluster {
 
 impl Cluster {
     fn start() -> Option<Self> {
-        Self::start_with_ssl(true)
+        Self::start_with(true, false)
     }
 
-    /// A cluster with TLS on, or one that refuses TLS (`ssl = off`, plain `host` rules).
     fn start_with_ssl(ssl: bool) -> Option<Self> {
+        Self::start_with(ssl, false)
+    }
+
+    /// A cluster with TLS on, or one that refuses TLS (`ssl = off`, plain `host` rules). With `client_ca`, the
+    /// server asks every client for a certificate from the test CA, and `certuser` must present one.
+    fn start_with(ssl: bool, client_ca: bool) -> Option<Self> {
         let bin = postgres_bin()?;
         let dir = tempfile::tempdir().unwrap();
         certificates(dir.path());
@@ -124,7 +160,16 @@ impl Cluster {
         postgresql_conf.push_str(&conf);
         std::fs::write(data.join("postgresql.conf"), postgresql_conf).unwrap();
         let host_rule = if ssl { "hostssl" } else { "host" };
-        std::fs::write(data.join("pg_hba.conf"), format!("local all all scram-sha-256\n{host_rule} all all 127.0.0.1/32 scram-sha-256\n")).unwrap();
+        let mut hba = String::from("local all all scram-sha-256\n");
+        if client_ca {
+            client_certificates(dir.path());
+            let mut postgresql_conf = std::fs::read_to_string(data.join("postgresql.conf")).unwrap();
+            postgresql_conf.push_str(&format!("ssl_ca_file = '{}/ca.pem'\n", dir.path().display()));
+            std::fs::write(data.join("postgresql.conf"), postgresql_conf).unwrap();
+            hba.push_str("hostssl all certuser 127.0.0.1/32 scram-sha-256 clientcert=verify-full\n");
+        }
+        hba.push_str(&format!("{host_rule} all all 127.0.0.1/32 scram-sha-256\n"));
+        std::fs::write(data.join("pg_hba.conf"), hba).unwrap();
         checked(Command::new(bin.join("pg_ctl")).arg("-D").arg(&data).arg("-l").arg(dir.path().join("log")).args(["-w", "start"]));
         let cluster = Self { bin, dir, port };
         cluster.psql("CREATE DATABASE app");
@@ -546,7 +591,7 @@ fn compare_with(cluster: &Cluster, user: &str, database: &str, operation: &str, 
     let want = common::run(&go, &args, request.as_bytes(), false);
     let have = common::run(&common::rust_driver(), &args, request.as_bytes(), answer_here);
     assert_eq!(have.code, want.code, "{request}");
-    assert_eq!(have.stdout, want.stdout, "{request}");
+    assert_eq!(without_elapsed(&have.stdout), without_elapsed(&want.stdout), "{request}");
     Some(want.stdout)
 }
 
@@ -999,4 +1044,44 @@ fn sql_catalogs_match_the_go_driver() {
     }
     let wide = catalog("postgres", serde_json::json!({"object": {"schema": "public", "name": "wide2"}}));
     assert!(wide.contains("\"truncated\":true"), "{wide}");
+}
+
+#[test]
+fn client_certificates_match_the_go_driver() {
+    let Some(cluster) = Cluster::start_with(true, true) else { return };
+    cluster.psql("CREATE ROLE certuser LOGIN PASSWORD 'secret'; GRANT CONNECT ON DATABASE app TO certuser");
+    let (certificate, key) = (cluster.ca("client"), std::fs::read_to_string(cluster.dir.path().join("client.key")).unwrap());
+    let (stranger, stranger_key) = (cluster.ca("stranger"), std::fs::read_to_string(cluster.dir.path().join("stranger.key")).unwrap());
+    let other_key = std::fs::read_to_string(cluster.dir.path().join("ca.key")).unwrap();
+    let identity = |certificate: &str, key: &str| serde_json::json!({"client_certificate_pem": certificate, "client_private_key_pem": key});
+    let run = |operation: &str, source: serde_json::Value, fields: serde_json::Value| {
+        let mut fields = fields;
+        fields["source"] = source;
+        compare(&cluster, "certuser", "app", operation, fields).unwrap()
+    };
+    let valid = identity(&certificate, &key);
+    assert!(run("verify-profile", valid.clone(), serde_json::json!({})).contains("profile_verified"));
+    let answer = run("query", valid.clone(), serde_json::json!({"sql": "SELECT current_user, 42"}));
+    assert!(answer.contains("certuser"), "{answer}");
+    run("objects", valid.clone(), serde_json::json!({}));
+    for source in [
+        serde_json::json!({}),
+        serde_json::json!({"client_certificate_pem": certificate}),
+        serde_json::json!({"client_private_key_pem": key}),
+        identity(&certificate, &other_key),
+        identity(&stranger, &stranger_key),
+        identity(&format!("{certificate}{}", cluster.ca("ca")), &key),
+        identity(&format!("{}{certificate}", cluster.ca("ca")), &key),
+        identity(&certificate, &format!("{key}{key}")),
+        serde_json::json!({"client_certificate_pem": certificate, "client_private_key_pem": key, "password": "wrong"}),
+        serde_json::json!({"client_certificate_pem": certificate, "client_private_key_pem": key, "ca_certificate_pem": cluster.ca("other-ca")}),
+        serde_json::json!({"client_certificate_pem": certificate, "client_private_key_pem": key, "host": "localhost"}),
+    ] {
+        run("verify-profile", source, serde_json::json!({}));
+    }
+    // A server that does not ask for a client certificate: the configured one is never presented.
+    let Some(plain) = Cluster::start() else { return };
+    let request =
+        |cluster: &Cluster| compare(cluster, "postgres", "app", "verify-profile", serde_json::json!({"source": identity(&certificate, &key)})).unwrap();
+    assert_eq!(request(&plain), issue("tls_failed"));
 }

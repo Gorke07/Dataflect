@@ -45,7 +45,7 @@ pub fn is_tls_failure(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     // ring, as the rest of the app. Its default provider is deprecated only for lacking post-quantum key exchange.
     #[allow(deprecated)]
     Arc::new(rustls::crypto::ring::default_provider())
@@ -101,16 +101,24 @@ pub fn ca_certificates(bundle: &str) -> Result<Vec<CertificateDer<'static>>, Set
     Ok(certificates)
 }
 
-/// The client TLS configuration for a server connection.
-pub fn client_config(ca_bundle: Option<&str>) -> Result<Arc<rustls::ClientConfig>, SetupError> {
+/// The client TLS configuration for a server connection, presenting the client identity when there is one.
+pub fn client_config(ca_bundle: Option<&str>, identity: Option<Arc<crate::identity::Presenter>>) -> Result<Arc<rustls::ClientConfig>, SetupError> {
     let provider = provider();
     let roots = Arc::new(roots(ca_bundle)?);
     let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(roots, provider.clone()).build().map_err(|_| SetupError)?;
-    let config = rustls::ClientConfig::builder_with_provider(provider)
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|_| SetupError)?
-        .with_webpki_verifier(verifier)
-        .with_no_client_auth();
+        .with_webpki_verifier(verifier);
+    let config = match identity {
+        Some(presenter) => {
+            let mut config = builder.with_client_cert_resolver(presenter);
+            // A resumed session would skip this handshake's certificate exchange.
+            config.resumption = rustls::client::Resumption::disabled();
+            config
+        }
+        None => builder.with_no_client_auth(),
+    };
     Ok(Arc::new(config))
 }
 
@@ -124,11 +132,12 @@ pub fn server_name(host: &str) -> Result<ServerName<'static>, SetupError> {
 pub struct PostgresTls {
     config: Arc<rustls::ClientConfig>,
     name: ServerName<'static>,
+    identity: Option<Arc<crate::identity::Presenter>>,
 }
 
 impl PostgresTls {
-    pub fn new(config: Arc<rustls::ClientConfig>, name: ServerName<'static>) -> Self {
-        Self { config, name }
+    pub fn new(config: Arc<rustls::ClientConfig>, name: ServerName<'static>, identity: Option<Arc<crate::identity::Presenter>>) -> Self {
+        Self { config, name, identity }
     }
 }
 
@@ -151,7 +160,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> TlsConnect<S> for Postg
     fn connect(self, stream: S) -> Self::Future {
         Box::pin(async move {
             let connector = tokio_rustls::TlsConnector::from(self.config);
-            connector.connect(self.name, stream).await.map(Stream).map_err(HandshakeError)
+            let stream = connector.connect(self.name, stream).await.map_err(HandshakeError)?;
+            // The handshake is complete before the startup packet: refuse a session that did not exchange the
+            // configured client identity (`requirePostgresClientIdentity`).
+            if self.identity.as_ref().is_some_and(|identity| !identity.presented()) {
+                return Err(HandshakeError(std::io::Error::other(rustls::Error::General("the client certificate was not presented".into()))));
+            }
+            Ok(Stream(stream))
         })
     }
 }
@@ -192,7 +207,7 @@ mod tests {
     #[test]
     fn the_system_trust_store_loads() {
         // Without this, every connection without its own CA bundle would fail as a TLS error.
-        assert!(client_config(None).is_ok());
+        assert!(client_config(None, None).is_ok());
     }
 
     #[test]

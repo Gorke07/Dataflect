@@ -194,10 +194,15 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 Motor sütunu Go'dan ve uygulamadaki istek denetimlerinden okundu. Her dilimde ilgili Go kodu yeniden okunarak
 doğrulanacak.
 
-**Bağlantı biçimleri.** Yukarıdaki "P" satırlarının hepsi yalnızca salt okunur, istemci sertifikasız, SSH'sız doğrudan
-TLS bağlantıyı kapsıyor. Şunlar her işlem için hâlâ Go'da: yazılabilir bağlantı, istemci sertifikası (mTLS),
-`local_plaintext`, SSH atlama sunucusu. Bu biçimler bir kez yapılınca taşınmış her işlemi birden açıyor; bu yüzden
-sıradaki iş bunlar.
+**Bağlantı biçimleri.** Uygulama okuma işlemlerini her zaman salt okunur bağlantıyla gönderiyor; yazılabilir bağlantı
+yalnızca yazma işlemlerinde var. `local_plaintext` ve `path` uygulamadan hiç gelmiyor. Okuma işlemleri için kalan
+biçimler:
+- **İstemci sertifikası (mTLS): bitti** (`identity.rs`). Go'nun `tlsClientCertificate` kuralları (PEM biçimi, boyut,
+  kullanım alanları, geçerlilik, zincir sırası ve imzaları, anahtar eşleşmesi), sunucunun kabul ettiği yayıncı ve
+  imza algoritması denetimi, oturum sürdürmenin kapatılması ve sertifikası sunulmamış bağlantının reddi. Go'nun
+  `TestTLSClientCertificateValidation` testi çevrildi; canlı testte istemci sertifikası isteyen bir kümede geçerli
+  sertifika, 11 hata durumu ve sertifika istemeyen sunucu Go ile bayt bayt aynı.
+- **SSH atlama sunucusu:** Go'da.
 
 **Kullanılmayan Go işlemleri (40).** Uygulama bunları hiç göndermiyor: SQLite işlemleri, eski `data`/`export-*`/
 `import-*` yolları, `columns`, `indexes`, `triggers`, `constraints`, `definition`, `count-rows`, `schema-snapshot`,

@@ -20,7 +20,7 @@ sha2 = "0.11.1"
 tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "rt", "signal", "time"] }
 tokio-postgres = { version = "0.7.19", default-features = false, features = ["runtime"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
-x509-parser = "0.18.1"
+x509-parser = { version = "0.18.1", features = ["verify"] }
 base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false }
 

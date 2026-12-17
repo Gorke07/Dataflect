@@ -144,8 +144,15 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
     if !source.complete() || !valid_server_host(&source.host) {
         return Err(Issue::Failed);
     }
-    let tls =
-        PostgresTls::new(tls::client_config(source.ca_bundle()).map_err(|_| Issue::TlsFailed)?, tls::server_name(&source.host).map_err(|_| Issue::TlsFailed)?);
+    let identity = if source.has_client_identity() {
+        let chain = source.client_certificate_pem.as_deref().unwrap_or_default();
+        let key = source.client_private_key_pem.as_deref().unwrap_or_default();
+        Some(crate::identity::Presenter::new(crate::identity::Identity::new(chain, key).map_err(|_| Issue::TlsFailed)?))
+    } else {
+        None
+    };
+    let config = tls::client_config(source.ca_bundle(), identity.clone()).map_err(|_| Issue::TlsFailed)?;
+    let tls = PostgresTls::new(config, tls::server_name(&source.host).map_err(|_| Issue::TlsFailed)?, identity);
     let mut config = tokio_postgres::Config::new();
     config
         .host(&source.host)
