@@ -36,11 +36,17 @@ const INVALID_CATALOG: &str = "The catalog returned ambiguous or invalid native 
 pub struct SchemaError {
     text: String,
     interrupted: bool,
+    ssh: Option<crate::ssh::SshIssue>,
 }
 
 impl SchemaError {
     fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into(), interrupted: false }
+        Self { text: text.into(), interrupted: false, ssh: None }
+    }
+
+    /// The SSH issue, which the reply carries with its text.
+    pub fn ssh(&self) -> Option<crate::ssh::SshIssue> {
+        self.ssh
     }
 
     /// The text, without the password, as the Go driver redacts it.
@@ -51,6 +57,9 @@ impl SchemaError {
 
 impl From<Issue> for SchemaError {
     fn from(issue: Issue) -> Self {
+        if let Issue::Ssh(ssh) = issue {
+            return Self { text: ssh.text().into(), interrupted: false, ssh: Some(ssh) };
+        }
         let text = match issue {
             Issue::Timeout => "context deadline exceeded",
             Issue::Cancelled => "context canceled",
@@ -59,7 +68,7 @@ impl From<Issue> for SchemaError {
             Issue::PermissionDenied => "failed to connect: permission denied",
             _ => "failed to connect to the PostgreSQL server",
         };
-        Self { text: text.into(), interrupted: matches!(issue, Issue::Timeout | Issue::Cancelled) }
+        Self { text: text.into(), interrupted: matches!(issue, Issue::Timeout | Issue::Cancelled), ssh: None }
     }
 }
 

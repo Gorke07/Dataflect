@@ -175,7 +175,9 @@ fn sort_key(expression: &str) -> String {
 
 /// `lookup-object`: the readable table or view with exactly this schema and name, if there is one.
 pub async fn lookup_object(source: &Source, object: &Object) -> Result<Vec<Object>, Issue> {
-    // `sql.Open` is lazy: the Go driver looks at the request before its first statement connects.
+    // The Go driver checks the connection settings when it opens its pool, then the request, then connects at its
+    // first statement.
+    postgres::settings(source)?;
     if !valid_catalog_identifier(&object.schema) || !valid_catalog_identifier(&object.name) || !object.kind.is_empty() {
         return Err(Issue::Failed);
     }
@@ -196,7 +198,9 @@ pub async fn lookup_object(source: &Source, object: &Object) -> Result<Vec<Objec
 
 /// `search-objects`: a page of readable objects whose qualified name or kind contains the text, after a cursor.
 pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(Vec<Object>, bool), Issue> {
-    // `sql.Open` is lazy: the Go driver looks at the request before its first statement connects.
+    // The Go driver checks the connection settings when it opens its pool, then the request, then connects at its
+    // first statement.
+    postgres::settings(source)?;
     let (sql, params) = search_sql(search)?;
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let params: Vec<&str> = params.iter().map(String::as_str).collect();

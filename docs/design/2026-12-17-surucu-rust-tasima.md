@@ -202,7 +202,17 @@ biçimler:
   imza algoritması denetimi, oturum sürdürmenin kapatılması ve sertifikası sunulmamış bağlantının reddi. Go'nun
   `TestTLSClientCertificateValidation` testi çevrildi; canlı testte istemci sertifikası isteyen bir kümede geçerli
   sertifika, 11 hata durumu ve sertifika istemeyen sunucu Go ile bayt bayt aynı.
-- **SSH atlama sunucusu:** Go'da.
+- **SSH atlama sunucusu: bitti** (`ssh.rs`). `/usr/bin/ssh -W` alt süreci Go'nun sabit seçenekleriyle (katı ana makine
+  anahtarı, `BatchMode`, yönlendirme ve kabuk yok); `DATAFLECT_SSH_CONFIG`; temizlenmiş ortam (`LC_ALL=C`, yalnızca
+  mutlak `SSH_AUTH_SOCK`). Veritabanından hiç bayt gelmeden biten yönlendirme `ssh_issue: connection_failed`; yanıt
+  `{"ssh_issue":…,"error":metin}`. İptal ikinci bir yönlendirmeyle sunucuya ulaşıyor. Canlı testte geçici bir `sshd`
+  ile doğrulama, sorgu, şema, nesne listesi ve veri anlık görüntüsü; bilinmeyen ve değişmiş ana makine anahtarı, geçersiz
+  takma ad, eksik ya da göreli yapılandırma, yanlış parola, yanlış ana makine adı, kapalı port ve yanlış CA Go ile bayt
+  bayt aynı. SIGTERM her iki sürücüde sunucudaki sorguyu durduruyor ve geride `ssh` süreci kalmıyor.
+- **Ayar denetiminin sırası:** Go bağlantı ayarlarını (SSH, ana makine, TLS) bağlantı havuzunu açarken, işlemin kendi
+  denetiminden önce yapıyor; Rust'ta `postgres::settings` aynı sırayı izliyor.
+- **Bulunan fark: veri anlık görüntüsünün düzen özeti** Go'nun kimlik bilgileri çıkarılmış `source` yapısını tüm
+  alanlarıyla (SSH takma adı dahil) içeriyor; Rust artık aynı alanları aynı sırayla kullanıyor.
 
 **Kullanılmayan Go işlemleri (40).** Uygulama bunları hiç göndermiyor: SQLite işlemleri, eski `data`/`export-*`/
 `import-*` yolları, `columns`, `indexes`, `triggers`, `constraints`, `definition`, `count-rows`, `schema-snapshot`,

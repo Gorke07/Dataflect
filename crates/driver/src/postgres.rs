@@ -7,6 +7,7 @@ use tokio_postgres::types::{FromSql, Type};
 
 use crate::issue::Issue;
 use crate::source::{Source, valid_server_host};
+use crate::ssh;
 use crate::tls::{self, PostgresTls};
 use crate::values::{self, Value};
 
@@ -119,6 +120,7 @@ pub(crate) struct Session {
     pub(crate) client: tokio_postgres::Client,
     connection: tokio::task::JoinHandle<()>,
     tls: PostgresTls,
+    bastion: Option<ssh::Bastion>,
 }
 
 impl Session {
@@ -133,14 +135,36 @@ impl Session {
     }
 
     /// Ask the server to stop the running statement on a second connection, as pgx does for a read-only connection
-    /// whose context ends, so the server does not go on working for nobody.
+    /// whose context ends, so the server does not go on working for nobody. Through a bastion, the second connection
+    /// is a second forwarding.
     async fn cancel(&self) {
         let token = self.client.cancel_token();
-        let _ = tokio::time::timeout(CANCEL_TIMEOUT, token.cancel_query(self.tls.clone())).await;
+        let cancel = async {
+            match &self.bastion {
+                Some(bastion) => {
+                    if let Ok(forward) = bastion.dial() {
+                        let _ = token.cancel_query_raw(forward, self.tls.clone()).await;
+                    }
+                }
+                None => {
+                    let _ = token.cancel_query(self.tls.clone()).await;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(CANCEL_TIMEOUT, cancel).await;
     }
 }
 
-async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
+/// The checked settings of a connection, before any network traffic.
+pub(crate) struct Settings {
+    tls: PostgresTls,
+    bastion: Option<ssh::Bastion>,
+}
+
+/// Check the connection settings as `connectWithOptions` does when the Go driver opens its connection pool, before
+/// any operation looks at its request: the bastion, the server's name and address, then TLS.
+pub(crate) fn settings(source: &Source) -> Result<Settings, Issue> {
+    let bastion = ssh::Bastion::configure(source).map_err(Issue::Ssh)?;
     if !source.complete() || !valid_server_host(&source.host) {
         return Err(Issue::Failed);
     }
@@ -153,6 +177,11 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
     };
     let config = tls::client_config(source.ca_bundle(), identity.clone()).map_err(|_| Issue::TlsFailed)?;
     let tls = PostgresTls::new(config, tls::server_name(&source.host).map_err(|_| Issue::TlsFailed)?, identity);
+    Ok(Settings { tls, bastion })
+}
+
+async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
+    let Settings { tls, bastion } = settings(source)?;
     let mut config = tokio_postgres::Config::new();
     config
         .host(&source.host)
@@ -165,13 +194,39 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
         .options(format!("-c statement_timeout={} -c lock_timeout=5000 -c standard_conforming_strings=on", statement_timeout(budget).as_millis()))
         .ssl_mode(SslMode::Require)
         .connect_timeout(CONNECT_TIMEOUT);
-    // As pgx's connect_timeout, the limit covers TCP, TLS and the login, and running out of it is a timeout.
-    let (client, connection) =
-        tokio::time::timeout(CONNECT_TIMEOUT, config.connect(tls.clone())).await.map_err(|_| Issue::Timeout)?.map_err(|error| issue(&error, Phase::Connect))?;
-    let connection = tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    Ok(Session { client, connection, tls })
+    // As pgx's connect_timeout, the limit covers the forwarding or TCP, TLS and the login, and running out of it is a
+    // timeout.
+    let (client, connection) = match &bastion {
+        Some(bastion) => {
+            let forward = bastion.dial().map_err(Issue::Ssh)?;
+            let state = forward.state();
+            let connected = tokio::time::timeout(CONNECT_TIMEOUT, config.connect_raw(forward, tls.clone())).await.map_err(|_| Issue::Timeout)?;
+            let (client, connection) = connected.map_err(|error| {
+                // A forwarding that ended before the database answered: the bastion refused the host key, the login
+                // or the forwarding (`sshDatabaseConnector.Connect`).
+                if state.failed_before_database() { Issue::Ssh(ssh::SshIssue::ConnectionFailed) } else { issue(&error, Phase::Connect) }
+            })?;
+            (
+                client,
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                }),
+            )
+        }
+        None => {
+            let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, config.connect(tls.clone()))
+                .await
+                .map_err(|_| Issue::Timeout)?
+                .map_err(|error| issue(&error, Phase::Connect))?;
+            (
+                client,
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                }),
+            )
+        }
+    };
+    Ok(Session { client, connection, tls, bastion })
 }
 
 /// Connect, run `work` on the session within the limits, and close the session. When the limits stop the work,
@@ -322,6 +377,7 @@ pub async fn explain(source: &Source, sql: &str) -> Result<Preview, Issue> {
 
 /// `runQueryRequest` for a workspace query or its plan.
 async fn preview(source: &Source, sql: &str, plan: bool) -> Result<Preview, Issue> {
+    settings(source)?;
     if sql.trim().is_empty() || sql.len() > MAX_SQL_BYTES {
         return Err(Issue::Failed);
     }

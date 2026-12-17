@@ -568,6 +568,19 @@ fn compare_delegated(cluster: &Cluster, operation: &str, fields: serde_json::Val
 }
 
 fn compare_with(cluster: &Cluster, user: &str, database: &str, operation: &str, fields: serde_json::Value, answer_here: bool) -> Option<String> {
+    compare_in(cluster, user, database, operation, fields, answer_here, &[])
+}
+
+/// [`compare_with`] with variables added to both drivers' environment.
+fn compare_in(
+    cluster: &Cluster,
+    user: &str,
+    database: &str,
+    operation: &str,
+    fields: serde_json::Value,
+    answer_here: bool,
+    env: &[(&str, &str)],
+) -> Option<String> {
     let go = common::go_driver()?;
     let mut request = serde_json::json!({
         "operation": operation,
@@ -588,8 +601,8 @@ fn compare_with(cluster: &Cluster, user: &str, database: &str, operation: &str, 
     }
     let request = request.to_string();
     let args = ["--native-protocol=32", operation];
-    let want = common::run(&go, &args, request.as_bytes(), false);
-    let have = common::run(&common::rust_driver(), &args, request.as_bytes(), answer_here);
+    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
+    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), answer_here, None, env).0;
     assert_eq!(have.code, want.code, "{request}");
     assert_eq!(without_elapsed(&have.stdout), without_elapsed(&want.stdout), "{request}");
     Some(want.stdout)
@@ -1084,4 +1097,157 @@ fn client_certificates_match_the_go_driver() {
     let request =
         |cluster: &Cluster| compare(cluster, "postgres", "app", "verify-profile", serde_json::json!({"source": identity(&certificate, &key)})).unwrap();
     assert_eq!(request(&plain), issue("tls_failed"));
+}
+
+/// A disposable OpenSSH server on loopback that only lets this user in with a test key, and the client
+/// configuration for it: `jump` trusts its host key, `unknown` has no host key on file and `changed` another key.
+struct Bastion {
+    dir: tempfile::TempDir,
+    sshd: std::process::Child,
+}
+
+impl Bastion {
+    fn start() -> Option<Self> {
+        if !Path::new("/usr/sbin/sshd").exists() || !Path::new("/usr/bin/ssh").exists() {
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        for key in ["host_key", "other_host_key", "client_key"] {
+            checked(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", &path(key)]));
+        }
+        std::fs::copy(path("client_key.pub"), path("authorized_keys")).unwrap();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::write(
+            path("sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nPidFile {}\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAllowTcpForwarding yes\nPermitTTY no\n",
+                path("host_key"),
+                path("authorized_keys"),
+                path("sshd.pid")
+            ),
+        )
+        .unwrap();
+        let host_key = |name: &str| std::fs::read_to_string(path(&format!("{name}.pub"))).unwrap();
+        std::fs::write(path("known_hosts"), format!("[127.0.0.1]:{port} {}", host_key("host_key"))).unwrap();
+        std::fs::write(path("changed_hosts"), format!("[127.0.0.1]:{port} {}", host_key("other_host_key"))).unwrap();
+        std::fs::write(path("no_hosts"), "").unwrap();
+        let user = std::env::var("USER").unwrap();
+        let mut config = String::new();
+        for (alias, known) in [("jump", "known_hosts"), ("unknown", "no_hosts"), ("changed", "changed_hosts")] {
+            config.push_str(&format!(
+                "Host {alias}\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
+                path("client_key"),
+                path(known)
+            ));
+        }
+        std::fs::write(path("ssh_config"), config).unwrap();
+        let sshd = Command::new("/usr/sbin/sshd").args(["-D", "-f", &path("sshd_config"), "-E", &path("sshd.log")]).spawn().unwrap();
+        // The bastion owns the process from here, so dropping it stops sshd even if it never listens.
+        let bastion = Self { dir, sshd };
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Some(bastion);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("sshd did not start: {}", std::fs::read_to_string(bastion.dir.path().join("sshd.log")).unwrap_or_default());
+    }
+
+    fn config(&self) -> String {
+        self.dir.path().join("ssh_config").display().to_string()
+    }
+}
+
+impl Drop for Bastion {
+    fn drop(&mut self) {
+        let _ = self.sshd.kill();
+        let _ = self.sshd.wait();
+    }
+}
+
+#[test]
+fn ssh_bastions_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    for sql in BROWSE_FIXTURE {
+        cluster.psql_in("app", sql);
+    }
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let run = |operation: &str, source: serde_json::Value, fields: serde_json::Value, env: &[(&str, &str)]| {
+        let mut fields = fields;
+        fields["source"] = source;
+        compare_in(&cluster, "postgres", "app", operation, fields, true, env).unwrap()
+    };
+    let jump = serde_json::json!({"ssh_bastion": "jump"});
+    assert!(run("verify-profile", jump.clone(), serde_json::json!({}), &env).contains("profile_verified"));
+    assert!(run("query", jump.clone(), serde_json::json!({"sql": "SELECT 7"}), &env).contains("\"grid\""));
+    assert!(run("native-schema-names", jump.clone(), serde_json::json!({}), &env).contains("schema_names"));
+    run("objects", jump.clone(), serde_json::json!({}), &env);
+    cluster.psql_in("app", "CREATE TABLE public.items (id int PRIMARY KEY, name text); INSERT INTO public.items VALUES (1, 'a'), (2, 'b')");
+    let object = serde_json::json!({"schema": "public", "name": "items", "kind": "table"});
+    let snapshot = run("native-data-snapshot", jump.clone(), serde_json::json!({"object": object}), &env);
+    assert!(snapshot.contains("native_data_snapshot"), "{snapshot}");
+    let bad_name = serde_json::json!({"schema": "public", "name": ""});
+    let ssh = |code: &str| {
+        let text = match code {
+            "invalid_alias" => "Enter a valid OpenSSH host alias.",
+            "client_unavailable" => "The system OpenSSH client or selected configuration is unavailable.",
+            _ => "The SSH bastion could not connect to the database endpoint.",
+        };
+        format!("dataflect-database-driver native-protocol=32\n{{\"ssh_issue\":{{\"code\":\"{code}\"}},\"error\":\"{text}\"}}\n")
+    };
+    for (alias, code) in [("unknown", "connection_failed"), ("changed", "connection_failed"), ("-jump", "invalid_alias")] {
+        assert_eq!(run("verify-profile", serde_json::json!({"ssh_bastion": alias}), serde_json::json!({}), &env), ssh(code), "{alias}");
+    }
+    assert_eq!(run("query", serde_json::json!({"ssh_bastion": "jump", "port": 1}), serde_json::json!({"sql": "SELECT 1"}), &env), ssh("connection_failed"));
+    for (source, env) in [
+        (serde_json::json!({"ssh_bastion": "unknown"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "changed"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "-jump"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "jump"}), &[("DATAFLECT_SSH_CONFIG", "relative/config")][..]),
+        (serde_json::json!({"ssh_bastion": "jump"}), &[("DATAFLECT_SSH_CONFIG", "/missing/config")][..]),
+        (serde_json::json!({"ssh_bastion": "jump", "password": "wrong"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "jump", "host": "localhost"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "jump", "port": 1}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "jump", "ca_certificate_pem": cluster.ca("other-ca")}), &env[..]),
+    ] {
+        let verified = run("verify-profile", source.clone(), serde_json::json!({}), env);
+        // Schema replies word connection failures generically (a deliberate difference); SSH failures are exact.
+        if verified.contains("ssh_issue") {
+            assert_eq!(run("native-schema-names", source.clone(), serde_json::json!({}), env), verified, "{source}");
+        }
+        run("native-data-snapshot", source.clone(), serde_json::json!({"object": object}), env);
+        run("lookup-object", source.clone(), serde_json::json!({"object": bad_name}), env);
+        run("query", source, serde_json::json!({"sql": ""}), env);
+    }
+}
+
+#[test]
+fn sigterm_cancels_a_query_through_a_bastion_as_in_go() {
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    let Some(go) = common::go_driver() else { return };
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let request = serde_json::json!({"operation": "query", "source": {
+        "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app", "ssh_bastion": "jump",
+        "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+    }, "sql": "SELECT pg_sleep(8)"})
+    .to_string();
+    let args = ["--native-protocol=32", "query"];
+    let delay = Some(std::time::Duration::from_millis(2000));
+    let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &env);
+    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &env);
+    assert_eq!(have, want);
+    assert_eq!(want.stdout, issue("cancelled"));
+    assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
+    // Both reached the server through a second forwarding to stop the statement.
+    let log = cluster.log();
+    assert_eq!(log.matches("canceling statement due to user request").count(), 2, "{log}");
+    // No forwarding outlives the driver.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let leftover = Command::new("pgrep").args(["-f", &format!("-F {config}")]).output().unwrap();
+    assert!(leftover.stdout.is_empty(), "{}", String::from_utf8_lossy(&leftover.stdout));
 }

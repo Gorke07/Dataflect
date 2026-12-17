@@ -520,9 +520,12 @@ async fn collect_rows(client: &Client, object: &Object, columns: &[DataColumn], 
     Ok(rows)
 }
 
-/// The connection as the layout revision records it: Go's `source` without credentials and marked writable.
+/// The connection as the layout revision records it: Go's `source` without credentials (`withoutCredentials`) and
+/// marked writable, in Go's field order. `path` and `mysql_session_time_zone` never reach a PostgreSQL snapshot.
 #[derive(Serialize)]
 struct LayoutSource<'a> {
+    #[serde(skip_serializing_if = "str::is_empty")]
+    ssh_bastion: &'a str,
     engine: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     host: &'a str,
@@ -532,6 +535,8 @@ struct LayoutSource<'a> {
     database: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     user: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    local_plaintext: bool,
 }
 
 fn is_zero(port: &u16) -> bool {
@@ -566,7 +571,15 @@ async fn layout(client: &Client, source: &Source, object: &Object, columns: &[Da
         Columns: &'a [DataColumn],
     }
     let encoded = crate::json::go_encode(&Layout {
-        Source: LayoutSource { engine: &source.engine, host: &source.host, port: source.port, database: &source.database, user: &source.user },
+        Source: LayoutSource {
+            ssh_bastion: source.ssh_bastion.as_deref().unwrap_or_default(),
+            engine: &source.engine,
+            host: &source.host,
+            port: source.port,
+            database: &source.database,
+            user: &source.user,
+            local_plaintext: source.local_plaintext == Some(true),
+        },
         Object: object,
         Physical: NullString { Valid: physical.is_some(), String: physical.unwrap_or_default() },
         Definition: &definition,

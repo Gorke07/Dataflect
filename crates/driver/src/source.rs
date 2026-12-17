@@ -26,14 +26,14 @@ pub struct Source {
     #[serde(default)]
     pub client_private_key_pem: Option<String>,
     #[serde(default)]
-    ssh_bastion: Option<String>,
+    pub ssh_bastion: Option<String>,
     /// Present at all, even as `null`: Go rejects a `null` here, and any value outside MySQL.
     #[serde(default, deserialize_with = "present")]
     mysql_session_time_zone: bool,
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
-    local_plaintext: Option<bool>,
+    pub local_plaintext: Option<bool>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -45,10 +45,10 @@ fn set(value: &Option<String>) -> bool {
 }
 
 impl Source {
-    /// A TLS connection straight to the server, with or without a client certificate, but without an SSH hop: the
-    /// connection kind the Rust driver answers so far.
+    /// A TLS connection to the server, with or without a client certificate or an SSH hop: the connection kind the
+    /// Rust driver answers so far.
     pub fn direct_tls(&self) -> bool {
-        !set(&self.ssh_bastion) && !self.mysql_session_time_zone && !set(&self.path) && self.local_plaintext != Some(true)
+        !self.mysql_session_time_zone && !set(&self.path) && self.local_plaintext != Some(true)
     }
 
     /// Whether the connection names a client certificate or key: Go then requires both, and presents them.

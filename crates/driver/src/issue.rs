@@ -13,6 +13,8 @@ pub enum Issue {
     ConnectionFailed,
     TlsFailed,
     Failed,
+    /// An SSH bastion failure, which the Go driver replies with as `ssh_issue` and its text instead of a read issue.
+    Ssh(crate::ssh::SshIssue),
 }
 
 impl Issue {
@@ -26,6 +28,8 @@ impl Issue {
             Self::ConnectionFailed => "connection_failed",
             Self::TlsFailed => "tls_failed",
             Self::Failed => "failed",
+            Self::Ssh(crate::ssh::SshIssue::TlsRequired) => "tls_failed",
+            Self::Ssh(_) => "connection_failed",
         }
     }
 

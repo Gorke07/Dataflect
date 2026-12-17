@@ -106,6 +106,8 @@ impl Request {
 #[derive(Debug, Default, Serialize)]
 pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
+    ssh_issue: Option<crate::ssh::SshIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     native_data_snapshot: Option<crate::data::Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_data_issue: Option<crate::data::DataIssue>,
@@ -133,7 +135,22 @@ pub struct Reply {
 
 impl Reply {
     pub fn read_issue(issue: Issue) -> Self {
-        Self { native_read_issue: Some(issue), ..Self::default() }
+        match issue {
+            Issue::Ssh(ssh) => Self::ssh(ssh),
+            issue => Self { native_read_issue: Some(issue), ..Self::default() },
+        }
+    }
+
+    /// An SSH bastion failure: Go replies with the issue and its text for every operation.
+    fn ssh(issue: crate::ssh::SshIssue) -> Self {
+        Self { ssh_issue: Some(issue), error: Some(issue.text().into()), ..Self::default() }
+    }
+
+    fn schema_error(error: &crate::schema::SchemaError, password: &str) -> Self {
+        match error.ssh() {
+            Some(ssh) => Self::ssh(ssh),
+            None => Self { error: Some(error.text(password)), ..Self::default() },
+        }
     }
 }
 
@@ -182,11 +199,11 @@ pub async fn run(request: &Request) -> Reply {
         }
         "native-schema-names" => match crate::schema::schema_names(&request.source).await {
             Ok(names) => Reply { schema_names: Some(names), ..Reply::default() },
-            Err(error) => Reply { error: Some(error.text(&request.source.password)), ..Reply::default() },
+            Err(error) => Reply::schema_error(&error, &request.source.password),
         },
         "native-schema-snapshot" => match crate::schema::schema_snapshot(&request.source, request.schema_name.as_deref().unwrap_or_default()).await {
             Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
-            Err(error) => Reply { error: Some(error.text(&request.source.password)), ..Reply::default() },
+            Err(error) => Reply::schema_error(&error, &request.source.password),
         },
         "native-data-snapshot" => {
             let object = request.object.clone().unwrap_or_default();
@@ -211,13 +228,13 @@ mod tests {
         assert!(request(&format!(r#"{{"operation":"verify-profile",{SOURCE}}}"#)).is_some());
         // The command line and the request must name the same operation.
         assert!(Request::parse("objects", format!(r#"{{"operation":"verify-profile",{SOURCE}}}"#).as_bytes()).is_none());
-        // Unknown fields, trailing data, other engines, writable or SSH connections go to Go; client certificates stay.
+        // Unknown fields, trailing data, other engines and writable connections go to Go; client certificates and SSH
+        // bastions stay.
         assert!(request(&format!(r#"{{"operation":"verify-profile",{SOURCE},"sql":"x"}}"#)).is_none());
         assert!(request(&format!(r#"{{"operation":"verify-profile",{SOURCE}}} x"#)).is_none());
         for (from, to) in [
             ("postgres", "mysql"),
             ("\"read_only\":true", "\"read_only\":false"),
-            ("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""),
             ("\"read_only\":true", "\"read_only\":true,\"local_plaintext\":true"),
             ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"+00:00\""),
             ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":null"),
@@ -226,6 +243,8 @@ mod tests {
         }
         let identity = SOURCE.replace("\"read_only\":true", "\"read_only\":true,\"client_certificate_pem\":\"x\"");
         assert!(request(&format!(r#"{{"operation":"verify-profile",{identity}}}"#)).is_some());
+        let bastion = SOURCE.replace("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\"");
+        assert!(request(&format!(r#"{{"operation":"verify-profile",{bastion}}}"#)).is_some());
     }
 
     #[test]
