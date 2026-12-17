@@ -144,8 +144,6 @@ korunuyor.
    - **SQL kataloğu** (`sql_catalog.rs`). `sql-catalog`: SQL düzenleyicinin tamamlama listesi; seçili ilişkinin
      sütunları önce, 4096 sütun, 1000 tablo ve 256 KiB sınırıyla, 2 saniyelik bütçe. Canlı testte Türkçe adlar, geçersiz
      adlar (sıfır genişlikli boşluk, satır ayırıcı), sütun yetkisi, sınırlar ve seçili ilişki Go ile bayt bayt aynı.
-     Uygulamanın yerel yolda hiç göndermediği `columns`, `indexes`, `triggers`, `constraints`, `definition`,
-     `count-rows` taşınmayacak; Go ile birlikte kalkacak.
    - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
      olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
      kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı
@@ -161,6 +159,61 @@ korunuyor.
    kipini destekleyip desteklemediği önce denenecek.
 7. SSH atlama sunucusu (`ssh_bastion.go`). OpenSSH alt süreci kullanıyor, bu yüzden Rust'a geçişi doğrudan.
 8. Go derlemesinin, `driver/` klasörünün ve `build-driver.sh`'ın silinmesi.
+
+## Kalan iş matrisi
+
+**Envanter nasıl çıkarıldı.** Uygulama sürücüyü tek bir yerden başlatıyor (`spawn_driver`,
+`workbench_database_postgres_driver.rs`). İşlem adı her zaman `&'static str`. Go'nun dağıtım listesindeki her ad,
+uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--check-database-driver` ve
+`--check-database-recovery-tools` argümanları var. SQLite uygulamada sürücüyü hiç kullanmıyor.
+
+**Uygulamanın gönderdiği işlemler (40).** Motorlar: P = PostgreSQL, M = MySQL/MariaDB, S = SQL Server.
+
+| İşlem | Motor | Rust |
+|---|---|---|
+| `verify-profile` | P M S | P (salt okunur, doğrudan TLS) |
+| `connection-diagnostics` | S | — |
+| `objects`, `lookup-object`, `search-objects`, `sql-catalog` | P M S | P (salt okunur, doğrudan TLS) |
+| `open-object`, `query`, `explain` | P M S | P (salt okunur, doğrudan TLS) |
+| `native-schema-names`, `native-schema-snapshot` | P M S | P (salt okunur, doğrudan TLS) |
+| `native-data-snapshot` | P M | P (salt okunur, doğrudan TLS) |
+| `relation-structure`, `object-relationships` | P M S | — |
+| `diagnose-query`, `native-query-script` | P M S | — |
+| `native-data-scan`, `native-data-probe`, `native-data-transfer` | P M | — |
+| `check-row-edits`, `plan`, `apply` | P M | — |
+| `native-sql-write-review`, `native-sql-write-apply` | P M | — |
+| `native-migration-review`, `native-migration-apply` | P M | — |
+| `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | — |
+| `native-export-csv`, `native-export-jsonl` | P M S | — |
+| `native-postgres-backup`, `native-postgres-restore-review`, `native-postgres-restore-apply` | P | — |
+| `native-mysql-backup`, `native-mysql-restore-review`, `native-mysql-restore-apply` | M | — |
+| `session-activity` (M), `native-postgres-session-activity` (P) | P M | — |
+| `native-sqlserver-row-review`, `native-sqlserver-row-apply` | S | — |
+| `--check-database-recovery-tools` | — | — |
+
+Motor sütunu Go'dan ve uygulamadaki istek denetimlerinden okundu. Her dilimde ilgili Go kodu yeniden okunarak
+doğrulanacak.
+
+**Bağlantı biçimleri.** Yukarıdaki "P" satırlarının hepsi yalnızca salt okunur, istemci sertifikasız, SSH'sız doğrudan
+TLS bağlantıyı kapsıyor. Şunlar her işlem için hâlâ Go'da: yazılabilir bağlantı, istemci sertifikası (mTLS),
+`local_plaintext`, SSH atlama sunucusu. Bu biçimler bir kez yapılınca taşınmış her işlemi birden açıyor; bu yüzden
+sıradaki iş bunlar.
+
+**Kullanılmayan Go işlemleri (40).** Uygulama bunları hiç göndermiyor: SQLite işlemleri, eski `data`/`export-*`/
+`import-*` yolları, `columns`, `indexes`, `triggers`, `constraints`, `definition`, `count-rows`, `schema-snapshot`,
+`storage-usage` ve benzerleri. Bunlar taşınmayacak; Go ile birlikte kalkacak.
+
+**Test ortamları.** PostgreSQL 17/18, MySQL 8.4 ve MariaDB 11.8 Homebrew'da kurulu; yerel test kümeleri bunlarla
+kurulacak. SQL Server macOS'ta yerel çalışmıyor: Docker Desktop kurulu, ama SQL Server görüntüsünün indirilmesi için
+kullanıcı onayı gerekiyor. Onay yoksa SQL Server taşıması doğrulanamaz; doğrulanmadan taşınmayacak.
+
+**Yazma işlemlerinin doğrulaması.** Çıktı eşitliği yetmiyor. Go ve Rust aynı taze veritabanı üzerinde çalıştırılıp
+sonuçtaki veritabanı durumu karşılaştırılacak. İşlem ortasında SIGTERM ve `change_outcome_unknown` (commit sonucu
+bilinmiyor) yolu da denenecek.
+
+**Go'nun silinmesinden önce.** Go, testlerin karşılaştırma ölçütü. Silmeden önce yanıtları sabit dosyalara (golden)
+dondurulacak. "Bitti" şu demek: `delegate` modülü yok, Go derlenmiyor ve paketlenmiyor, `--check-database-driver` ve
+test takımı Go olmadan geçiyor.
 
 ## TimescaleDB (taşımadan sonra)
 
