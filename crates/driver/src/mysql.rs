@@ -1371,7 +1371,7 @@ fn grid_cell(value: &Value, column: &Column) -> crate::values::Value {
 
 /// `mysqlServerFlavor`: `mysql` for MySQL 8.4 or later 8.x Community, Enterprise or Homebrew builds, `mariadb` for
 /// MariaDB 11.8 or later 11.x, else nothing.
-fn server_flavor(version: &str, comment: &str) -> Option<&'static str> {
+pub(crate) fn server_flavor(version: &str, comment: &str) -> Option<&'static str> {
     // `mysqlBackupVersion`: the first `major.minor.patch` in the text.
     let numbers = |text: &str| -> Option<(u64, u64)> {
         let bytes = text.as_bytes();
@@ -1404,7 +1404,7 @@ fn server_flavor(version: &str, comment: &str) -> Option<&'static str> {
 }
 
 /// `setMySQLPreviewDeadline`: a server-side limit just inside the time left, unless the session's own is lower.
-async fn set_preview_deadline(conn: &mut Conn, flavor: &str, deadline: tokio::time::Instant) -> Result<(), Error> {
+pub(crate) async fn set_preview_deadline(conn: &mut Conn, flavor: &str, deadline: tokio::time::Instant) -> Result<(), Error> {
     let variable = if flavor == "mariadb" { "max_statement_time" } else { "max_execution_time" };
     let mut rows = conn.query(&format!("SELECT @@session.{variable}")).await?;
     let row = rows.next().await?.ok_or(Error::Failed)?;
@@ -1588,7 +1588,7 @@ impl AnyRows<'_> {
 }
 
 /// `collectGridWithBudget`: at most `limit` rows and, with a byte limit, at most that much encoded grid.
-async fn collect_grid(mut rows: AnyRows<'_>, limit: usize, byte_limit: Option<usize>) -> Result<crate::postgres::Grid, Error> {
+pub(crate) async fn collect_grid(mut rows: AnyRows<'_>, limit: usize, byte_limit: Option<usize>) -> Result<crate::postgres::Grid, Error> {
     use crate::postgres::{COLUMN_LIMIT, Grid};
     let columns = rows.columns().to_vec();
     if columns.is_empty() {
@@ -1859,21 +1859,33 @@ pub async fn session_activity(source: &Source) -> Result<crate::postgres::Grid, 
 
 /// One operation's connection: connect within the budget, run `work` until the budget ends, and close.
 async fn with_conn<T>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&mut Conn) -> Result<T, Error>) -> Result<T, Issue> {
+    with_conn_limits(source, budget, std::time::Instant::now() + budget, false, work).await
+}
+
+/// [`with_conn`] ending at `deadline` and, with `sigterm`, cancelled by SIGTERM as the Go driver's context is. An
+/// interrupted connection is cut, as go-sql-driver closes its socket.
+pub(crate) async fn with_conn_limits<T>(
+    source: &Source,
+    budget: Duration,
+    deadline: std::time::Instant,
+    sigterm: bool,
+    work: impl AsyncFnOnce(&mut Conn) -> Result<T, Error>,
+) -> Result<T, Issue> {
     let settings = settings(source)?;
-    let deadline = tokio::time::Instant::now() + budget;
+    let mut limits = crate::postgres::Limits::new(deadline, sigterm);
     let mut conn: Option<Conn> = None;
-    let run = async {
-        conn = Some(Conn::connect(source, &settings, budget).await?);
-        work(conn.as_mut().ok_or(Error::Failed)?).await
-    };
-    let result = match tokio::time::timeout_at(deadline, run).await {
-        Ok(result) => result,
-        Err(_) => Err(Error::Timeout),
-    };
-    if let Some(conn) = conn {
+    let result = limits
+        .run(async {
+            conn = Some(Conn::connect(source, &settings, budget).await.map_err(Issue::from)?);
+            work(conn.as_mut().ok_or(Issue::Failed)?).await.map_err(Issue::from)
+        })
+        .await;
+    if let Some(conn) = conn
+        && !matches!(result, Err(Issue::Timeout | Issue::Cancelled))
+    {
         conn.close().await;
     }
-    result.map_err(Issue::from)
+    result
 }
 
 /// The rows of a catalog statement as text, at most `limit` of them, with whether there were more (`readObjects`).

@@ -216,3 +216,16 @@ pub fn without_elapsed(stdout: &str) -> String {
     let end = stdout[digits..].find(|char: char| !char.is_ascii_digit()).map_or(stdout.len(), |end| digits + end);
     format!("{}0{}", &stdout[..digits], &stdout[end..])
 }
+
+/// A reply with each statement's elapsed milliseconds set to zero, since they differ from run to run.
+pub fn without_script_elapsed(stdout: &str) -> String {
+    let mut text = stdout.to_owned();
+    let mut from = 0;
+    while let Some(found) = text[from..].find("\"query_elapsed_ms\":") {
+        let digits = from + found + "\"query_elapsed_ms\":".len();
+        let end = text[digits..].find(|char: char| !char.is_ascii_digit()).map_or(text.len(), |end| digits + end);
+        text.replace_range(digits..end, "0");
+        from = digits;
+    }
+    text
+}

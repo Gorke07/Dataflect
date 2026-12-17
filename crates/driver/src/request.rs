@@ -279,7 +279,7 @@ impl Request {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
             }
             "native-query-script" => {
-                self.native_postgres()
+                (self.native_postgres() || self.native_mysql())
                     && self.sql.is_some()
                     && self.object.is_none()
                     && self.browse.is_none()

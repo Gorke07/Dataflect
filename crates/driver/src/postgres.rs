@@ -67,7 +67,7 @@ fn has_io_source(error: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 /// The operation budget and SIGTERM, which both stop an operation as the Go driver's context does.
-struct Limits {
+pub(crate) struct Limits {
     deadline: Instant,
     #[cfg(unix)]
     terminate: Option<tokio::signal::unix::Signal>,
@@ -76,7 +76,7 @@ struct Limits {
 impl Limits {
     /// With `sigterm`, starts listening for SIGTERM now, so a signal during the operation cancels it instead of
     /// ending the process; without it SIGTERM keeps its default action.
-    fn new(deadline: Instant, sigterm: bool) -> Self {
+    pub(crate) fn new(deadline: Instant, sigterm: bool) -> Self {
         #[cfg(not(unix))]
         let _ = sigterm;
         Self {
@@ -86,7 +86,7 @@ impl Limits {
         }
     }
 
-    async fn run<T, E: From<Issue>>(&mut self, work: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+    pub(crate) async fn run<T, E: From<Issue>>(&mut self, work: impl Future<Output = Result<T, E>>) -> Result<T, E> {
         #[cfg(unix)]
         let terminate = async {
             match self.terminate.as_mut() {

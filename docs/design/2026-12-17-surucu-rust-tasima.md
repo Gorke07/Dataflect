@@ -298,7 +298,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-data-snapshot` | P M | P (salt okunur) |
 | `relation-structure`, `object-relationships` | P M S | P (salt okunur) |
 | `diagnose-query` | P M S | P, M (salt okunur; Go MySQL için bağlanmadan `unsupported` der) |
-| `native-query-script` | P M S | P (salt okunur) |
+| `native-query-script` | P M S | P, M (salt okunur) |
 | `native-data-scan`, `native-data-probe` | P M | P (salt okunur) |
 | `native-data-transfer` | P M | P |
 | `check-row-edits` | M | — |
@@ -384,6 +384,10 @@ biçimler:
   INVISIBLE sütunlar aramadan çıkar), `locate(lower(?),lower(CAST(... AS CHAR)))` süzgeç ve aramaları, sıralama ve
   50'lik sayfalar. Argümansız sayfa metin protokolüyle gelir; go-sql-driver'ın `textRows` dönüşümü (tamsayılar,
   `float32`/`float64`, işaretsiz BIGINT) `text_values` ile aynı. Sütun yetkisiyle görünen tablo Go'daki gibi hata.
+- **MySQL `native-query-script`: bitti.** Tekrarlanabilir okumalı salt okunur işlem, önizleme bütçesi, `sql_mode`'a
+  göre ifade sınırları (istekteki aralıklarla aynı olmalı), her ifade önce hazırlanıp sonra ikili protokolle
+  çalışır; ifadeler arasında `sql_mode` değişirse betik geçersiz. Go bu işlemde SIGTERM'i yakaladığı için Rust da
+  aynı: iptal ya da süre aşımında bağlantı `COM_QUIT` göndermeden kesilir ve yanıt ifadenin sırasını taşır.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

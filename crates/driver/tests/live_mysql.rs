@@ -701,3 +701,122 @@ fn query_diagnoses_match_the_go_driver() {
         assert_eq!(answer, serde_json::json!({"sql_diagnosis": {"kind": "unsupported"}}), "{sql}");
     }
 }
+
+/// Statement spans as the editor computes them for scripts without `;` in quoted text: each up to and including its
+/// semicolon.
+fn script_spans(script: &str) -> serde_json::Value {
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (index, char) in script.char_indices() {
+        if start.is_none() && !char.is_whitespace() {
+            start = Some(index);
+        }
+        if char == ';' {
+            spans.push(serde_json::json!({"start": start.take().unwrap(), "end": index + 1}));
+        }
+    }
+    if let Some(start) = start {
+        spans.push(serde_json::json!({"start": start, "end": script.trim_end().len()}));
+    }
+    serde_json::json!(spans)
+}
+
+fn query_scripts_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    let Some(go) = common::go_driver() else { return };
+    server.sql(TYPES_FIXTURE);
+    server.sql(
+        "CREATE TABLE app.orders (id int PRIMARY KEY, label varchar(20));
+         INSERT INTO app.orders WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 600) SELECT n, CONCAT('label ', n) FROM s;
+         CREATE TABLE app.secret (a int); CREATE USER 'reader'@'%' IDENTIFIED BY 'secret'; GRANT SELECT ON app.orders TO 'reader'@'%';",
+    );
+    let source = server.source();
+    let args = ["--native-protocol=32", "native-query-script"];
+    let exchange = |request: &serde_json::Value, delay: Option<Duration>| {
+        let request = request.to_string();
+        let want = common::run_timed(&go, &args, request.as_bytes(), false, delay, &[]).0;
+        let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &[]).0;
+        assert_eq!(have.code, want.code, "{request}");
+        assert_eq!(common::without_script_elapsed(&have.stdout), common::without_script_elapsed(&want.stdout), "{flavor:?} {request}");
+        reply(&want.stdout)
+    };
+    let script = |sql: &str, extra: serde_json::Value| {
+        let mut request = serde_json::json!({"operation": "native-query-script", "source": source, "sql": sql, "sql_script": script_spans(sql)});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    let param = |kind: &str, text: &str| serde_json::json!({"kind": kind, "text": text});
+    let ran = exchange(
+        &script(
+            "SELECT 1 AS one; SELECT label FROM orders WHERE id = {{id}}; SELECT * FROM types ORDER BY id",
+            serde_json::json!({"parameters": {"id": param("integer", "7")}}),
+        ),
+        None,
+    );
+    assert_eq!(ran["query_script"].as_array().map(Vec::len), Some(3), "{ran}");
+    let required = exchange(&script("SELECT {{b}}; SELECT {{a}}, {{b}}", serde_json::json!({})), None);
+    assert_eq!(required["required_parameters"], serde_json::json!(["b", "a"]));
+    for (sql, extra) in [
+        ("SELECT * FROM orders ORDER BY id", serde_json::json!({"query_row_limit": 500})),
+        ("SELECT * FROM orders ORDER BY id", serde_json::json!({"query_row_limit": 1000})),
+        ("SELECT * FROM orders ORDER BY id", serde_json::json!({"query_row_limit": 50})),
+        ("SELECT * FROM orders", serde_json::json!({"query_row_limit": 7})),
+        ("SELECT REPEAT('x', 400000) FROM orders LIMIT 4", serde_json::json!({})),
+        ("SELECT 1", serde_json::json!({"query_timeout_seconds": 5})),
+        ("SELECT 1", serde_json::json!({"query_timeout_seconds": 91})),
+        (
+            "SELECT 1; SELECT COUNT(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c, information_schema.columns d",
+            serde_json::json!({"query_timeout_seconds": 2}),
+        ),
+        ("SELECT 1; SELECT nope FROM orders; SELECT 3", serde_json::json!({})),
+        ("SELECT 1; SELECT * FROM secret", serde_json::json!({})),
+        ("SELECT 1; DELETE FROM orders", serde_json::json!({})),
+        ("SELECT 1; SELECT ?", serde_json::json!({})),
+        ("SELECT 1; SELECT $1", serde_json::json!({})),
+        ("SELECT 1; TABLE orders", serde_json::json!({})),
+        ("SHOW TABLES; VALUES ROW(1, 'a')", serde_json::json!({})),
+        ("SELECT * FROM orders FOR UPDATE", serde_json::json!({})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": param("text", "x"), "b": param("text", "y")}})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"b": param("text", "y")}})),
+        ("SELECT {{a}}", serde_json::json!({"parameters": {"a": param("integer", "x")}})),
+        ("SELECT 1", serde_json::json!({"parameters": {"a": param("text", "x")}})),
+        (
+            "SELECT {{a}} + {{b}}, {{c}}, {{d}}, {{e}}",
+            serde_json::json!({"parameters": {"a": param("text", "4"), "b": param("real", "0.5"), "c": param("boolean", "true"), "d": param("null", ""), "e": param("integer", "-9223372036854775808")}}),
+        ),
+        ("SELECT 1; SELECT 2; SELECT 3; SELECT 4; SELECT 5; SELECT 6; SELECT 7; SELECT 8", serde_json::json!({})),
+        ("CREATE TABLE x (a int)", serde_json::json!({})),
+        ("SELECT (1; 2)", serde_json::json!({})),
+        ("SELECT 'open", serde_json::json!({})),
+        ("SELECT `a` FROM (SELECT 1 AS a) t # note\n", serde_json::json!({})),
+        ("/*!50000 SELECT 1 */", serde_json::json!({})),
+    ] {
+        exchange(&script(sql, extra), None);
+    }
+    let mut wrong = script("SELECT 1; SELECT 2", serde_json::json!({}));
+    wrong["sql_script"] = serde_json::json!([{"start": 0, "end": 18}]);
+    exchange(&wrong, None);
+    // Connection failures carry no statement; other users see their own permissions.
+    let mut reader = script("SELECT 1; SELECT * FROM secret", serde_json::json!({}));
+    reader["source"]["user"] = "reader".into();
+    exchange(&reader, None);
+    reader["source"]["password"] = "wrong".into();
+    exchange(&reader, None);
+    reader["source"]["port"] = 1.into();
+    exchange(&reader, None);
+    // A signal during the second statement ends it and names it.
+    let cancelled = exchange(&script("SELECT 1; SELECT SLEEP(8) FROM orders LIMIT 1", serde_json::json!({})), Some(Duration::from_millis(1500)));
+    assert_eq!(cancelled, serde_json::json!({"query_script_issue": {"code": "cancelled", "statement": 2}}));
+}
+
+#[test]
+fn mysql_query_scripts_match_the_go_driver() {
+    query_scripts_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_query_scripts_match_the_go_driver() {
+    query_scripts_match(Flavor::MariaDb);
+}

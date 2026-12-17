@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{certificates, checked, client_certificates, same, without_elapsed};
+use common::{certificates, checked, client_certificates, same, without_elapsed, without_script_elapsed};
 
 fn postgres_bin() -> Option<PathBuf> {
     let candidates = std::env::var_os("DATAFLECT_TEST_POSTGRES_BIN")
@@ -1571,19 +1571,6 @@ fn bound_and_cursor_queries_match_the_go_driver() {
     }
     // An explain at the cursor still goes to the Go build.
     compare_delegated(&cluster, "explain", serde_json::json!({"sql": "SELECT 1", "sql_cursor": 0}));
-}
-
-/// A reply with each statement's elapsed milliseconds set to zero, since they differ from run to run.
-fn without_script_elapsed(stdout: &str) -> String {
-    let mut text = stdout.to_owned();
-    let mut from = 0;
-    while let Some(found) = text[from..].find("\"query_elapsed_ms\":") {
-        let digits = from + found + "\"query_elapsed_ms\":".len();
-        let end = text[digits..].find(|char: char| !char.is_ascii_digit()).map_or(text.len(), |end| digits + end);
-        text.replace_range(digits..end, "0");
-        from = digits;
-    }
-    text
 }
 
 #[test]

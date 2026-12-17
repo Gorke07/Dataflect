@@ -1,5 +1,5 @@
-//! `native-query-script` for PostgreSQL (`native_query_script.go`): up to eight read-only statements of the editor's
-//! script, each prepared first and then run in one repeatable-read, read-only transaction.
+//! `native-query-script` for PostgreSQL and MySQL (`native_query_script.go`): up to eight read-only statements of the
+//! editor's script, each prepared first and then run in one repeatable-read, read-only transaction.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -13,6 +13,7 @@ use crate::parameters::{self, Parameter, SiteError};
 use crate::postgres::{self, Grid, session_issue};
 use crate::source::Source;
 use crate::spans::{self, Scan, Span};
+use crate::sql_check::Dialect;
 
 /// Statements a script may run (`nativeQueryScriptLimit`).
 pub const STATEMENT_LIMIT: usize = 8;
@@ -106,19 +107,20 @@ fn valid_spans(script: &str, spans: &[Span]) -> bool {
 }
 
 /// `validateNativeScriptStatements`: each statement read-only on its own and the parameters within their limits.
-fn statements(script: &str, spans: &[Span]) -> Result<(Vec<Statement>, Vec<String>), ScriptIssue> {
+fn statements(script: &str, spans: &[Span], dialect: Dialect) -> Result<(Vec<Statement>, Vec<String>), ScriptIssue> {
     let mut statements = Vec::with_capacity(spans.len());
     let mut required: Vec<String> = Vec::new();
     let mut occurrences = 0;
     for (index, span) in spans.iter().enumerate() {
         let original = &script[span.start..span.end];
         let unsupported = ScriptIssue::new("unsupported_statement", index + 1);
-        let sites = match parameters::scan_sites(original, true) {
+        let sites = match parameters::scan_sites_in(original, true, dialect) {
             Ok(sites) => sites,
             Err(SiteError::Occurrences) => return Err(ScriptIssue::new("invalid_parameters", 0)),
             Err(_) => return Err(unsupported),
         };
-        if !crate::sql_check::bound_allowed(&parameters::rewrite(original, &sites, None)) {
+        let rewritten = if dialect == Dialect::Postgres { parameters::rewrite(original, &sites, None) } else { parameters::rewrite_marks(original, &sites) };
+        if !crate::sql_check::bound_allowed_in(&rewritten, dialect) {
             return Err(unsupported);
         }
         occurrences += sites.len();
@@ -145,22 +147,119 @@ async fn standard_strings(client: &tokio_postgres::Client) -> Result<bool, Issue
     Ok(standard.iter().any(|message| matches!(message, tokio_postgres::SimpleQueryMessage::Row(row) if row.get(0) == Some("on"))))
 }
 
-/// `executeNativeQueryScript` for a read-only PostgreSQL connection.
-pub async fn run(source: &Source, request: &ScriptRequest<'_>) -> Outcome {
-    let invalid = Outcome::Issue(ScriptIssue::new("invalid_request", 0));
+/// The budget and row limit of a script request, or `None` when the request is invalid.
+fn limits(request: &ScriptRequest<'_>) -> Option<(Duration, usize)> {
     if !valid_spans(request.sql, request.spans) {
-        return invalid;
+        return None;
     }
     let budget = match request.timeout_seconds {
         None => postgres::DEFAULT_OPERATION_TIMEOUT,
         Some(seconds @ 1..=90) => Duration::from_secs(seconds.unsigned_abs()),
-        Some(_) => return invalid,
+        Some(_) => return None,
     };
     let row_limit = match request.row_limit {
         None => 200,
         Some(limit @ (50 | 200 | 500 | 1000)) => limit.unsigned_abs() as usize,
-        Some(_) => return invalid,
+        Some(_) => return None,
     };
+    Some((budget, row_limit))
+}
+
+/// Tell the editor every statement is prepared, when it asked to know.
+fn report_started() {
+    if std::env::var_os("DATAFLECT_SQL_SCRIPT_PROGRESS").is_some_and(|value| value == "1") {
+        // A closed stderr must not stop an otherwise valid script.
+        let _ = std::io::stderr().write_all(STARTED);
+    }
+}
+
+/// `executeNativeQueryScript` for a read-only MySQL or MariaDB connection.
+async fn run_mysql(source: &Source, request: &ScriptRequest<'_>) -> Outcome {
+    use crate::mysql::{AnyRows, Conn, Error};
+    let Some((budget, row_limit)) = limits(request) else { return Outcome::Issue(ScriptIssue::new("invalid_request", 0)) };
+    let deadline = Instant::now() + budget;
+    let statement = Cell::new(0);
+    let result = crate::mysql::with_conn_limits(source, budget, deadline, true, async |conn: &mut Conn| {
+        conn.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").await?;
+        conn.exec("START TRANSACTION READ ONLY").await?;
+        let session_text = |value: &Option<Vec<u8>>| value.as_deref().map(|bytes| String::from_utf8_lossy(bytes).into_owned()).ok_or(Error::Failed);
+        let mut rows = conn.query("SELECT @@session.sql_mode, VERSION(), @@version_comment").await?;
+        let row = rows.next().await?.ok_or(Error::Failed)?;
+        rows.close().await?;
+        let [mode, version, comment] = row.as_slice() else { return Err(Error::Failed) };
+        let (mode, version, comment) = (session_text(mode)?, session_text(version)?, session_text(comment)?);
+        if let Some(flavor) = crate::mysql::server_flavor(&version, &comment) {
+            crate::mysql::set_preview_deadline(conn, flavor, deadline.into()).await?;
+        }
+        let dialect = Dialect::mysql(&mode);
+        if spans::scan_in(request.sql, Scan::All(STATEMENT_LIMIT), dialect).ok().as_deref() != Some(request.spans) {
+            return Ok(Outcome::Issue(ScriptIssue::new("invalid_script", 0)));
+        }
+        let (statements, required) = match statements(request.sql, request.spans, dialect) {
+            Ok(checked) => checked,
+            Err(issue) => return Ok(Outcome::Issue(issue)),
+        };
+        if request.parameters.is_none() && !required.is_empty() {
+            conn.exec("ROLLBACK").await?;
+            return Ok(Outcome::Required(required));
+        }
+        if parameters::script_values(&required, request.parameters).is_none() {
+            return Ok(Outcome::Issue(ScriptIssue::new("invalid_parameters", 0)));
+        }
+        let mut prepared = Vec::with_capacity(statements.len());
+        for (index, checked) in statements.iter().enumerate() {
+            statement.set(index + 1);
+            let text = parameters::rewrite_marks(&request.sql[checked.span.start..checked.span.end], &checked.sites);
+            let arguments = match request.parameters {
+                Some(values) => checked
+                    .sites
+                    .iter()
+                    .map(|site| values.get(&site.name).ok_or(()).and_then(parameters::typed))
+                    .collect::<Result<Vec<_>, ()>>()
+                    .map_err(|()| Error::Failed)?,
+                None => Vec::new(),
+            };
+            prepared.push((conn.prepare(&text).await?, arguments));
+        }
+        statement.set(1);
+        report_started();
+        let mut results = Vec::with_capacity(prepared.len());
+        for (index, (prepared, arguments)) in prepared.iter_mut().enumerate() {
+            statement.set(index + 1);
+            // A function in an earlier statement may change how its session reads SQL.
+            if index > 0 {
+                let mut rows = conn.query("SELECT @@session.sql_mode").await?;
+                let row = rows.next().await?.ok_or(Error::Failed)?;
+                rows.close().await?;
+                if session_text(row.first().ok_or(Error::Failed)?)? != mode {
+                    return Ok(Outcome::Issue(ScriptIssue::new("invalid_script", index + 1)));
+                }
+            }
+            let started = Instant::now();
+            let rows = conn.execute(prepared, arguments).await?;
+            let grid = crate::mysql::collect_grid(AnyRows::Binary(rows), row_limit, Some(GRID_BYTES)).await?;
+            results.push(ScriptResult {
+                sql_span: statements[index].span,
+                grid,
+                query_elapsed_ms: started.elapsed().as_millis(),
+                parameter_names: statements[index].names.clone(),
+            });
+        }
+        statement.set(0);
+        conn.exec("ROLLBACK").await?;
+        Ok(Outcome::Results(results))
+    })
+    .await;
+    result.unwrap_or_else(|issue| Outcome::Issue(ScriptIssue::failure(&issue, statement.get())))
+}
+
+/// `executeNativeQueryScript` for a read-only PostgreSQL, MySQL or MariaDB connection.
+pub async fn run(source: &Source, request: &ScriptRequest<'_>) -> Outcome {
+    if source.engine == "mysql" {
+        return run_mysql(source, request).await;
+    }
+    let invalid = Outcome::Issue(ScriptIssue::new("invalid_request", 0));
+    let Some((budget, row_limit)) = limits(request) else { return invalid };
     if let Err(issue) = postgres::settings(source) {
         return Outcome::Issue(ScriptIssue::failure(&issue, 0));
     }
@@ -175,7 +274,7 @@ pub async fn run(source: &Source, request: &ScriptRequest<'_>) -> Outcome {
         if spans::scan(request.sql, Scan::All(STATEMENT_LIMIT)).ok().as_deref() != Some(request.spans) {
             return Ok(Outcome::Issue(ScriptIssue::new("invalid_script", 0)));
         }
-        let (statements, required) = match statements(request.sql, request.spans) {
+        let (statements, required) = match statements(request.sql, request.spans, Dialect::Postgres) {
             Ok(checked) => checked,
             Err(issue) => return Ok(Outcome::Issue(issue)),
         };
@@ -194,10 +293,7 @@ pub async fn run(source: &Source, request: &ScriptRequest<'_>) -> Outcome {
             prepared.push((client.prepare(&text).await.map_err(session_issue)?, arguments));
         }
         statement.set(1);
-        if std::env::var_os("DATAFLECT_SQL_SCRIPT_PROGRESS").is_some_and(|value| value == "1") {
-            // A closed stderr must not stop an otherwise valid script.
-            let _ = std::io::stderr().write_all(STARTED);
-        }
+        report_started();
         let mut results = Vec::with_capacity(prepared.len());
         for (index, (prepared, arguments)) in prepared.iter().enumerate() {
             statement.set(index + 1);
@@ -239,10 +335,15 @@ mod tests {
         assert!(!valid_spans("  ", &[span(0, 1)]));
         assert!(!valid_spans("SELECT 1", &[span(0, 1); 9]));
         let script = "SELECT {{a}}, {{b}}; SELECT {{a}}";
-        let (checked, required) = statements(script, &[span(0, 20), span(21, script.len())]).unwrap();
+        let (checked, required) = statements(script, &[span(0, 20), span(21, script.len())], Dialect::Postgres).unwrap();
         assert_eq!(required, ["a", "b"]);
         assert_eq!(checked[1].names, ["a"]);
-        assert_eq!(statements("SELECT $1", &[span(0, 9)]).err().map(|issue| (issue.code, issue.statement)), Some(("unsupported_statement", 1)));
-        assert_eq!(statements("DELETE FROM t", &[span(0, 13)]).err().map(|issue| issue.code), Some("unsupported_statement"));
+        let postgres = Dialect::Postgres;
+        assert_eq!(statements("SELECT $1", &[span(0, 9)], postgres).err().map(|issue| (issue.code, issue.statement)), Some(("unsupported_statement", 1)));
+        assert_eq!(statements("DELETE FROM t", &[span(0, 13)], postgres).err().map(|issue| issue.code), Some("unsupported_statement"));
+        let mysql = Dialect::mysql("");
+        assert_eq!(statements("SELECT ?", &[span(0, 8)], mysql).err().map(|issue| issue.code), Some("unsupported_statement"));
+        assert_eq!(statements("SELECT $1", &[span(0, 9)], mysql).err().map(|issue| issue.code), None);
+        assert_eq!(statements("TABLE t", &[span(0, 7)], mysql).err().map(|issue| issue.code), Some("unsupported_statement"));
     }
 }
