@@ -839,3 +839,60 @@ fn native_data_snapshots_match_the_go_driver() {
     compare_delegated(&cluster, "native-data-snapshot", serde_json::json!({"object": object, "sql": ""}));
     compare_delegated(&cluster, "native-data-snapshot", serde_json::json!({"object": object, "filters": []}));
 }
+
+#[test]
+fn object_lookups_and_searches_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in BROWSE_FIXTURE {
+        cluster.psql_in("app", sql);
+    }
+    cluster.psql_in(
+        "app",
+        "DO $$ BEGIN FOR i IN 1..120 LOOP EXECUTE format('CREATE TABLE public.%I (id int)', 'bulk_' || lpad(i::text, 3, '0')); END LOOP; END $$",
+    );
+    cluster.psql_in("app", "CREATE SCHEMA \"Şema\"; CREATE TABLE \"Şema\".\"Tablo Bir\" (id int); CREATE VIEW \"Şema\".\"görünüm\" AS SELECT 1 AS x");
+    let run = |user: &str, op: &str, fields: serde_json::Value| compare(&cluster, user, "app", op, fields).unwrap();
+    let lookup = |user: &str, schema: &str, name: &str, kind: &str| {
+        run(user, "lookup-object", serde_json::json!({"object": {"schema": schema, "name": name, "kind": kind}}))
+    };
+    assert!(lookup("postgres", "Şema", "Tablo Bir", "").contains("\"objects\""));
+    for (user, schema, name, kind) in [
+        ("postgres", "public", "bulk_001", ""),
+        ("postgres", "Şema", "görünüm", ""),
+        ("postgres", "public", "BULK_001", ""),
+        ("postgres", "public", "missing", ""),
+        ("postgres", "public", "bulk_001", "table"),
+        ("postgres", "", "bulk_001", ""),
+        ("postgres", "public", "", ""),
+        ("postgres", "public", "a\tb", ""),
+        ("postgres", "public", &"x".repeat(513), ""),
+        ("reader", "public", "bulk_001", ""),
+    ] {
+        lookup(user, schema, name, kind);
+    }
+    let search = |user: &str, fields: serde_json::Value| run(user, "search-objects", serde_json::json!({"object_search": fields}));
+    let first = search("postgres", serde_json::json!({"query": "bulk"}));
+    assert!(first.contains("\"more_objects\":true"), "{first}");
+    for fields in [
+        serde_json::json!({"query": ""}),
+        serde_json::json!({"query": "BULK_1"}),
+        serde_json::json!({"query": "view"}),
+        serde_json::json!({"query": "şema.t"}),
+        serde_json::json!({"query": "%"}),
+        serde_json::json!({"query": "bulk", "schema": "public"}),
+        serde_json::json!({"query": "bulk", "schema": "Şema"}),
+        serde_json::json!({"query": "bulk", "after": {"schema": "public", "name": "bulk_100", "kind": "table"}}),
+        serde_json::json!({"query": "", "schema": "public", "after": {"schema": "public", "name": "bulk_050", "kind": "table"}}),
+        serde_json::json!({"query": "", "schema": "public", "after": {"schema": "other", "name": "x", "kind": "table"}}),
+        serde_json::json!({"query": "", "after": {"schema": "public", "name": "", "kind": "table"}}),
+        serde_json::json!({"query": "a\u{0}b"}),
+        serde_json::json!({"query": "x".repeat(1025)}),
+        serde_json::json!({"query": "x".repeat(1024)}),
+    ] {
+        search("postgres", fields);
+    }
+    search("reader", serde_json::json!({"query": "bulk"}));
+    run("postgres", "search-objects", serde_json::json!({}));
+    compare_delegated(&cluster, "lookup-object", serde_json::json!({"object": {"schema": "public", "name": "a\u{200b}b"}}));
+    compare_delegated(&cluster, "search-objects", serde_json::json!({"object_search": {"query": "a", "limit": 1}}));
+}

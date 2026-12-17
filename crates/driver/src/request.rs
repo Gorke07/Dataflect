@@ -11,7 +11,18 @@ use crate::source::Source;
 /// Operations with at least one case answered here. For any other operation the process is replaced by the Go build
 /// before stdin is read.
 pub fn answered_here(operation: &str) -> bool {
-    matches!(operation, "verify-profile" | "query" | "objects" | "open-object" | "native-schema-names" | "native-schema-snapshot" | "native-data-snapshot")
+    matches!(
+        operation,
+        "verify-profile"
+            | "query"
+            | "objects"
+            | "open-object"
+            | "native-schema-names"
+            | "native-schema-snapshot"
+            | "native-data-snapshot"
+            | "lookup-object"
+            | "search-objects"
+    )
 }
 
 /// A request answered here: the operation and its connection.
@@ -28,6 +39,8 @@ pub struct Request {
     browse: Option<crate::browse::Browse>,
     #[serde(default)]
     schema_name: Option<String>,
+    #[serde(default)]
+    object_search: Option<crate::browse::ObjectSearch>,
 }
 
 impl Request {
@@ -39,6 +52,9 @@ impl Request {
     }
 
     fn covered(&self) -> bool {
+        if self.object_search.is_some() && self.operation != "search-objects" {
+            return false;
+        }
         match self.operation.as_str() {
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
@@ -57,6 +73,18 @@ impl Request {
             "native-data-snapshot" => {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_some()
             }
+            "lookup-object" => {
+                self.native_postgres()
+                    && self.sql.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.object_search.is_none()
+                    && self
+                        .object
+                        .as_ref()
+                        .is_some_and(|object| crate::browse::plainly_classified(&object.schema) && crate::browse::plainly_classified(&object.name))
+            }
+            "search-objects" => self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none(),
             "open-object" => self.native_postgres() && self.sql.is_none() && self.schema_name.is_none() && self.object.is_some(),
             _ => false,
         }
@@ -64,7 +92,7 @@ impl Request {
 
     /// No operation fields besides the connection.
     fn no_fields(&self) -> bool {
-        self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_none()
+        self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object_search.is_none()
     }
 
     /// The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
@@ -121,6 +149,20 @@ pub async fn run(request: &Request) -> Reply {
             Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
+        "lookup-object" => {
+            let object = request.object.clone().unwrap_or_default();
+            match crate::browse::lookup_object(&request.source, &object).await {
+                Ok(objects) => Reply { objects, ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
+        "search-objects" => {
+            let search = request.object_search.clone().unwrap_or_default();
+            match crate::browse::search_objects(&request.source, &search).await {
+                Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
         "open-object" => {
             let object = request.object.clone().unwrap_or_default();
             match crate::browse::open_object(&request.source, &object, request.browse.as_ref()).await {
@@ -202,6 +244,14 @@ mod tests {
         assert!(parse("native-schema-snapshot", r#","schema_name":"s""#).is_some());
         assert!(parse("native-schema-snapshot", "").is_none());
         assert!(parse("query", r#","sql":"SELECT 1","schema_name":"s""#).is_none());
+        assert!(parse("search-objects", "").is_some());
+        assert!(parse("search-objects", r#","object_search":{"query":"a","after":{"schema":"s","name":"n","kind":"table"}}"#).is_some());
+        assert!(parse("search-objects", r#","object_search":{"query":"a","limit":1}"#).is_none());
+        assert!(parse("objects", r#","object_search":{}"#).is_none());
+        assert!(parse("lookup-object", r#","object":{"schema":"Şema","name":"tablo 1"}"#).is_some());
+        // Names with characters outside letters, digits and printable ASCII are classified by the Go build.
+        assert!(parse("lookup-object", r#","object":{"schema":"s","name":"a\u200bb"}"#).is_none());
+        assert!(parse("lookup-object", "").is_none());
     }
 
     #[test]

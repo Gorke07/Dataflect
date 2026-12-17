@@ -117,6 +117,109 @@ pub async fn list_objects(source: &Source) -> Result<(Vec<Object>, bool), Issue>
     .await
 }
 
+/// Objects per search page (`objectSearchPageSize`).
+const SEARCH_PAGE: usize = 100;
+/// The longest search text (`objectSearchQueryLimit`).
+const SEARCH_QUERY_LIMIT: usize = 1024;
+
+/// An object search (`objectSearch`).
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ObjectSearch {
+    pub(crate) query: String,
+    pub(crate) schema: Option<String>,
+    pub(crate) after: Option<Object>,
+}
+
+/// Whether every character of the name is one this program can classify as Go's `validCatalogIdentifier` does:
+/// letters and digits in any script, and printable ASCII. Names with other characters go to the Go build.
+pub(crate) fn plainly_classified(name: &str) -> bool {
+    name.chars().all(|char| char.is_alphanumeric() || (' '..='~').contains(&char) || char.is_ascii_control())
+}
+
+/// A name the catalog lookup accepts (`validCatalogIdentifier`), for names [`plainly_classified`] accepts.
+fn valid_catalog_identifier(name: &str) -> bool {
+    !name.is_empty() && name.len() <= IDENTIFIER_LIMIT && !name.chars().any(char::is_control)
+}
+
+fn sort_key(expression: &str) -> String {
+    format!("CAST({expression} AS text) COLLATE \"C\"")
+}
+
+/// `lookup-object`: the readable table or view with exactly this schema and name, if there is one.
+pub async fn lookup_object(source: &Source, object: &Object) -> Result<Vec<Object>, Issue> {
+    postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        // The Go driver connects before it looks at the request.
+        if !valid_catalog_identifier(&object.schema) || !valid_catalog_identifier(&object.name) || !object.kind.is_empty() {
+            return Err(Issue::Failed);
+        }
+        let sql = format!(
+            "SELECT object_schema,object_name,object_kind FROM ({}) AS candidate WHERE {}={} AND {}={} LIMIT 2",
+            object_list_source(),
+            sort_key("object_schema"),
+            sort_key("$1"),
+            sort_key("object_name"),
+            sort_key("$2")
+        );
+        let (rows, _) = text_rows(&session.client, &sql, &[&object.schema, &object.name], 1).await?;
+        objects(rows)
+    })
+    .await
+}
+
+/// `search-objects`: a page of readable objects whose qualified name or kind contains the text, after a cursor.
+pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(Vec<Object>, bool), Issue> {
+    let checked = search_sql(search);
+    postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        // The Go driver connects before it looks at the request.
+        let (sql, params) = checked.clone()?;
+        let params: Vec<&str> = params.iter().map(String::as_str).collect();
+        let (rows, more) = text_rows(&session.client, &sql, &params, SEARCH_PAGE).await?;
+        Ok((objects(rows)?, more))
+    })
+    .await
+}
+
+/// The search statement and its parameters (`searchObjects`).
+fn search_sql(search: &ObjectSearch) -> Result<(String, Vec<String>), Issue> {
+    if search.query.len() > SEARCH_QUERY_LIMIT || search.query.contains('\0') || search.schema.as_deref().is_some_and(|schema| schema.contains('\0')) {
+        return Err(Issue::Failed);
+    }
+    if let Some(cursor) = &search.after
+        && (cursor.name.is_empty()
+            || cursor.name.contains('\0')
+            || cursor.schema.contains('\0')
+            || search.schema.as_ref().is_some_and(|schema| *schema != cursor.schema))
+    {
+        return Err(Issue::Failed);
+    }
+    let mut params: Vec<String> = Vec::new();
+    let bind = |params: &mut Vec<String>, value: &str| {
+        params.push(value.to_owned());
+        format!("${}", params.len())
+    };
+    let mut clauses = Vec::new();
+    if let Some(schema) = &search.schema {
+        let schema = bind(&mut params, schema);
+        clauses.push(format!("{} = {}", sort_key("object_schema"), sort_key(&schema)));
+    }
+    if !search.query.is_empty() {
+        let qualified = format!("strpos(lower(object_schema || '.' || object_name) COLLATE \"C\",lower({}))>0", bind(&mut params, &search.query));
+        let kind = format!("strpos(lower(object_kind) COLLATE \"C\",lower({}))>0", bind(&mut params, &search.query));
+        clauses.push(format!("({qualified} OR {kind})"));
+    }
+    if let Some(cursor) = &search.after {
+        let (schema, name) = (bind(&mut params, &cursor.schema), bind(&mut params, &cursor.name));
+        clauses.push(format!("({}, {}) > ({}, {})", sort_key("object_schema"), sort_key("object_name"), sort_key(&schema), sort_key(&name)));
+    }
+    let mut sql = format!("SELECT object_schema, object_name, object_kind FROM ({}) AS candidate", object_list_source());
+    if !clauses.is_empty() {
+        sql.push_str(&format!(" WHERE {}", clauses.join(" AND ")));
+    }
+    sql.push_str(&format!(" ORDER BY {}, {} LIMIT {}", sort_key("object_schema"), sort_key("object_name"), SEARCH_PAGE + 1));
+    Ok((sql, params))
+}
+
 /// A browse request after `applyRemoteBrowse`: filters as `contains`, sorts with a direction, a page and a search.
 struct Settings<'a> {
     filters: Vec<(&'a str, &'a str)>,

@@ -86,7 +86,7 @@ korunuyor.
    isteğe ulaştığını da denetliyor.
 3. PostgreSQL okuma: `objects`, `open-object`, `query`, `native-schema-names`, `native-schema-snapshot`,
    `native-data-snapshot`. **Bitti** (salt okunur, doğrudan TLS bağlantı için). Bu adımın listesinde olmayan diğer
-   okuma işlemleri (`explain`, `lookup-object`, `search-objects`, `sql-catalog`, `columns`, `indexes`, `triggers`,
+   okuma işlemleri (`explain`, `sql-catalog`, `columns`, `indexes`, `triggers`,
    `constraints`, `definition`, `count-rows`, `session-activity` ve benzerleri) hâlâ Go'da. **Ayrıntı:** imleçsiz ve parametresiz `query`, `objects` ve `open-object` (salt okunur,
    doğrudan TLS) Rust'ta. İmleçli (`cursor`/`sql_span`), parametreli ya da `{{ad}}` içeren sorgular ve eski
    `filters`/`sorts`/`page` alanlarıyla gelen `open-object` istekleri hâlâ Go'ya gidiyor.
@@ -133,6 +133,10 @@ korunuyor.
      cascade içeren yabancı anahtar ve 17 ret durumu (anahtarsız, float ya da ifade anahtarı, `inet`, `char(n)`
      (`bpchar`), NaN, sonsuz, 1 MiB'lık hücre, 10 001 satır, 130 sütun, 32 MiB'ı aşan yanıt, bölümlenmiş tablo, RLS,
      görünmeyen ya da yanlış türde nesne) Go ile bayt bayt aynı. Go'nun iki birim testi Rust'a çevrildi.
+   - **Nesne arama** (`browse.rs`). `lookup-object` ve `search-objects` (sayfa 100, imleçle devam). Go'nun
+     `validCatalogIdentifier` denetimi Unicode `Cf`/`Zl`/`Zp` tablolarına bakıyor; bu tabloları kopyalamak yerine harf,
+     rakam ve yazdırılabilir ASCII dışında karakter içeren adlar Go'ya bırakılıyor. Canlı testte Türkçe adlar, büyük-küçük
+     harf, imleçler, şema süzgeci, 1024 baytlık sınır, NUL ve yetkisiz kullanıcı Go ile bayt bayt aynı.
    - **Bilinçli fark: şema işlemlerinde hata metni.** Bu iki işlem Go'da "native read" değil; hata `{"error": metin}`
      olarak dönüyor. Uygulama boş olmayan her metni aynı şekilde "reddedildi" sayıyor (`parse_response`). Rust, Go'nun
      kendi yazdığı metinleri ve sunucu hatalarını (`ERROR: … (SQLSTATE …)`) aynen üretiyor; bağlantı hatası, zaman aşımı
