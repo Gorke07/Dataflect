@@ -409,6 +409,14 @@ impl Conn {
         conn.init_capabilities(server_capabilities, server_ext, !source.database.is_empty());
         conn.write_handshake_response(source, settings, &response, &plugin).await?;
         conn.handle_auth_result(&auth_data, &plugin).await?;
+        // `handleParams`: the profile's session time zone, a canonical offset, on every physical connection.
+        let zone = source.session_time_zone();
+        if !zone.is_empty()
+            && let Err(error) = conn.exec(&format!("SET time_zone = '{zone}'")).await
+        {
+            conn.close().await;
+            return Err(error);
+        }
         // `mysqlClientIdentityConnector`: after the login, refuse a session that did not present the identity.
         if settings.identity.as_ref().is_some_and(|identity| !identity.presented()) {
             conn.close().await;

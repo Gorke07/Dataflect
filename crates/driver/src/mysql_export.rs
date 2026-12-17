@@ -21,31 +21,7 @@ fn exact_number(type_name: &str) -> bool {
     matches!(type_name, "NUMERIC" | "DECIMAL" | "UNSIGNED BIGINT")
 }
 
-/// `mysqlFixedTransferZone`: the offset in seconds east of UTC of a session time zone that names a fixed offset.
-/// A named zone such as `SYSTEM`, or GMT that may observe daylight saving time, has none.
-fn fixed_zone(zone: &str) -> Option<i64> {
-    if matches!(zone, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") {
-        return Some(0);
-    }
-    let bytes = zone.as_bytes();
-    let digit = |index: usize| bytes.get(index).filter(|byte| byte.is_ascii_digit()).map(|byte| i64::from(byte - b'0'));
-    if bytes.len() != 6 || bytes[3] != b':' {
-        return None;
-    }
-    let sign = match bytes[0] {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let hours = digit(1)? * 10 + digit(2)?;
-    let minutes = digit(4)? * 10 + digit(5)?;
-    // Go reads the offset and must print it back the same: `-00:00` prints as `+00:00`, `:60` as the next hour.
-    if hours > 24 || minutes > 59 || sign < 0 && hours == 0 && minutes == 0 {
-        return None;
-    }
-    let offset = sign * (hours * 3600 + minutes * 60);
-    (offset.abs() <= 14 * 3600).then_some(offset)
-}
+use crate::source::mysql_fixed_zone as fixed_zone;
 
 /// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's algorithm).
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {

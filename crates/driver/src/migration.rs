@@ -451,6 +451,8 @@ struct DigestSource<'a> {
     client_certificate_pem: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     client_private_key_pem: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    mysql_session_time_zone: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     read_only: bool,
 }
@@ -472,6 +474,7 @@ impl<'a> DigestSource<'a> {
             ca_certificate_pem: source.ca_certificate_pem.as_deref().unwrap_or_default(),
             client_certificate_pem: source.client_certificate_pem.as_deref().unwrap_or_default(),
             client_private_key_pem: source.client_private_key_pem.as_deref().unwrap_or_default(),
+            mysql_session_time_zone: source.session_time_zone(),
             read_only,
         }
     }

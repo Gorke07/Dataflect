@@ -581,7 +581,7 @@ async fn collect_rows(client: &Client, object: &Object, columns: &[DataColumn], 
 }
 
 /// The connection as the layout revision records it: Go's `source` without credentials (`withoutCredentials`) and
-/// marked writable, in Go's field order. `path` and `mysql_session_time_zone` never reach a PostgreSQL snapshot.
+/// marked writable, in Go's field order. `path` never reaches a snapshot.
 #[derive(Serialize)]
 pub(crate) struct LayoutSource<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
@@ -597,6 +597,8 @@ pub(crate) struct LayoutSource<'a> {
     user: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     local_plaintext: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    mysql_session_time_zone: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     read_only: bool,
 }
@@ -612,6 +614,7 @@ impl<'a> LayoutSource<'a> {
             database: &source.database,
             user: &source.user,
             local_plaintext: source.local_plaintext == Some(true),
+            mysql_session_time_zone: source.session_time_zone(),
             read_only,
         }
     }

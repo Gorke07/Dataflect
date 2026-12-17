@@ -415,6 +415,11 @@ biçimler:
   ikili protokolle, süzgeçsiz ilişki metin protokolüyle, süzgeçli ilişki yine ikili protokolle okunuyor; değerler
   go-sql-driver'ın verdiği gibi (tamsayı ve kayan sayılar sayı, gerisi bayt), tür adları `typeDatabaseName` ile.
   TIMESTAMP oturumun sabit saat diliminden UTC'ye taşınıyor; sabit dilim yoksa çıkış kodu 24. Go ile aynı.
+- **MySQL oturum saat dilimi (`mysql_session_time_zone`): bitti.** Go'nun profil kuralına uyan dilim (-13:59 ile
+  +14:00 arası sabit ofset, `-00:00` ve `-14:00` hariç) girişten hemen sonra `SET time_zone = '…'` ile uygulanıyor
+  (`handleParams`) ve düzen ile şekil özetlerindeki bağlantıya giriyor. Geçersiz ya da MySQL dışı dilim Go'ya kalıyor
+  (Go isteği reddediyor). MariaDB'nin kabul etmediği uçlarda (-13:59, +14:00) giriş her iki sürücüde aynı biçimde
+  başarısız. Doğrulama, sorgu, tablo açma, veri anlık görüntüsü, tarama ve dışa aktarma Go ile aynı.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

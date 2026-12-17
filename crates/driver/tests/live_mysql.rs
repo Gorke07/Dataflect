@@ -1353,3 +1353,42 @@ fn mysql_exports_match_the_go_driver() {
 fn mariadb_exports_match_the_go_driver() {
     exports_match(Flavor::MariaDb);
 }
+
+fn session_time_zones_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(
+        "CREATE TABLE app.stamps (id int PRIMARY KEY, at timestamp(3) NULL, local datetime NULL);
+         INSERT INTO app.stamps VALUES (1, '2024-01-02 03:04:05.250', '2024-01-02 03:04:05'), (2, NULL, NULL);",
+    );
+    let table = serde_json::json!({"schema": "app", "name": "stamps", "kind": "table"});
+    for zone in ["+00:00", "+05:30", "-13:59", "+14:00", "-03:00"] {
+        let mut source = server.source();
+        source["mysql_session_time_zone"] = zone.into();
+        let run = |operation: &str, fields: serde_json::Value| {
+            let mut request = serde_json::json!({"operation": operation, "source": source.clone()});
+            request.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            same_reply(operation, request)
+        };
+        let Some(verified) = run("verify-profile", serde_json::json!({})) else { return };
+        // MariaDB accepts offsets from -12:59 to +13:00 only, so the login itself fails at the edges.
+        let refused = flavor == Flavor::MariaDb && matches!(zone, "-13:59" | "+14:00");
+        assert_eq!(verified.get("profile_verified").is_some(), !refused, "{zone}: {verified}");
+        run("query", serde_json::json!({"sql": "SELECT @@session.time_zone, at, local, UNIX_TIMESTAMP(at) FROM app.stamps ORDER BY id"}));
+        run("open-object", serde_json::json!({"object": table}));
+        run("native-data-snapshot", serde_json::json!({"object": table}));
+        run("native-data-scan", serde_json::json!({"object": table, "native_data_scan": {"limit": 5}}));
+        for operation in ["native-export-csv", "native-export-jsonl"] {
+            compare_export(&server, "app", operation, &serde_json::json!({"object": table, "source": source.clone()}));
+        }
+    }
+}
+
+#[test]
+fn mysql_session_time_zones_match_the_go_driver() {
+    session_time_zones_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_session_time_zones_match_the_go_driver() {
+    session_time_zones_match(Flavor::MariaDb);
+}

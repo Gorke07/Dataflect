@@ -27,17 +27,48 @@ pub struct Source {
     pub client_private_key_pem: Option<String>,
     #[serde(default)]
     pub ssh_bastion: Option<String>,
-    /// Present at all, even as `null`: Go rejects a `null` here, and any value outside MySQL.
+    /// The value as sent, when present at all, even as `null`: Go rejects a `null` here, and any value outside MySQL.
     #[serde(default, deserialize_with = "present")]
-    mysql_session_time_zone: bool,
+    mysql_session_time_zone: Option<serde_json::Value>,
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
     pub local_plaintext: Option<bool>,
 }
 
-fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
+/// `mysqlFixedTransferZone`: the offset in seconds east of UTC of a MySQL time zone that names a fixed offset. A
+/// named zone such as `SYSTEM`, or GMT that may observe daylight saving time, has none.
+pub(crate) fn mysql_fixed_zone(zone: &str) -> Option<i64> {
+    if matches!(zone, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") {
+        return Some(0);
+    }
+    let bytes = zone.as_bytes();
+    let digit = |index: usize| bytes.get(index).filter(|byte| byte.is_ascii_digit()).map(|byte| i64::from(byte - b'0'));
+    if bytes.len() != 6 || bytes[3] != b':' {
+        return None;
+    }
+    let sign = match bytes[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let hours = digit(1)? * 10 + digit(2)?;
+    let minutes = digit(4)? * 10 + digit(5)?;
+    // Go reads the offset and must print it back the same: `-00:00` prints as `+00:00`, `:60` as the next hour.
+    if hours > 24 || minutes > 59 || sign < 0 && hours == 0 && minutes == 0 {
+        return None;
+    }
+    let offset = sign * (hours * 3600 + minutes * 60);
+    (offset.abs() <= 14 * 3600).then_some(offset)
+}
+
+/// `validMySQLProfileTimeZone`: a fixed offset from -13:59 to +14:00.
+fn valid_profile_zone(zone: &str) -> bool {
+    zone.len() == 6 && zone.starts_with(['+', '-']) && zone != "-00:00" && zone != "-14:00" && mysql_fixed_zone(zone).is_some()
 }
 
 fn set(value: &Option<String>) -> bool {
@@ -48,7 +79,20 @@ impl Source {
     /// A TLS connection to the server, with or without a client certificate or an SSH hop: the connection kind the
     /// Rust driver answers so far.
     pub fn direct_tls(&self) -> bool {
-        !self.mysql_session_time_zone && !set(&self.path) && self.local_plaintext != Some(true)
+        let zone = match &self.mysql_session_time_zone {
+            None => true,
+            Some(serde_json::Value::String(zone)) => self.engine == "mysql" && valid_profile_zone(zone),
+            Some(_) => false,
+        };
+        zone && !set(&self.path) && self.local_plaintext != Some(true)
+    }
+
+    /// The MySQL session time zone the connection sets after login (`mysql_session_time_zone`), when one is given.
+    pub(crate) fn session_time_zone(&self) -> &str {
+        match &self.mysql_session_time_zone {
+            Some(serde_json::Value::String(zone)) => zone,
+            _ => "",
+        }
     }
 
     /// Whether the connection names a client certificate or key: Go then requires both, and presents them.

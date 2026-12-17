@@ -878,14 +878,23 @@ mod tests {
         assert!(request(&format!(r#"{{"operation":"verify-profile",{identity}}}"#)).is_some());
         let bastion = SOURCE.replace("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\"");
         assert!(request(&format!(r#"{{"operation":"verify-profile",{bastion}}}"#)).is_some());
-        // MySQL and MariaDB: a direct read-only profile check is answered here; over SSH, writable, with a session
-        // time zone, or any other operation, it goes to Go.
+        // MySQL and MariaDB: a direct read-only profile check is answered here, also with a valid session time zone;
+        // over SSH, writable, with a zone Go refuses, or any other operation, it goes to Go.
         let mysql = SOURCE.replace("postgres", "mysql");
         assert!(request(&format!(r#"{{"operation":"verify-profile",{mysql}}}"#)).is_some());
+        for zone in ["+00:00", "-13:59", "+14:00", "+05:30"] {
+            let zoned = mysql.replace("\"read_only\":true", &format!("\"read_only\":true,\"mysql_session_time_zone\":\"{zone}\""));
+            assert!(request(&format!(r#"{{"operation":"verify-profile",{zoned}}}"#)).is_some(), "{zone}");
+        }
         for (from, to) in [
             ("\"read_only\":true", "\"read_only\":false"),
             ("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""),
-            ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"+00:00\""),
+            ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":null"),
+            ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"-00:00\""),
+            ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"-14:00\""),
+            ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"UTC\""),
+            ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"\""),
+            ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":3"),
         ] {
             assert!(request(&format!(r#"{{"operation":"verify-profile",{}}}"#, mysql.replace(from, to))).is_none(), "{to}");
         }
