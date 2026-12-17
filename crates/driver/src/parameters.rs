@@ -20,9 +20,9 @@ const MAX_TOTAL_BYTES: usize = 48 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct Parameter {
     #[serde(default)]
-    kind: Option<String>,
+    pub(crate) kind: Option<String>,
     #[serde(default)]
-    text: Option<String>,
+    pub(crate) text: Option<String>,
 }
 
 /// The statement with `$N` markers, the text sent for each marker (`None` for NULL) and the distinct names in order.
@@ -33,7 +33,7 @@ pub struct Bound {
 }
 
 /// `finiteNumber`: a decimal number Go's `ParseFloat` reads as finite, without hexadecimal or underscores.
-fn finite_number(text: &str) -> Option<f64> {
+pub(crate) fn finite_number(text: &str) -> Option<f64> {
     if text.contains(['_', 'x', 'X', 'p', 'P']) {
         return None;
     }
@@ -252,7 +252,7 @@ pub fn scan_sites(statement: &str, reject_native_bind: bool) -> Result<Vec<Site>
 }
 
 /// `readQueryParameterSite`: the `{{name}}` at `start`, standing apart from adjacent words.
-fn site(statement: &str, start: usize) -> Option<Site> {
+pub(crate) fn site(statement: &str, start: usize) -> Option<Site> {
     let text = statement.as_bytes();
     let name_start = start + 2;
     let mut end = name_start;

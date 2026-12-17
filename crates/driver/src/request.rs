@@ -36,6 +36,8 @@ pub fn answered_here(operation: &str) -> bool {
             | "native-export-jsonl"
             | "plan"
             | "apply"
+            | "native-sql-write-review"
+            | "native-sql-write-apply"
     )
 }
 
@@ -77,6 +79,8 @@ pub struct Request {
     write_environment: Option<String>,
     #[serde(default)]
     reviewed_change_digest: Option<String>,
+    #[serde(default)]
+    native_sql_write: Option<crate::sql_write::Input>,
 }
 
 impl Request {
@@ -93,7 +97,15 @@ impl Request {
         // Staged edits are decoded strictly here too: the app sends no nulls and no repeated keys.
         if matches!(
             operation,
-            "native-query-script" | "native-data-scan" | "native-data-probe" | "native-export-csv" | "native-export-jsonl" | "plan" | "apply"
+            "native-query-script"
+                | "native-data-scan"
+                | "native-data-probe"
+                | "native-export-csv"
+                | "native-export-jsonl"
+                | "plan"
+                | "apply"
+                | "native-sql-write-review"
+                | "native-sql-write-apply"
         ) && !strict::deep(input)
         {
             return None;
@@ -108,7 +120,11 @@ impl Request {
         let query = self.operation == "query" || self.operation == "explain";
         let script = self.operation == "native-query-script";
         let export = self.export_format().is_some();
-        if !query && (self.sql_cursor.is_some() || self.sql_span.is_some()) || !query && !script && !export && self.parameters.is_some() {
+        let sql_write = matches!(self.operation.as_str(), "native-sql-write-review" | "native-sql-write-apply");
+        if !sql_write && self.native_sql_write.is_some() {
+            return false;
+        }
+        if !query && (self.sql_cursor.is_some() || self.sql_span.is_some()) || !query && !script && !export && !sql_write && self.parameters.is_some() {
             return false;
         }
         if !script && (self.sql_script.is_some() || self.query_row_limit.is_some() || self.query_timeout_seconds.is_some()) {
@@ -135,6 +151,17 @@ impl Request {
                     && self.write_environment.is_some()
                     && self.no_other_fields()
                     && !crate::changes::classified_policy()
+            }
+            // A reviewed SQL write on PostgreSQL. Parameters Go refuses while decoding (none, too many or badly named)
+            // are left to it.
+            "native-sql-write-review" | "native-sql-write-apply" => {
+                self.source.engine == "postgres"
+                    && self.source.direct_tls()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.object_search.is_none()
+                    && self.sql_script.is_none()
+                    && self.parameters.as_ref().is_none_or(|parameters| crate::parameters::valid_script_names(parameters.keys()))
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" | "objects" | "native-schema-names" => self.native_postgres() && self.no_fields(),
@@ -268,6 +295,11 @@ pub struct Reply {
     policy_denied: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     ssh_issue: Option<crate::ssh::SshIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_sql_write: Option<crate::sql_write::Receipt>,
+    // Go's SQL Server edit and migration fields come here when those operations move.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_sql_write_issue: Option<crate::sql_write::Stop>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_data_snapshot: Option<crate::data::Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -403,6 +435,22 @@ pub async fn run(request: &Request) -> Reply {
             |error| Reply::write_error(&error, &request.source.password),
             |plan| plan.map_or_else(Reply::default, |plan| Reply { updates: Some(plan.updates), change_digest: Some(plan.digest), ..Reply::default() }),
         ),
+        "native-sql-write-review" | "native-sql-write-apply" => {
+            let apply = request.operation == "native-sql-write-apply";
+            let parameters = request.parameters.as_ref();
+            match crate::sql_write::run(apply, &request.source, request.object.as_ref(), request.sql.as_deref(), parameters, request.native_sql_write.as_ref())
+                .await
+            {
+                crate::sql_write::Outcome::Receipt(receipt) => Reply { native_sql_write: Some(receipt), ..Reply::default() },
+                crate::sql_write::Outcome::Required(names) => Reply { required_parameters: Some(names), ..Reply::default() },
+                crate::sql_write::Outcome::Stopped(crate::sql_write::Stop::Denied) => {
+                    Reply { policy_denied: true, error: Some(crate::policy::DENIED.into()), ..Reply::default() }
+                }
+                crate::sql_write::Outcome::Stopped(stop) => {
+                    Reply { native_sql_write_issue: Some(stop), change_outcome_unknown: stop == crate::sql_write::Stop::CommitUnconfirmed, ..Reply::default() }
+                }
+            }
+        }
         "relation-structure" => match crate::structure::relation_structure(&request.source, &request.object.clone().unwrap_or_default()).await {
             Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),

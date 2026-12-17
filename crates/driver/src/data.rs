@@ -648,7 +648,7 @@ const LAYOUT: &str = r"SELECT c.oid::text,pg_catalog.left(pg_catalog.jsonb_build
 
 /// Whether deleting rows could change other tables through a cascading or setting foreign key
 /// (`postgresHasMutatingDeleteCascades`); an unreadable answer counts as yes.
-async fn mutating_delete_cascades(client: &Client, object: &Object) -> bool {
+pub(crate) async fn mutating_delete_cascades(client: &Client, object: &Object) -> bool {
     let answer = raw_rows(
         client,
         "SELECT EXISTS (

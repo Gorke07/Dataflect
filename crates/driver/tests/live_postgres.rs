@@ -2190,9 +2190,14 @@ const STAGED_FIXTURE: &[&str] = &[
 ];
 
 fn staged_cluster() -> Option<Cluster> {
+    template_cluster(STAGED_FIXTURE)
+}
+
+/// A cluster whose `pristine` template holds `fixture`.
+fn template_cluster(fixture: &[&str]) -> Option<Cluster> {
     let cluster = Cluster::start()?;
     cluster.psql("CREATE DATABASE pristine");
-    for statement in STAGED_FIXTURE {
+    for statement in fixture {
         cluster.psql_in("pristine", statement);
     }
     Some(cluster)
@@ -2609,4 +2614,261 @@ fn sigterm_ends_a_staged_apply_as_in_go() {
     assert_eq!((have.code, have.stdout.lines().count()), (want.code, want.stdout.lines().count()));
     assert_eq!(want.code, None);
     assert!(go_state == before && rust_state == before);
+}
+
+/// Tables for reviewed SQL writes.
+const SQL_WRITE_FIXTURE: &[&str] = &[
+    "CREATE SCHEMA shop",
+    "CREATE DOMAIN shop.label AS text CHECK (VALUE <> '')",
+    "CREATE TABLE shop.kinds (id integer PRIMARY KEY, small smallint, big bigint, amount numeric(6,2), loose numeric,
+       ratio real, precise double precision, flag boolean, note text, short varchar(5), doc json, body jsonb,
+       day date, at timestamp(3), seen timestamptz, uid uuid, raw bytea, required text NOT NULL DEFAULT 'r')",
+    "CREATE TABLE shop.labels (id integer PRIMARY KEY, tag shop.label)",
+    "CREATE TABLE shop.fixed (id integer PRIMARY KEY, code char(3))",
+    "INSERT INTO shop.fixed VALUES (1, 'abc')",
+    "INSERT INTO shop.labels VALUES (1, 'a')",
+    "INSERT INTO shop.kinds (id, small, amount, flag, note, day, uid) VALUES
+       (1, 1, 1.50, true, 'one', '2024-01-02', '6f1c1c0e-1d0e-4c55-9d0e-0a1b2c3d4e5f'),
+       (2, 2, NULL, false, 'two', NULL, NULL), (3, 2, 3.00, NULL, NULL, '1999-12-31', NULL)",
+    "CREATE TABLE shop.parents (id integer PRIMARY KEY, code text UNIQUE)",
+    "INSERT INTO shop.parents VALUES (1, 'a'), (2, 'b')",
+    "CREATE TABLE shop.children (id integer PRIMARY KEY, parent integer REFERENCES shop.parents ON DELETE CASCADE,
+       code text REFERENCES shop.parents (code) ON UPDATE CASCADE)",
+    "INSERT INTO shop.children VALUES (1, 1, 'a')",
+    "CREATE TABLE shop.computed (id integer PRIMARY KEY, base integer, twice integer GENERATED ALWAYS AS (base * 2) STORED)",
+    "INSERT INTO shop.computed (id, base) VALUES (1, 1)",
+    "CREATE TABLE shop.numbered (id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text)",
+    "CREATE TABLE shop.keyless (id integer, name text)",
+    "CREATE TABLE shop.watched (id integer PRIMARY KEY, name text)",
+    "CREATE FUNCTION shop.noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+    "CREATE TRIGGER watched_noop BEFORE UPDATE ON shop.watched FOR EACH ROW EXECUTE FUNCTION shop.noop()",
+    "CREATE TABLE shop.many (id integer PRIMARY KEY, grp integer)",
+    "INSERT INTO shop.many SELECT x, x % 2 FROM generate_series(1, 120) x",
+    "CREATE TABLE shop.pairs (a integer, b text, value text, PRIMARY KEY (b, a))",
+    "INSERT INTO shop.pairs VALUES (1, 'x', 'first')",
+];
+
+/// A reviewed SQL write: `apply` is writable with the digest, a review is read-only.
+fn sql_write(sql: &str, apply: Option<&str>, parameters: Option<serde_json::Value>) -> serde_json::Value {
+    let mut fields = serde_json::json!({
+        "sql": sql, "write_environment": null,
+        "native_sql_write": {"environment": "development"},
+        "source": {"read_only": apply.is_none()},
+    });
+    if let Some(digest) = apply {
+        fields["native_sql_write"]["digest"] = digest.into();
+    }
+    if let Some(parameters) = parameters {
+        fields["parameters"] = parameters;
+    }
+    fields
+}
+
+/// Review `sql` in both drivers, then apply it with the reviewed digest in both, comparing replies and end states.
+fn review_and_apply(cluster: &Cluster, sql: &str, parameters: Option<serde_json::Value>) -> Option<(serde_json::Value, serde_json::Value)> {
+    let review = reply_of(&compare_staged(cluster, "native-sql-write-review", sql_write(sql, None, parameters.clone()), true, &[])?);
+    let digest = review["native_sql_write"]["digest"].as_str().unwrap_or(&"0".repeat(64)).to_owned();
+    let applied = reply_of(&compare_staged(cluster, "native-sql-write-apply", sql_write(sql, Some(&digest), parameters), true, &[])?);
+    Some((review, applied))
+}
+
+#[test]
+fn sql_writes_match_the_go_driver() {
+    let Some(cluster) = template_cluster(SQL_WRITE_FIXTURE) else { return };
+    if common::go_driver().is_none() {
+        return;
+    }
+    // Statements that apply.
+    let applied = [
+        "UPDATE shop.kinds SET note = 'uno', short = 'abcde' WHERE id = 1",
+        "update SHOP.KINDS set NOTE = 'x' where SMALL = 2 and AMOUNT is null;",
+        "UPDATE shop.kinds SET amount = 1234.56, loose = 1e-30, ratio = 0.1, precise = 1e308, big = -9223372036854775808 WHERE id = 2",
+        "UPDATE shop.kinds SET flag = FALSE, doc = '{\"a\": [1, 2]}', body = '[{\"b\": null}]' WHERE id = 1",
+        "UPDATE shop.kinds SET day = '2024-02-29', at = '2024-01-02 03:04:05.123', seen = '2024-01-02T03:04:05.5+03:00' WHERE id = 3",
+        "UPDATE shop.kinds SET uid = '6F1C1C0E-1D0E-4C55-9D0E-0A1B2C3D4E5F', raw = '\\xDEADbeef' WHERE id = 2",
+        "UPDATE shop.kinds SET note = NULL WHERE uid = '6f1c1c0e-1d0e-4c55-9d0e-0a1b2c3d4e5f'",
+        "INSERT INTO shop.kinds (id, note, required) VALUES (10, 'ten', 'yes')",
+        "INSERT INTO shop.kinds (id) VALUES (11)",
+        "DELETE FROM shop.kinds WHERE id = 3",
+        "DELETE FROM shop.kinds WHERE note IS NOT NULL AND flag IS NULL",
+        "DELETE FROM shop.many WHERE grp = 1 AND id = 7",
+        "UPDATE shop.pairs SET value = 'changed' WHERE a = 1 AND b = 'x'",
+        "INSERT INTO shop.pairs (a, b, value) VALUES (2, 'y', NULL)",
+    ];
+    for sql in applied {
+        let (review, apply) = review_and_apply(&cluster, sql, None).unwrap();
+        assert!(review["native_sql_write"]["digest"].is_string(), "{sql}: {review}");
+        assert!(apply["native_sql_write"]["rows"].is_number(), "{sql}: {apply}");
+    }
+    // Statements refused before or after connecting.
+    let refused = [
+        "UPDATE shop.kinds SET short = 'abcdef' WHERE id = 1",
+        "UPDATE shop.kinds SET small = 32768 WHERE id = 1",
+        "UPDATE shop.kinds SET small = 1.5 WHERE id = 1",
+        "UPDATE shop.kinds SET small = '1' WHERE id = 1",
+        "UPDATE shop.kinds SET amount = 12345.6 WHERE id = 1",
+        "UPDATE shop.kinds SET amount = 1.005 WHERE id = 1",
+        "UPDATE shop.kinds SET ratio = 0.1000000001 WHERE id = 1",
+        "UPDATE shop.kinds SET flag = 1 WHERE id = 1",
+        "UPDATE shop.kinds SET note = TRUE WHERE id = 1",
+        "UPDATE shop.kinds SET note = 5 WHERE id = 1",
+        "UPDATE shop.kinds SET doc = '{bad' WHERE id = 1",
+        "UPDATE shop.kinds SET body = '\"\\ud800\"' WHERE id = 1",
+        "UPDATE shop.kinds SET day = '2023-02-29' WHERE id = 1",
+        "UPDATE shop.kinds SET day = '0000-01-01' WHERE id = 1",
+        "UPDATE shop.kinds SET at = '2024-01-02 03:04:05.1234' WHERE id = 1",
+        "UPDATE shop.kinds SET seen = '2024-01-02 03:04:05' WHERE id = 1",
+        "UPDATE shop.kinds SET uid = 'not-a-uuid' WHERE id = 1",
+        "UPDATE shop.kinds SET raw = 'deadbeef' WHERE id = 1",
+        "UPDATE shop.kinds SET raw = '\\xabc' WHERE id = 1",
+        "UPDATE shop.kinds SET required = NULL WHERE id = 1",
+        "UPDATE shop.kinds SET id = 5 WHERE id = 1",
+        "UPDATE shop.kinds SET missing = 1 WHERE id = 1",
+        "UPDATE shop.kinds SET note = 'x' WHERE missing = 1",
+        "UPDATE shop.kinds SET note = 'x' WHERE id = 404",
+        "INSERT INTO shop.kinds (id, note) VALUES (1, 'dup')",
+        "INSERT INTO shop.kinds (note) VALUES ('no key')",
+        "INSERT INTO shop.kinds (id, note) VALUES (NULL, 'null key')",
+        "INSERT INTO shop.numbered (id, name) VALUES (1, 'x')",
+        "INSERT INTO shop.numbered (name) VALUES ('x')",
+        "UPDATE shop.computed SET base = 2 WHERE id = 1",
+        "UPDATE shop.parents SET code = 'z' WHERE id = 1",
+        "DELETE FROM shop.parents WHERE id = 2",
+        "UPDATE shop.keyless SET name = 'x' WHERE id = 1",
+        "UPDATE shop.watched SET name = 'x' WHERE id = 1",
+        "DELETE FROM shop.many WHERE grp = 0",
+        "UPDATE shop.absent SET name = 'x' WHERE id = 1",
+        "UPDATE shop.labels SET tag = 'b' WHERE id = 1",
+        "UPDATE shop.fixed SET code = 'xy' WHERE id = 1",
+        "UPDATE public.kinds SET note = 'x' WHERE id = 1",
+        "UPDATE shop.kinds SET note = 'x' WHERE id = 1 OR id = 2",
+        "SELECT 1",
+        "",
+    ];
+    for sql in refused {
+        let review = reply_of(&compare_staged(&cluster, "native-sql-write-review", sql_write(sql, None, None), true, &[]).unwrap());
+        compare_staged(&cluster, "native-sql-write-apply", sql_write(sql, Some(&"0".repeat(64)), None), true, &[]);
+        assert!(review.get("native_sql_write").is_none() || sql.contains("404") || sql.contains("many") || sql.contains("children"), "{sql}: {review}");
+    }
+    // Parameters: discovery, binding, kinds and refusals.
+    let with = "UPDATE shop.kinds SET note = {{note}}, amount = {{amount}}, small = {{small}}, flag = {{flag}} WHERE id = {{id}}";
+    let values = serde_json::json!({
+        "note": {"kind": "text", "text": "<p>&"}, "amount": {"kind": "real", "text": "+.5"},
+        "small": {"kind": "integer", "text": "+7"}, "flag": {"kind": "boolean", "text": "true"}, "id": {"kind": "integer", "text": "1"},
+    });
+    let required = reply_of(&compare_staged(&cluster, "native-sql-write-review", sql_write(with, None, None), true, &[]).unwrap());
+    assert_eq!(required["required_parameters"], serde_json::json!(["note", "amount", "small", "flag", "id"]));
+    let (_, apply) = review_and_apply(&cluster, with, Some(values.clone())).unwrap();
+    assert!(apply["native_sql_write"]["rows"].is_number(), "{apply}");
+    review_and_apply(&cluster, "UPDATE shop.kinds SET note = {{v}} WHERE id = 2", Some(serde_json::json!({"v": {"kind": "null"}})));
+    let mut changed = values.clone();
+    for (name, value) in [
+        ("small", serde_json::json!({"kind": "integer", "text": "1.5"})),
+        ("amount", serde_json::json!({"kind": "real", "text": "1e400"})),
+        ("flag", serde_json::json!({"kind": "boolean", "text": "yes"})),
+        ("note", serde_json::json!({"kind": "blob", "text": "x"})),
+        ("id", serde_json::json!({"kind": "null"})),
+        ("small", serde_json::json!({"kind": "integer", "text": "99999"})),
+        ("note", serde_json::json!({"kind": "integer", "text": "1"})),
+    ] {
+        changed = values.clone();
+        changed[name] = value;
+        compare_staged(&cluster, "native-sql-write-review", sql_write(with, None, Some(changed.clone())), true, &[]);
+    }
+    let mut extra = values.clone();
+    extra["other"] = serde_json::json!({"kind": "text", "text": "x"});
+    compare_staged(&cluster, "native-sql-write-review", sql_write(with, None, Some(extra)), true, &[]);
+    compare_staged(&cluster, "native-sql-write-apply", sql_write(with, Some(&"0".repeat(64)), None), true, &[]);
+    compare_staged(
+        &cluster,
+        "native-sql-write-review",
+        sql_write("DELETE FROM shop.kinds WHERE id = 1", None, Some(serde_json::json!({"x": {"kind": "text", "text": ""}}))),
+        true,
+        &[],
+    );
+    let _ = changed;
+    // Request checks, the object, the environment and the policy.
+    let fixed = "UPDATE shop.kinds SET note = 'x' WHERE id = 1";
+    let mut cases = Vec::new();
+    let mut case = |edit: &dyn Fn(&mut serde_json::Value), apply: bool| {
+        let mut fields = sql_write(fixed, apply.then_some(&"0".repeat(64)).map(String::as_str), None);
+        edit(&mut fields);
+        cases.push((if apply { "native-sql-write-apply" } else { "native-sql-write-review" }, fields));
+    };
+    case(&|fields| fields["source"]["read_only"] = false.into(), false);
+    case(&|fields| fields["source"]["read_only"] = true.into(), true);
+    case(&|fields| fields["native_sql_write"]["environment"] = "production".into(), false);
+    case(&|fields| fields["native_sql_write"]["environment"] = "production".into(), true);
+    case(&|fields| fields["native_sql_write"]["digest"] = "0".repeat(64).into(), false);
+    case(&|fields| fields["native_sql_write"]["digest"] = "A".repeat(64).into(), true);
+    case(&|fields| fields["native_sql_write"] = serde_json::Value::Null, false);
+    case(&|fields| fields["native_sql_write"] = serde_json::Value::Null, true);
+    case(&|fields| fields["object"] = serde_json::json!({"schema": "shop", "name": "kinds", "kind": "table"}), false);
+    case(&|fields| fields["object"] = serde_json::json!({"schema": "shop", "name": "other", "kind": "table"}), false);
+    case(&|fields| fields["sql"] = "x".repeat(128 * 1024 + 1).into(), false);
+    for (operation, fields) in cases {
+        compare_staged(&cluster, operation, fields, true, &[]);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging.json");
+    std::fs::write(&staging, r#"{"version":1,"allowed_write_environments":["staging"]}"#).unwrap();
+    let env = [("DATAFLECT_DATABASE_POLICY", staging.to_str().unwrap())];
+    let reply = reply_of(&compare_staged(&cluster, "native-sql-write-apply", sql_write(fixed, Some(&"0".repeat(64)), None), true, &env).unwrap());
+    assert_eq!(reply["policy_denied"], true);
+    compare_staged(&cluster, "native-sql-write-review", sql_write(fixed, None, None), true, &env);
+    let mut bad = sql_write(fixed, Some(&"0".repeat(64)), None);
+    bad["native_sql_write"]["environment"] = "production".into();
+    compare_staged(&cluster, "native-sql-write-apply", bad, true, &env);
+}
+
+impl Cluster {
+    /// Hold `table` in `app` from another session for `seconds`.
+    fn hold(&self, table: &str, seconds: u32) -> std::process::Child {
+        let locker = Command::new(self.bin.join("psql"))
+            .env("PGPASSWORD", "secret")
+            .args(["-X", "-q", "-h"])
+            .arg(self.dir.path())
+            .args(["-p", &self.port.to_string(), "-U", "postgres", "-d", "app", "-c"])
+            .arg(format!("BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep({seconds}); COMMIT"))
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        locker
+    }
+}
+
+#[test]
+fn interrupted_sql_writes_match_the_go_driver() {
+    let Some(cluster) = template_cluster(SQL_WRITE_FIXTURE) else { return };
+    let Some(go) = common::go_driver() else { return };
+    let sql = "UPDATE shop.kinds SET note = 'x' WHERE id = 1";
+    let review = reply_of(&compare_staged(&cluster, "native-sql-write-review", sql_write(sql, None, None), true, &[]).unwrap());
+    let digest = review["native_sql_write"]["digest"].as_str().unwrap().to_owned();
+    // A held table: the lock timeout without a signal, SIGTERM on the read-only review, and SIGTERM ending the
+    // writable apply's process.
+    for (operation, fields, sigterm) in [
+        ("native-sql-write-review", sql_write(sql, None, None), None),
+        ("native-sql-write-review", sql_write(sql, None, None), Some(std::time::Duration::from_millis(1000))),
+        ("native-sql-write-apply", sql_write(sql, Some(&digest), None), Some(std::time::Duration::from_millis(1000))),
+    ] {
+        let request = staged_request(&cluster, operation, &fields);
+        let args = ["--native-protocol=32", operation];
+        let mut runs = Vec::new();
+        for (driver, answer_here) in [(go.clone(), false), (common::rust_driver(), true)] {
+            cluster.reset_app();
+            let mut locker = cluster.hold("shop.kinds", 7);
+            let (outcome, _) = common::run_timed(&driver, &args, request.as_bytes(), answer_here, sigterm, &[]);
+            locker.wait().unwrap();
+            runs.push((outcome, cluster.dump_app()));
+        }
+        assert_eq!(runs[1].0, runs[0].0, "{operation} {sigterm:?}");
+        assert!(runs[1].1 == runs[0].1);
+        let expected = match (operation, sigterm) {
+            (_, None) => Some("{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}"),
+            ("native-sql-write-review", Some(_)) => Some("{\"native_sql_write_issue\":{\"code\":\"cancelled\"}}"),
+            _ => None,
+        };
+        assert_eq!(runs[0].0.stdout.lines().nth(1), expected, "{operation} {sigterm:?}");
+    }
 }

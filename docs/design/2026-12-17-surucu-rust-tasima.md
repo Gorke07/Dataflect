@@ -226,6 +226,20 @@ korunuyor.
      doğrudan bağlantıda SIGTERM, SSH üzerinden uygulama ve SSH üzerinden güncelleme ya da onay sırasında SIGTERM
      (ikincisi `change_outcome_unknown`). Uç nokta sınıflandıran politika altında plan da Go'ya gidiyor; böylece
      inceleme ile uygulama hiç iki sürücüye bölünmüyor.
+   - **İncelenen SQL yazma** (`sql_write.rs`, `import_values.rs`). Tek bir `INSERT`, `UPDATE` ya da `DELETE` küçük
+     bir dilde ayrıştırılıyor (Go'nun belirteç sınırları, ayrılmış sözcükleri ve sayı dilbilgisiyle), `{{ad}}`
+     parametreleri bağlanıyor, değerler hedef sütunun türüne göre denetlenip metin olarak gönderiliyor: tamsayı
+     aralığı, `float` tam gösterimi, `numeric` duyarlığı ve ölçeği, `varchar` uzunluğu, JSON geçerliliği (Go'nun 10.000
+     derinlik sınırı ve vekil çiftleri), tarih ve zaman damgası için Go'nun `time.Parse` davranışı (birden çok boşluk,
+     virgüllü kesir, `+24:00`), UUID ve `\x` bytea. İnceleme tekrarlanabilir okumalı salt okunur bir işlemde tabloyu
+     kilitliyor, kimliğini, sütunlarını, veri envanterini ve düzen sürümünü okuyor, yan etki korumalarını (özel
+     operatörler, üretilen sütunlar, basamaklı yabancı anahtarlar) uyguluyor, eşleşen satırların sürümlerini (en çok
+     50) özetliyor. Uygulama aynı adımları `SHARE ROW EXCLUSIVE` kilidiyle yapıp özeti karşılaştırıyor, politikayı iki
+     kez okuyor ve tam satır sayısını bekliyor; onay hatası `commit_unconfirmed` (sonuç bilinmiyor), serileştirme ve
+     kilitlenme `conflict`. Politika denetimi (yalnızca uygulamada) istek denetimlerinden önce, Go'daki sırayla.
+     Canlı test 14 uygulanan, 41 reddedilen ifadeyi, parametre türlerini ve retlerini, istek ve politika durumlarını,
+     tutulan tabloda kilit zaman aşımını ve SIGTERM'i (salt okunur incelemede `cancelled`, yazılabilir uygulamada
+     süreç sonu) iki sürücüde karşılaştırıyor.
 5. MySQL ve MariaDB için aynı sıra.
 6. SQL Server. `tiberius`'un çalışan bir isteği iptal edip edemediği ve Go'daki her kimlik doğrulama ve TLS
    kipini destekleyip desteklemediği önce denenecek.
@@ -256,7 +270,7 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-data-transfer` | P M | — |
 | `check-row-edits` | M | — |
 | `plan`, `apply` | P M | P (yazılabilir, ortamlı) |
-| `native-sql-write-review`, `native-sql-write-apply` | P M | — |
+| `native-sql-write-review`, `native-sql-write-apply` | P M | P |
 | `native-migration-review`, `native-migration-apply` | P M | — |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | — |
 | `native-export-csv`, `native-export-jsonl` | P M S | P (salt okunur) |

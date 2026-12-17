@@ -69,23 +69,23 @@ struct Guard {
 /// A column as `listColumns` reads it, encoded with Go's field names for the digest.
 #[derive(Debug, Serialize)]
 #[allow(non_snake_case)]
-struct Column {
-    Name: String,
-    Type: String,
-    Nullable: String,
-    Default: NullString,
-    Primary: i64,
-    Generated: bool,
-    Identity: bool,
-    ComparisonType: String,
+pub(crate) struct Column {
+    pub(crate) Name: String,
+    pub(crate) Type: String,
+    pub(crate) Nullable: String,
+    pub(crate) Default: NullString,
+    pub(crate) Primary: i64,
+    pub(crate) Generated: bool,
+    pub(crate) Identity: bool,
+    pub(crate) ComparisonType: String,
 }
 
 /// Go's `sql.NullString`.
 #[derive(Debug, Serialize)]
 #[allow(non_snake_case)]
-struct NullString {
-    String: String,
-    Valid: bool,
+pub(crate) struct NullString {
+    pub(crate) String: String,
+    pub(crate) Valid: bool,
 }
 
 /// A reviewed plan.
@@ -384,7 +384,7 @@ fn go_quoted(name: &str) -> String {
 }
 
 /// The columns of the table (`listColumns`).
-async fn columns(client: &tokio_postgres::Client, object: &Object) -> Result<Vec<Column>, WriteError> {
+pub(crate) async fn columns(client: &tokio_postgres::Client, object: &Object) -> Result<Vec<Column>, WriteError> {
     let (rows, _) = schema::rows(client, crate::browse::COLUMNS, &[&object.schema, &object.name], usize::MAX).await?;
     let unreadable = || WriteError::text("sql: Scan error: unexpected NULL");
     rows.into_iter()
