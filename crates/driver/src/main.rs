@@ -9,6 +9,7 @@
 //! not answer yet goes to the Go build (`dataflect-database-driver-go` beside this executable), which answers it as
 //! before: see [`delegate`].
 
+mod browse;
 mod delegate;
 mod issue;
 mod json;

@@ -505,3 +505,163 @@ fn a_latin1_database_reads_correctly_where_the_go_driver_garbles() {
     assert!(rust.contains(&cells("é")), "{rust}");
     assert_eq!(rust.replace('é', "\u{FFFD}"), go);
 }
+
+/// The Go reply to `operation` as `user` with `fields` added to the request, after checking the Rust driver answers
+/// it the same without the Go build.
+fn compare(cluster: &Cluster, user: &str, database: &str, operation: &str, fields: serde_json::Value) -> Option<String> {
+    compare_with(cluster, user, database, operation, fields, true)
+}
+
+/// [`compare`] for a request the Rust driver hands to the Go build.
+fn compare_delegated(cluster: &Cluster, operation: &str, fields: serde_json::Value) -> Option<String> {
+    compare_with(cluster, "postgres", "app", operation, fields, false)
+}
+
+fn compare_with(cluster: &Cluster, user: &str, database: &str, operation: &str, fields: serde_json::Value, answer_here: bool) -> Option<String> {
+    let go = common::go_driver()?;
+    let mut request = serde_json::json!({
+        "operation": operation,
+        "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": database,
+            "user": user, "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        },
+    });
+    for (key, value) in fields.as_object().unwrap() {
+        request[key] = value.clone();
+    }
+    let request = request.to_string();
+    let args = ["--native-protocol=32", operation];
+    let want = common::run(&go, &args, request.as_bytes(), false);
+    let have = common::run(&common::rust_driver(), &args, request.as_bytes(), answer_here);
+    assert_eq!(have.code, want.code, "{request}");
+    assert_eq!(have.stdout, want.stdout, "{request}");
+    Some(want.stdout)
+}
+
+const BROWSE_FIXTURE: &[&str] = &[
+    "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+    "CREATE SCHEMA \"Odd.Schema\"",
+    "CREATE SCHEMA hidden",
+    "GRANT USAGE ON SCHEMA \"Odd.Schema\" TO reader",
+    "CREATE TABLE \"Odd.Schema\".\"Orders \"\"Q\" (tenant int, id int, note text, made timestamptz, PRIMARY KEY (tenant, id))",
+    "INSERT INTO \"Odd.Schema\".\"Orders \"\"Q\" SELECT x % 3, x, 'note ' || x || CASE WHEN x % 7 = 0 THEN ' Ünlü' ELSE '' END, \
+     '2024-01-01 00:00+00'::timestamptz + x * interval '1 hour' FROM generate_series(1, 175) x",
+    "GRANT SELECT ON \"Odd.Schema\".\"Orders \"\"Q\" TO reader",
+    "CREATE TABLE public.plain (b bytea, f float8, flag bool)",
+    "INSERT INTO public.plain VALUES ('\\x00ff', 1e20, true), (NULL, NULL, NULL)",
+    "CREATE TABLE public.nothing ()",
+    "CREATE TABLE public.empty (a int)",
+    "CREATE VIEW public.v AS SELECT tenant, id FROM \"Odd.Schema\".\"Orders \"\"Q\"",
+    "CREATE MATERIALIZED VIEW public.mv AS SELECT 1 AS one",
+    "CREATE TABLE public.parted (k int, v text) PARTITION BY RANGE (k)",
+    "CREATE TABLE public.parted_low PARTITION OF public.parted FOR VALUES FROM (0) TO (10)",
+    "INSERT INTO public.parted VALUES (1, 'a'), (2, 'b')",
+    "CREATE TABLE hidden.h (a int)",
+    "CREATE TABLE public.\"Wide\" AS SELECT 1 AS c1, 2 AS c2, 3 AS c3, 4 AS c4, 5 AS c5, 6 AS c6, 7 AS c7, 8 AS c8, 9 AS c9, \
+     10 AS c10, 11 AS c11, 12 AS c12, 13 AS c13, 14 AS c14, 15 AS c15, 16 AS c16, 17 AS c17, 18 AS c18, 19 AS c19, 20 AS c20, \
+     21 AS c21, 22 AS c22, 23 AS c23, 24 AS c24, 25 AS c25, 26 AS c26, 27 AS c27, 28 AS c28, 29 AS c29, 30 AS c30, 31 AS c31, \
+     32 AS c32, 33 AS c33",
+    // Fails on a row after the first page, which the Go driver still reads.
+    "CREATE VIEW public.fails AS SELECT CASE WHEN x = 55 THEN 1/0 END AS v FROM generate_series(1, 60) x",
+];
+
+#[test]
+fn object_lists_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(empty) = compare(&cluster, "postgres", "app", "objects", serde_json::json!({})) else { return };
+    assert_eq!(empty, "dataflect-database-driver native-protocol=32\n{}\n");
+    for sql in BROWSE_FIXTURE {
+        cluster.psql_in("app", sql);
+    }
+    for user in ["postgres", "reader"] {
+        let stdout = compare(&cluster, user, "app", "objects", serde_json::json!({})).unwrap();
+        assert!(stdout.contains("\"objects\""), "{stdout}");
+    }
+    cluster.psql_in("app", "CREATE SCHEMA many");
+    cluster.psql_in("app", "DO $$BEGIN FOR x IN 1..1000 LOOP EXECUTE format('CREATE TABLE many.t%s (a int)', x); END LOOP; END$$");
+    let stdout = compare(&cluster, "postgres", "app", "objects", serde_json::json!({})).unwrap();
+    assert!(stdout.contains("\"more_objects\":true"), "{stdout}");
+    // Fields the Rust driver does not take go to the Go build, which ignores an object here.
+    compare_delegated(&cluster, "objects", serde_json::json!({"object": {"schema": "public", "name": "v", "kind": "view"}}));
+}
+
+#[test]
+fn opened_objects_match_the_go_driver() {
+    let Some(cluster) = Cluster::start() else { return };
+    for sql in BROWSE_FIXTURE {
+        cluster.psql_in("app", sql);
+    }
+    let orders = serde_json::json!({"schema": "Odd.Schema", "name": "Orders \"Q", "kind": "table"});
+    let open = |user: &str, object: serde_json::Value, browse: Option<serde_json::Value>| {
+        let mut fields = serde_json::json!({"object": object});
+        if let Some(browse) = browse {
+            fields["browse"] = browse;
+        }
+        compare(&cluster, user, "app", "open-object", fields).unwrap()
+    };
+    let object = |schema: &str, name: &str, kind: &str| serde_json::json!({"schema": schema, "name": name, "kind": kind});
+    // Readable relations of every kind, paging past the end, and the column limit.
+    for (target, page) in [
+        (orders.clone(), 0),
+        (orders.clone(), 3),
+        (orders.clone(), 4),
+        (object("public", "plain", "table"), 0),
+        (object("public", "empty", "table"), 0),
+        (object("public", "v", "view"), 0),
+        (object("public", "mv", "materialized view"), 0),
+        (object("public", "parted", "table"), 0),
+        (object("public", "Wide", "table"), 0),
+    ] {
+        let stdout = open("postgres", target.clone(), Some(serde_json::json!({"page": page})));
+        assert!(stdout.contains("\"grid\""), "{target}: {stdout}");
+    }
+    let stdout = open("postgres", orders.clone(), None);
+    assert!(stdout.contains("\"more_rows\":true"), "{stdout}");
+    // Filters, sorts and search, alone and together.
+    for browse in [
+        serde_json::json!({"filters": [{"column": "note", "value": "ÜNLÜ"}]}),
+        serde_json::json!({"filters": [{"column": "note", "value": "1"}, {"column": "tenant", "value": "2"}], "page": 1}),
+        serde_json::json!({"sorts": [{"column": "id", "descending": true}]}),
+        serde_json::json!({"sorts": [{"column": "note"}, {"column": "tenant", "descending": true}]}),
+        serde_json::json!({"search": "17"}),
+        serde_json::json!({"search": "%", "filters": [{"column": "note", "value": "_"}]}),
+        serde_json::json!({"search": "2024-01-02", "sorts": [{"column": "made", "descending": true}], "page": 0}),
+        serde_json::json!({"filters": [], "sorts": [], "page": 0, "search": ""}),
+    ] {
+        let stdout = open("postgres", orders.clone(), Some(browse.clone()));
+        assert!(stdout.contains("\"grid\""), "{browse}: {stdout}");
+    }
+    let failed = issue("failed");
+    for (target, browse) in [
+        // Not in the catalog with this identity, or not visible to the user.
+        (object("public", "v", "table"), None),
+        (object("public", "missing", "table"), None),
+        (object("Public", "plain", "table"), None),
+        (object("pg_catalog", "pg_class", "table"), None),
+        (object("public", "", "table"), None),
+        (object("public", "a\u{0}", "table"), None),
+        (object("", "plain", "table"), None),
+        // Settings the Go driver refuses.
+        (orders.clone(), Some(serde_json::json!({"page": -1}))),
+        (orders.clone(), Some(serde_json::json!({"page": 1_000_001}))),
+        (orders.clone(), Some(serde_json::json!({"filters": [{"column": "missing", "value": "x"}]}))),
+        (orders.clone(), Some(serde_json::json!({"filters": [{"column": "note", "value": ""}]}))),
+        (orders.clone(), Some(serde_json::json!({"sorts": [{"column": "missing"}]}))),
+        (orders.clone(), Some(serde_json::json!({"sorts": [{"column": "id"}, {"column": "id"}]}))),
+        (orders.clone(), Some(serde_json::json!({"search": "x".repeat(257)}))),
+        (orders.clone(), Some(serde_json::json!({"filters": vec![serde_json::json!({"column": "note", "value": "x"}); 6]}))),
+        (object("public", "fails", "view"), None),
+        (object("public", "nothing", "table"), None),
+        (object("public", "nothing", "table"), Some(serde_json::json!({"search": "x"}))),
+    ] {
+        assert_eq!(open("postgres", target.clone(), browse.clone()), failed, "{target} {browse:?}");
+    }
+    // The reader sees the granted table only.
+    assert!(open("reader", orders.clone(), None).contains("\"grid\""));
+    assert_eq!(open("reader", object("public", "plain", "table"), None), failed);
+    assert_eq!(open("reader", object("hidden", "h", "table"), None), failed);
+    // Requests the Rust driver does not take still get the Go answer.
+    compare_delegated(&cluster, "open-object", serde_json::json!({"object": orders.clone(), "page": 1}));
+    compare_delegated(&cluster, "open-object", serde_json::json!({"object": null}));
+    compare_delegated(&cluster, "open-object", serde_json::json!({}));
+}

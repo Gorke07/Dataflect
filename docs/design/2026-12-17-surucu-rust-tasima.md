@@ -85,8 +85,20 @@ korunuyor.
    iptali hem yanıt hem süre olarak (en fazla 1,5 sn fark) Go ile karşılaştırıyor; SIGTERM'in Go'ya devredilen bir
    isteğe ulaştığını da denetliyor.
 3. PostgreSQL okuma: `objects`, `open-object`, `query`, `native-schema-names`, `native-schema-snapshot`,
-   `native-data-snapshot`. **Başladı:** imleçsiz ve parametresiz `query` (salt okunur, doğrudan TLS) Rust'ta.
-   İmleçli (`cursor`/`sql_span`), parametreli ya da `{{ad}}` içeren istekler hâlâ Go'ya gidiyor.
+   `native-data-snapshot`. **Başladı:** imleçsiz ve parametresiz `query`, `objects` ve `open-object` (salt okunur,
+   doğrudan TLS) Rust'ta. İmleçli (`cursor`/`sql_span`), parametreli ya da `{{ad}}` içeren sorgular ve eski
+   `filters`/`sorts`/`page` alanlarıyla gelen `open-object` istekleri hâlâ Go'ya gidiyor.
+   - **Nesneler ve açma** (`browse.rs`). `objects` Go gibi en fazla 1000 nesne döndürüyor, fazlası için
+     `more_objects`. `open-object` önce `browse` ayarlarını bağlanmadan denetliyor; sonra salt okunur bir işlemde
+     nesnenin aynı şema, ad ve türle hâlâ listede olduğunu doğruluyor; sütunları ve birincil anahtarı okuyup Go ile aynı
+     `SELECT`'i kuruyor (filtre ve arama `strpos(lower(...))`, sıralamadan sonra birincil anahtar, 50 satırlık sayfa).
+     Filtre değerleri Go'daki gibi metin parametresi olarak gidiyor; bunun için yama parametre de alıyor.
+   - **Canlı karşılaştırma:** boş veritabanı, iki kullanıcı (yetkili ve kısıtlı), 1000'den fazla nesne; tablo, görünüm,
+     materialized view, bölümlenmiş tablo, sütunsuz tablo, 33 sütunlu tablo, tuhaf adlar; sayfalar, filtreler,
+     sıralamalar, arama ve bunların birleşimi; yanlış tür, olmayan ya da görünmeyen nesne, geçersiz ayarlar ve ilk
+     sayfadan sonra hata veren bir görünüm. Hepsinde yanıt Go ile bayt bayt aynı. Go'nun
+     `TestRemoteBrowseBindsLiteralFiltersAndUsesCompositePrimaryKeyTieBreak` ve
+     `TestRemoteBrowseRejectsInvalidSettingsBeforeConnecting` testleri Rust'a çevrildi.
    - **Değerler.** pgx'in database/sql sürücüsü 13 tip için ikili sonuç istiyor (pgx v5.13 `stdlib/sql.go`,
      `databaseSQLResultFormats`), geri kalanını PostgreSQL'in metni olarak veriyor. Bunlardan yedisi (bool, bytea,
      float4, float8, date, timestamp, timestamptz) Go'da PostgreSQL metninden farklı yazılıyor. Rust bu yedisini ikili

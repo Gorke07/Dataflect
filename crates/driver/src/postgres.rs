@@ -14,7 +14,7 @@ use crate::values::{self, Value};
 const APPLICATION_NAME: &str = "Dataflect Database Manager";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The budget of an operation without its own limit (`operationTimeout`).
-const DEFAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(12);
+pub(crate) const DEFAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long a finished session waits for the server to see its Terminate message.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a cancel request may take, as pgx's `DeadlineDelay` for read-only connections.
@@ -47,7 +47,7 @@ fn issue(error: &tokio_postgres::Error, phase: Phase) -> Issue {
     }
 }
 
-fn session_issue(error: tokio_postgres::Error) -> Issue {
+pub(crate) fn session_issue(error: tokio_postgres::Error) -> Issue {
     issue(&error, Phase::Session)
 }
 
@@ -99,8 +99,8 @@ impl Limits {
 }
 
 /// A connected session. [`Session::close`] ends it cleanly; dropping it cuts the connection.
-struct Session {
-    client: tokio_postgres::Client,
+pub(crate) struct Session {
+    pub(crate) client: tokio_postgres::Client,
     connection: tokio::task::JoinHandle<()>,
     tls: PostgresTls,
 }
@@ -153,7 +153,7 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
 
 /// Connect, run `work` on the session within the limits, and close the session. When the limits stop the work,
 /// the server is asked to cancel it first.
-async fn with_session<T>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&Session) -> Result<T, Issue>) -> Result<T, Issue> {
+pub(crate) async fn with_session<T>(source: &Source, budget: Duration, work: impl AsyncFnOnce(&Session) -> Result<T, Issue>) -> Result<T, Issue> {
     let mut limits = Limits::new(budget);
     let session = limits.run(connect(source, budget)).await?;
     let result = limits.run(work(&session)).await;
@@ -209,7 +209,7 @@ pub struct Preview {
 }
 
 /// A column value as it came from the server, in the format [`values::result_format`] asked for.
-struct Raw<'a>(Option<&'a [u8]>);
+pub(crate) struct Raw<'a>(pub(crate) Option<&'a [u8]>);
 
 impl<'a> FromSql<'a> for Raw<'a> {
     fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
@@ -225,6 +225,67 @@ impl<'a> FromSql<'a> for Raw<'a> {
     }
 }
 
+/// Run `sql` with text parameters and collect up to `limit` rows into a grid (`collectGridWithBudget`), keeping the
+/// encoded grid within `byte_limit` when there is one.
+pub(crate) async fn collect_grid(client: &tokio_postgres::Client, sql: &str, params: &[&str], limit: usize, byte_limit: Option<usize>) -> Result<Grid, Issue> {
+    let statement = client.prepare(sql).await.map_err(session_issue)?;
+    // pgx refuses to run a statement with a different number of arguments than it has parameters.
+    if statement.params().len() != params.len() {
+        return Err(Issue::Failed);
+    }
+    let columns = statement.columns();
+    if columns.is_empty() {
+        // "This statement did not return any columns."
+        return Err(Issue::Failed);
+    }
+    let types: Vec<u32> = columns.iter().map(|column| column.type_().oid()).collect();
+    let formats: Vec<i16> = types.iter().map(|&oid| values::result_format(oid)).collect();
+    let visible = columns.len().min(COLUMN_LIMIT);
+    let mut grid = Grid {
+        columns: columns[..visible].iter().map(|column| column.name().to_owned()).collect(),
+        rows: Vec::new(),
+        more_rows: false,
+        hidden_columns: columns.len() - visible,
+    };
+    let mut remaining = match byte_limit {
+        Some(limit) => Some(limit.checked_sub(crate::json::go_encoded_len(&grid)).ok_or(Issue::Failed)?),
+        None => None,
+    };
+    let stream = client.query_raw_with_result_formats(&statement, params, &formats).await.map_err(session_issue)?;
+    let mut stream = std::pin::pin!(stream);
+    let mut collecting = true;
+    // Read to the end even after the grid is full: pgx drains the rest when the rows are closed, and an error in a
+    // later row still fails the request.
+    while let Some(row) = std::future::poll_fn(|context| futures_util::Stream::poll_next(stream.as_mut(), context)).await {
+        let row = row.map_err(session_issue)?;
+        if !collecting {
+            continue;
+        }
+        if grid.rows.len() == limit {
+            grid.more_rows = true;
+            collecting = false;
+            continue;
+        }
+        let cells = (0..visible)
+            .map(|index| {
+                let raw: Raw = row.try_get(index).map_err(session_issue)?;
+                values::cell(types[index], raw.0).map_err(|()| Issue::Failed)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(remaining) = remaining.as_mut() {
+            let cost = crate::json::go_encoded_len(&cells) + usize::from(!grid.rows.is_empty());
+            if cost > *remaining {
+                grid.more_rows = true;
+                collecting = false;
+                continue;
+            }
+            *remaining -= cost;
+        }
+        grid.rows.push(cells);
+    }
+    Ok(grid)
+}
+
 /// `query` without a cursor or parameters (`runQueryRequest`): check the SQL, run it in a read-only transaction and
 /// return the first rows as a preview grid.
 pub async fn query(source: &Source, sql: &str) -> Result<Preview, Issue> {
@@ -238,57 +299,7 @@ pub async fn query(source: &Source, sql: &str) -> Result<Preview, Issue> {
             return Err(Issue::Failed);
         }
         let started = Instant::now();
-        let statement = client.prepare(sql).await.map_err(session_issue)?;
-        // pgx refuses to run a statement with parameters without their values.
-        if !statement.params().is_empty() {
-            return Err(Issue::Failed);
-        }
-        let columns = statement.columns();
-        if columns.is_empty() {
-            // "This statement did not return any columns."
-            return Err(Issue::Failed);
-        }
-        let types: Vec<u32> = columns.iter().map(|column| column.type_().oid()).collect();
-        let formats: Vec<i16> = types.iter().map(|&oid| values::result_format(oid)).collect();
-        let visible = columns.len().min(COLUMN_LIMIT);
-        let mut grid = Grid {
-            columns: columns[..visible].iter().map(|column| column.name().to_owned()).collect(),
-            rows: Vec::new(),
-            more_rows: false,
-            hidden_columns: columns.len() - visible,
-        };
-        let header = crate::json::go_encoded_len(&grid);
-        let mut remaining = QUERY_GRID_BYTES.checked_sub(header).ok_or(Issue::Failed)?;
-        let stream = client.query_raw_with_result_formats(&statement, &formats).await.map_err(session_issue)?;
-        let mut stream = std::pin::pin!(stream);
-        let mut collecting = true;
-        // Read to the end even after the preview is full: pgx drains the rest, and an error in a later row still
-        // fails the query.
-        while let Some(row) = std::future::poll_fn(|context| futures_util::Stream::poll_next(stream.as_mut(), context)).await {
-            let row = row.map_err(session_issue)?;
-            if !collecting {
-                continue;
-            }
-            if grid.rows.len() == QUERY_ROW_LIMIT {
-                grid.more_rows = true;
-                collecting = false;
-                continue;
-            }
-            let cells = (0..visible)
-                .map(|index| {
-                    let raw: Raw = row.try_get(index).map_err(session_issue)?;
-                    values::cell(types[index], raw.0).map_err(|()| Issue::Failed)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let cost = crate::json::go_encoded_len(&cells) + usize::from(!grid.rows.is_empty());
-            if cost > remaining {
-                grid.more_rows = true;
-                collecting = false;
-                continue;
-            }
-            remaining -= cost;
-            grid.rows.push(cells);
-        }
+        let grid = collect_grid(client, sql, &[], QUERY_ROW_LIMIT, Some(QUERY_GRID_BYTES)).await?;
         let elapsed_ms = started.elapsed().as_millis();
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = client.batch_execute("ROLLBACK").await;

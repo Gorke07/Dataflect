@@ -59,23 +59,28 @@ where
     })
 }
 
-/// Dataflect patch: execute a prepared statement without parameters, choosing the result format of each column
-/// (0 text, 1 binary) as libpq-style clients such as pgx do. Upstream always asks for binary results.
+/// Dataflect patch: execute a prepared statement with its parameters given as text (format 0, which the server
+/// parses as each parameter's type, as libpq-style clients such as pgx send Go strings), choosing the result format
+/// of each column (0 text, 1 binary). Upstream always sends and asks for binary.
 pub async fn query_with_result_formats(
     client: &InnerClient,
     statement: Statement,
+    params: &[&str],
     result_formats: &[i16],
 ) -> Result<RowStream, Error> {
-    if !statement.params().is_empty() {
-        return Err(Error::parameters(0, statement.params().len()));
+    if params.len() != statement.params().len() {
+        return Err(Error::parameters(params.len(), statement.params().len()));
     }
     let buf = client.with_buf(|buf| {
         let r = frontend::bind(
             "",
             statement.name(),
-            std::iter::empty::<i16>(),
-            std::iter::empty::<()>(),
-            |(), _| Ok::<_, Box<dyn std::error::Error + Sync + Send>>(postgres_protocol::IsNull::Yes),
+            std::iter::once(0i16),
+            params.iter().copied(),
+            |param: &str, buf| {
+                buf.extend_from_slice(param.as_bytes());
+                Ok::<_, Box<dyn std::error::Error + Sync + Send>>(postgres_protocol::IsNull::No)
+            },
             result_formats.iter().copied(),
             buf,
         );

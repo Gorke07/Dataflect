@@ -430,14 +430,16 @@ impl Client {
         query::query(&self.inner, statement, params).await
     }
 
-    /// Dataflect patch: like `query_raw` for a statement without parameters, with the result format of each column
-    /// chosen by the caller (0 text, 1 binary). Read values with a `FromSql` type that accepts the raw bytes.
+    /// Dataflect patch: like `query_raw`, with each parameter sent as text for the server to parse as its type and
+    /// the result format of each column chosen by the caller (0 text, 1 binary). Read values with a `FromSql` type
+    /// that accepts the raw bytes.
     pub async fn query_raw_with_result_formats(
         &self,
         statement: &Statement,
+        params: &[&str],
         result_formats: &[i16],
     ) -> Result<RowStream, Error> {
-        query::query_with_result_formats(&self.inner, statement.clone(), result_formats).await
+        query::query_with_result_formats(&self.inner, statement.clone(), params, result_formats).await
     }
 
     /// Like `query`, but requires the types of query parameters to be explicitly specified.

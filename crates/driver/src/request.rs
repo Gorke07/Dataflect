@@ -11,7 +11,7 @@ use crate::source::Source;
 /// Operations with at least one case answered here. For any other operation the process is replaced by the Go build
 /// before stdin is read.
 pub fn answered_here(operation: &str) -> bool {
-    matches!(operation, "verify-profile" | "query")
+    matches!(operation, "verify-profile" | "query" | "objects" | "open-object")
 }
 
 /// A request answered here: the operation and its connection.
@@ -22,6 +22,10 @@ pub struct Request {
     source: Source,
     #[serde(default)]
     sql: Option<String>,
+    #[serde(default)]
+    object: Option<crate::browse::Object>,
+    #[serde(default)]
+    browse: Option<crate::browse::Browse>,
 }
 
 impl Request {
@@ -35,10 +39,11 @@ impl Request {
     fn covered(&self) -> bool {
         match self.operation.as_str() {
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
-            "verify-profile" => self.native_postgres() && self.sql.is_none(),
+            "verify-profile" | "objects" => self.native_postgres() && self.sql.is_none() && self.object.is_none() && self.browse.is_none(),
             // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
             // placeholders, which ask for parameter values first.
-            "query" => self.native_postgres() && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{")),
+            "query" => self.native_postgres() && self.object.is_none() && self.browse.is_none() && self.sql.as_deref().is_some_and(|sql| !sql.contains("{{")),
+            "open-object" => self.native_postgres() && self.sql.is_none() && self.object.is_some(),
             _ => false,
         }
     }
@@ -53,6 +58,10 @@ impl Request {
 /// of the Go reply is omitted there too.
 #[derive(Debug, Default, Serialize, PartialEq, Eq)]
 pub struct Reply {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    objects: Vec<crate::browse::Object>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    more_objects: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     profile_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,6 +88,17 @@ pub async fn run(request: &Request) -> Reply {
             Ok(preview) => Reply { grid: Some(preview.grid), query_elapsed_ms: Some(preview.elapsed_ms), ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
+        "objects" => match crate::browse::list_objects(&request.source).await {
+            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "open-object" => {
+            let object = request.object.clone().unwrap_or_default();
+            match crate::browse::open_object(&request.source, &object, request.browse.as_ref()).await {
+                Ok(grid) => Reply { grid: Some(grid), ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
         _ => Reply::read_issue(Issue::Failed),
     }
 }
@@ -112,7 +132,32 @@ mod tests {
     }
 
     #[test]
+    fn each_operation_takes_only_its_own_fields() {
+        let parse = |operation: &str, fields: &str| Request::parse(operation, format!(r#"{{"operation":"{operation}",{SOURCE}{fields}}}"#).as_bytes());
+        let object = r#","object":{"schema":"s","name":"n","kind":"table"}"#;
+        assert!(parse("objects", "").is_some());
+        assert!(parse("objects", object).is_none());
+        assert!(parse("open-object", object).is_some());
+        assert!(parse("open-object", &format!(r#"{object},"browse":{{"page":2,"search":"x"}}"#)).is_some());
+        assert!(parse("open-object", "").is_none());
+        assert!(parse("open-object", r#","object":null"#).is_none());
+        // Legacy paging fields, unknown browse properties and browse settings outside open-object go to Go.
+        for fields in [
+            format!(r#"{object},"page":1"#),
+            format!(r#"{object},"filters":[]"#),
+            format!(r#"{object},"browse":{{"sorts":[{{"column":"id","direction":"desc"}}]}}"#),
+            format!(r#"{object},"sql":"SELECT 1""#),
+        ] {
+            assert!(parse("open-object", &fields).is_none(), "{fields}");
+        }
+        assert!(parse("query", r#","sql":"SELECT 1","browse":{}"#).is_none());
+        assert!(parse("query", r#","sql":"SELECT 1""#).is_some());
+        assert!(parse("query", r#","sql":"SELECT {{a}}""#).is_none());
+    }
+
+    #[test]
     fn replies_are_the_go_json() {
+        assert_eq!(serde_json::to_string(&Reply::default()).unwrap(), "{}");
         assert_eq!(serde_json::to_string(&Reply { profile_verified: true, ..Reply::default() }).unwrap(), r#"{"profile_verified":true}"#);
         assert_eq!(serde_json::to_string(&Reply::read_issue(Issue::TlsFailed)).unwrap(), r#"{"native_read_issue":{"code":"tls_failed"}}"#);
     }

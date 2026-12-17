@@ -1,0 +1,349 @@
+//! The PostgreSQL object list and opening an object (`listObjects` in `schema.go`, `browse` in `browse.go`,
+//! `applyRemoteBrowse` in `remote_browse.go`).
+
+use serde::{Deserialize, Serialize};
+
+use crate::issue::Issue;
+use crate::postgres::{self, DEFAULT_OPERATION_TIMEOUT, Grid, session_issue};
+use crate::source::Source;
+
+/// The most objects one list returns (`objectLimit`).
+const OBJECT_LIMIT: usize = 1000;
+/// Rows in one page of an opened object (`pageSize`).
+const PAGE_SIZE: usize = 50;
+/// The last page an opened object can show (`maxBrowsePage`).
+const MAX_PAGE: u64 = 1_000_000;
+/// Row filters and sort columns per request (`dataFilterLimit`, `dataSortLimit`).
+const FILTER_LIMIT: usize = 5;
+const SORT_LIMIT: usize = 5;
+/// The longest filter or search value, in bytes (`dataFilterTermLimit`).
+const TERM_LIMIT: usize = 256;
+/// The longest column name a browse request may name (`sqlIdentifierLimit`).
+const IDENTIFIER_LIMIT: usize = 512;
+
+/// Relations a user can read: tables, partitioned tables, views, materialized views and foreign tables outside the
+/// system schemas (`postgresVisible` in `catalog.go`).
+const VISIBLE: &str = "c.relkind IN ('r','p','v','m','f') AND left(n.nspname, 3) <> 'pg_'
+	AND n.nspname <> 'information_schema' AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')";
+
+/// The object list as a relation (`objectListSource`).
+fn object_list_source() -> String {
+    format!(
+        "SELECT n.nspname AS object_schema, c.relname AS object_name,
+			CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' WHEN 'f' THEN 'foreign table' ELSE 'table' END AS object_kind
+			FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+			WHERE {VISIBLE}"
+    )
+}
+
+/// A catalog object (`object`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Object {
+    pub schema: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// Paging, filters, sorting and search for an opened object (`remoteBrowse`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Browse {
+    filters: Vec<BrowseFilter>,
+    sorts: Vec<BrowseSort>,
+    page: i64,
+    search: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowseFilter {
+    #[serde(default)]
+    column: String,
+    #[serde(default)]
+    value: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowseSort {
+    #[serde(default)]
+    column: String,
+    #[serde(default)]
+    descending: bool,
+}
+
+/// An identifier quoted for PostgreSQL (`quote`).
+fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// A schema-qualified relation name (`qualified`).
+fn qualified(object: &Object) -> String {
+    if object.schema.is_empty() { quote(&object.name) } else { format!("{}.{}", quote(&object.schema), quote(&object.name)) }
+}
+
+/// Rows of a catalog query read as text, at most `limit` of them, with whether there were more (`readObjects`).
+async fn text_rows(client: &tokio_postgres::Client, sql: &str, params: &[&str], limit: usize) -> Result<(Vec<Vec<Option<String>>>, bool), Issue> {
+    let statement = client.prepare(sql).await.map_err(session_issue)?;
+    let formats = vec![0; statement.columns().len()];
+    let stream = client.query_raw_with_result_formats(&statement, params, &formats).await.map_err(session_issue)?;
+    let mut stream = std::pin::pin!(stream);
+    let mut rows = Vec::new();
+    while let Some(row) = std::future::poll_fn(|context| futures_util::Stream::poll_next(stream.as_mut(), context)).await {
+        let row = row.map_err(session_issue)?;
+        if rows.len() == limit {
+            // The Go driver returns here and closes the rows without looking at what follows.
+            return Ok((rows, true));
+        }
+        let cells = (0..row.len())
+            .map(|index| {
+                let raw: postgres::Raw = row.try_get(index).map_err(session_issue)?;
+                Ok(raw.0.map(|bytes| String::from_utf8_lossy(bytes).into_owned()))
+            })
+            .collect::<Result<Vec<_>, Issue>>()?;
+        rows.push(cells);
+    }
+    Ok((rows, false))
+}
+
+/// Objects from rows of schema, name and kind.
+fn objects(rows: Vec<Vec<Option<String>>>) -> Result<Vec<Object>, Issue> {
+    rows.into_iter()
+        .map(|row| match <[Option<String>; 3]>::try_from(row) {
+            Ok([Some(schema), Some(name), Some(kind)]) => Ok(Object { schema, name, kind }),
+            _ => Err(Issue::Failed),
+        })
+        .collect()
+}
+
+/// `objects`: the relations the user can read, by schema and name, and whether there are more than the list holds.
+pub async fn list_objects(source: &Source) -> Result<(Vec<Object>, bool), Issue> {
+    postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        let sql = format!("{} ORDER BY object_schema, object_name LIMIT {}", object_list_source(), OBJECT_LIMIT + 1);
+        let (rows, more) = text_rows(&session.client, &sql, &[], OBJECT_LIMIT).await?;
+        Ok((objects(rows)?, more))
+    })
+    .await
+}
+
+/// A browse request after `applyRemoteBrowse`: filters as `contains`, sorts with a direction, a page and a search.
+struct Settings<'a> {
+    filters: Vec<(&'a str, &'a str)>,
+    sorts: Vec<(&'a str, bool)>,
+    page: u64,
+    search: &'a str,
+}
+
+fn valid_term(term: &str) -> bool {
+    term.len() <= TERM_LIMIT && !term.contains('\0')
+}
+
+fn valid_column(name: &str) -> bool {
+    !name.is_empty() && name.len() <= IDENTIFIER_LIMIT && !name.contains('\0')
+}
+
+/// Check the browse settings before connecting, as the Go driver does.
+fn settings(browse: Option<&Browse>) -> Result<Settings<'_>, Issue> {
+    let Some(browse) = browse else { return Ok(Settings { filters: Vec::new(), sorts: Vec::new(), page: 0, search: "" }) };
+    let page = u64::try_from(browse.page).ok().filter(|page| *page <= MAX_PAGE).ok_or(Issue::Failed)?;
+    if !valid_term(&browse.search) || browse.filters.len() > FILTER_LIMIT || browse.sorts.len() > SORT_LIMIT {
+        return Err(Issue::Failed);
+    }
+    let mut filters = Vec::new();
+    for filter in &browse.filters {
+        if !valid_column(&filter.column) || filter.value.is_empty() || !valid_term(&filter.value) {
+            return Err(Issue::Failed);
+        }
+        filters.push((filter.column.as_str(), filter.value.as_str()));
+    }
+    let mut sorts: Vec<(&str, bool)> = Vec::new();
+    for sort in &browse.sorts {
+        if !valid_column(&sort.column) || sorts.iter().any(|(column, _)| *column == sort.column) {
+            return Err(Issue::Failed);
+        }
+        sorts.push((sort.column.as_str(), sort.descending));
+    }
+    Ok(Settings { filters, sorts, page, search: &browse.search })
+}
+
+/// The columns of a relation, in order, with each one's position in the primary key or 0 (`listColumns`).
+const COLUMNS: &str = "SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod),
+			CASE WHEN a.attnotnull THEN 'No' ELSE 'Yes' END, pg_get_expr(d.adbin,d.adrelid),
+			COALESCE(CASE WHEN array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)<i.indnkeyatts
+			  THEN array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)+1 END,0), a.attgenerated<>'' OR a.attidentity='a',
+			a.attidentity<>'' OR pg_catalog.pg_get_serial_sequence(pg_catalog.format('%I.%I',n.nspname,t.relname),a.attname) IS NOT NULL,
+			pg_catalog.format_type(a.atttypid,-1)
+			FROM pg_catalog.pg_attribute a
+			JOIN pg_catalog.pg_class t ON a.attrelid=t.oid
+			JOIN pg_catalog.pg_namespace n ON t.relnamespace=n.oid
+			LEFT JOIN pg_catalog.pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
+			LEFT JOIN pg_catalog.pg_index i ON i.indrelid=t.oid AND i.indisprimary
+			WHERE n.nspname=$1 AND t.relname=$2 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum";
+
+/// The `SELECT` for a page of the object and its parameters (`dataQuery`).
+fn data_query<'a>(object: &Object, columns: &[(String, i64)], settings: &Settings<'a>) -> Result<(String, Vec<&'a str>), Issue> {
+    let known = |name: &str| columns.iter().any(|(column, _)| column == name);
+    let mut ordering = Vec::new();
+    for (column, descending) in &settings.sorts {
+        if !known(column) {
+            return Err(Issue::Failed);
+        }
+        ordering.push(format!("{}{}", quote(column), if *descending { " DESC" } else { " ASC" }));
+    }
+    let mut keys: Vec<&(String, i64)> =
+        columns.iter().filter(|(name, primary)| *primary > 0 && !settings.sorts.iter().any(|(column, _)| column == name)).collect();
+    keys.sort_by_key(|(_, primary)| *primary);
+    ordering.extend(keys.into_iter().map(|(name, _)| quote(name)));
+
+    let mut params = Vec::new();
+    let mut contains = |column: &str, term: &'a str| {
+        params.push(term);
+        format!("strpos(lower(CAST({} AS TEXT)),lower(${}))>0", quote(column), params.len())
+    };
+    let mut clauses = Vec::new();
+    for (column, term) in &settings.filters {
+        if !known(column) {
+            return Err(Issue::Failed);
+        }
+        clauses.push(contains(column, term));
+    }
+    let mut filter = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
+    if !settings.search.is_empty() {
+        if columns.is_empty() {
+            // "The relation has no searchable columns."
+            return Err(Issue::Failed);
+        }
+        let matches: Vec<String> = columns.iter().map(|(name, _)| contains(name, settings.search)).collect();
+        filter.push_str(if filter.is_empty() { " WHERE " } else { " AND " });
+        filter.push_str(&format!("({})", matches.join(" OR ")));
+    }
+    let ordering = if ordering.is_empty() { String::new() } else { format!(" ORDER BY {}", ordering.join(", ")) };
+    let sql = format!("SELECT * FROM {}{filter}{ordering} LIMIT {} OFFSET {}", qualified(object), PAGE_SIZE + 1, settings.page * PAGE_SIZE as u64);
+    Ok((sql, params))
+}
+
+/// `open-object`: a page of a relation the user can read, in a read-only transaction.
+pub async fn open_object(source: &Source, object: &Object, browse: Option<&Browse>) -> Result<Grid, Issue> {
+    let settings = settings(browse)?;
+    postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        let client = &session.client;
+        client.batch_execute("begin read only").await.map_err(session_issue)?;
+        // `requireVisibleCatalogObject`: the object must still be in the list, with the same kind.
+        if object.name.is_empty() || object.name.contains('\0') || object.schema.contains('\0') {
+            return Err(Issue::Failed);
+        }
+        let key = |sql: &str| format!("CAST({sql} AS text) COLLATE \"C\"");
+        let sql = format!(
+            "SELECT object_schema, object_name, object_kind FROM ({}) AS candidate WHERE {} = {} AND {} = {} LIMIT 2",
+            object_list_source(),
+            key("object_schema"),
+            key("$1"),
+            key("object_name"),
+            key("$2"),
+        );
+        let (rows, more) = text_rows(client, &sql, &[&object.schema, &object.name], 1).await?;
+        if more || objects(rows)? != [object.clone()] {
+            return Err(Issue::Failed);
+        }
+        let (rows, _) = text_rows(client, COLUMNS, &[&object.schema, &object.name], usize::MAX).await?;
+        let columns = rows
+            .into_iter()
+            .map(|row| match (row.first(), row.get(4)) {
+                (Some(Some(name)), Some(Some(primary))) => primary.parse().map(|primary| (name.clone(), primary)).map_err(|_| Issue::Failed),
+                _ => Err(Issue::Failed),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let (sql, params) = data_query(object, &columns, &settings)?;
+        let grid = postgres::collect_grid(client, &sql, &params, PAGE_SIZE, None).await?;
+        let _ = client.batch_execute("rollback").await;
+        Ok(grid)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object() -> Object {
+        Object { schema: "app".into(), name: "Or\"ders".into(), kind: "table".into() }
+    }
+
+    #[test]
+    fn pages_are_ordered_by_sorts_then_the_primary_key() {
+        let columns = vec![("id".to_owned(), 2), ("name".to_owned(), 0), ("tenant".to_owned(), 1)];
+        let plain = settings(None).unwrap();
+        assert_eq!(data_query(&object(), &columns, &plain).unwrap().0, r#"SELECT * FROM "app"."Or""ders" ORDER BY "tenant", "id" LIMIT 51 OFFSET 0"#);
+        let browse = Browse {
+            filters: vec![BrowseFilter { column: "name".into(), value: "ab".into() }],
+            sorts: vec![BrowseSort { column: "id".into(), descending: true }],
+            page: 2,
+            search: "x".into(),
+        };
+        let (sql, params) = data_query(&object(), &columns, &settings(Some(&browse)).unwrap()).unwrap();
+        assert_eq!(
+            sql,
+            r#"SELECT * FROM "app"."Or""ders" WHERE strpos(lower(CAST("name" AS TEXT)),lower($1))>0 AND (strpos(lower(CAST("id" AS TEXT)),lower($2))>0 OR strpos(lower(CAST("name" AS TEXT)),lower($3))>0 OR strpos(lower(CAST("tenant" AS TEXT)),lower($4))>0) ORDER BY "id" DESC, "tenant" LIMIT 51 OFFSET 100"#
+        );
+        assert_eq!(params, ["ab", "x", "x", "x"]);
+    }
+
+    #[test]
+    fn browse_settings_are_checked_as_in_go() {
+        let browse = |json: &str| serde_json::from_str::<Browse>(json).unwrap();
+        for bad in [
+            r#"{"page":-1}"#,
+            r#"{"page":1000001}"#,
+            r#"{"filters":[{"column":"a","value":""}]}"#,
+            r#"{"filters":[{"column":"","value":"x"}]}"#,
+            r#"{"filters":[{"column":"a","value":"x\u0000"}]}"#,
+            r#"{"sorts":[{"column":"a"},{"column":"a","descending":true}]}"#,
+            r#"{"search":"\u0000"}"#,
+        ] {
+            assert!(settings(Some(&browse(bad))).is_err(), "{bad}");
+        }
+        let long = format!(r#"{{"search":"{}"}}"#, "x".repeat(257));
+        assert!(settings(Some(&browse(&long))).is_err());
+        assert!(settings(Some(&browse(r#"{"page":1000000,"search":""}"#))).is_ok());
+        assert!(data_query(&object(), &[], &settings(Some(&browse(r#"{"search":"x"}"#))).unwrap()).is_err());
+        assert!(data_query(&object(), &[], &settings(Some(&browse(r#"{"sorts":[{"column":"a"}]}"#))).unwrap()).is_err());
+    }
+
+    /// `TestRemoteBrowseBindsLiteralFiltersAndUsesCompositePrimaryKeyTieBreak` in `remote_browse_test.go`, PostgreSQL.
+    #[test]
+    fn go_literal_filters_and_primary_key_tie_break() {
+        let literal = "Quote ' percent % underscore _ backslash \\";
+        let browse = Browse {
+            filters: vec![BrowseFilter { column: "title".into(), value: literal.into() }, BrowseFilter { column: "tag".into(), value: "mIx".into() }],
+            sorts: vec![BrowseSort { column: "title".into(), descending: false }, BrowseSort { column: "tag".into(), descending: true }],
+            page: 9,
+            search: String::new(),
+        };
+        let mut settings = settings(Some(&browse)).unwrap();
+        assert_eq!(settings.page, 9);
+        let columns = vec![("title".to_owned(), 0), ("tag".to_owned(), 0), ("id".to_owned(), 2), ("tenant".to_owned(), 1)];
+        let (sql, params) = data_query(&object(), &columns, &settings).unwrap();
+        assert_eq!(params, [literal, "mIx"]);
+        assert!(!sql.contains(literal) && sql.matches(" AND ").count() == 1, "{sql}");
+        assert!(sql.contains(r#" ORDER BY "title" ASC, "tag" DESC, "tenant", "id" "#), "{sql}");
+        settings.filters[0].0 = "Title";
+        assert!(data_query(&object(), &columns, &settings).is_err());
+    }
+
+    /// `TestRemoteBrowseRejectsInvalidSettingsBeforeConnecting` in `remote_browse_test.go`: the PostgreSQL cases the
+    /// Rust driver takes. The others (another operation, legacy fields, an unknown property) go to the Go build; see
+    /// `request.rs`.
+    #[test]
+    fn go_invalid_settings_are_refused_before_connecting() {
+        for json in [
+            r#"{"page":1000001}"#,
+            r#"{"filters":[{"column":"title","value":""}]}"#,
+            r#"{"search":"before\u0000after"}"#,
+            r#"{"sorts":[{"column":"id"},{"column":"id"}]}"#,
+        ] {
+            assert!(settings(Some(&serde_json::from_str(json).unwrap())).is_err(), "{json}");
+        }
+        assert!(serde_json::from_str::<Browse>(r#"{"sorts":[{"column":"id","direction":"desc"}]}"#).is_err());
+    }
+}
