@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{certificates, checked, client_certificates};
+use common::{Bastion, certificates, checked, client_certificates};
 
 /// Which server a test runs against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,9 +170,17 @@ type Edit<'a> = &'a dyn Fn(&mut serde_json::Value);
 
 /// Run `operation` through both drivers: the same reply, which the Rust code answered. The Go reply.
 fn compare(operation: &str, request: &serde_json::Value) -> Option<String> {
-    let request = request.to_string();
-    let outcome = common::same(&["--native-protocol=32", operation], request.as_bytes(), true)?;
-    Some(outcome.stdout)
+    compare_in(operation, request, &[])
+}
+
+/// [`compare`] with extra environment variables for both drivers.
+fn compare_in(operation: &str, request: &serde_json::Value, env: &[(&str, &str)]) -> Option<String> {
+    let go = common::go_driver()?;
+    let (args, request) = (["--native-protocol=32", operation], request.to_string());
+    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
+    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, env).0;
+    assert_eq!(have, want, "request {request}: the Rust driver differs from the Go reference");
+    Some(want.stdout)
 }
 
 fn verify(source: serde_json::Value) -> Option<String> {
@@ -1242,6 +1250,10 @@ fn deframe(raw: &[u8]) -> Option<(Vec<u8>, u32)> {
 
 /// Run an export through both drivers: the same status, and on success the same file and row count.
 fn compare_export(server: &Server, user: &str, operation: &str, fields: &serde_json::Value) -> Option<(String, u32, i32)> {
+    compare_export_in(server, user, operation, fields, &[])
+}
+
+fn compare_export_in(server: &Server, user: &str, operation: &str, fields: &serde_json::Value, env: &[(&str, &str)]) -> Option<(String, u32, i32)> {
     let go = common::go_driver()?;
     let mut request = serde_json::json!({"operation": operation, "source": server.source()});
     request["source"]["user"] = user.into();
@@ -1250,8 +1262,8 @@ fn compare_export(server: &Server, user: &str, operation: &str, fields: &serde_j
     }
     let request = request.to_string();
     let args = ["--native-protocol=32", operation];
-    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, &[]).0;
-    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, &[]).0;
+    let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
+    let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, env).0;
     assert_eq!(have.code, want.code, "{request}");
     let (want_frames, have_frames) = (deframe(&want.raw), deframe(&have.raw));
     assert_eq!(have_frames.is_some(), want_frames.is_some(), "{request}");
@@ -1391,4 +1403,121 @@ fn mysql_session_time_zones_match_the_go_driver() {
 #[test]
 fn mariadb_session_time_zones_match_the_go_driver() {
     session_time_zones_match(Flavor::MariaDb);
+}
+
+/// Reads through an SSH bastion (`sshDatabaseConnector`): each operation through `jump`, and the same replies when
+/// the bastion refuses the host key, the alias is invalid, the configuration is missing, or the database behind it
+/// fails.
+fn ssh_bastions_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    server.sql(
+        "CREATE TABLE app.items (id int PRIMARY KEY, name varchar(20)); INSERT INTO app.items VALUES (1, 'a'), (2, 'b'); GRANT SELECT ON app.* TO 'app'@'%'",
+    );
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let object = serde_json::json!({"schema": "app", "name": "items", "kind": "table"});
+    let operations = [
+        ("verify-profile", serde_json::json!({})),
+        ("query", serde_json::json!({"sql": "SELECT id, name FROM items ORDER BY id"})),
+        ("objects", serde_json::json!({})),
+        ("lookup-object", serde_json::json!({"object": {"schema": "app", "name": "items", "kind": ""}})),
+        ("open-object", serde_json::json!({"object": object})),
+        ("native-schema-names", serde_json::json!({})),
+        ("relation-structure", serde_json::json!({"object": object})),
+        ("object-relationships", serde_json::json!({"object": object})),
+        ("native-query-script", serde_json::json!({"sql": "SELECT 1", "sql_script": [{"start": 0, "end": 8}]})),
+        ("native-data-snapshot", serde_json::json!({"object": object})),
+        ("native-data-scan", serde_json::json!({"object": object, "native_data_scan": {"limit": 1}})),
+    ];
+    let run = |operation: &str, source: &serde_json::Value, fields: &serde_json::Value, env: &[(&str, &str)]| {
+        let mut request = fields.clone();
+        request["operation"] = operation.into();
+        request["source"] = server.source();
+        for (key, value) in source.as_object().unwrap() {
+            request["source"][key] = value.clone();
+        }
+        compare_in(operation, &request, env)
+    };
+    let jump = serde_json::json!({"ssh_bastion": "jump"});
+    for (operation, fields) in &operations {
+        let Some(answer) = run(operation, &jump, fields, &env) else { return };
+        assert!(!answer.contains("issue") && !answer.contains("\"error\""), "{operation}: {answer}");
+    }
+    let export = |source: &serde_json::Value, env: &[(&str, &str)]| {
+        for operation in ["native-export-csv", "native-export-jsonl"] {
+            for fields in [serde_json::json!({"object": object}), serde_json::json!({"sql": "SELECT * FROM items"})] {
+                let mut fields = fields;
+                fields["source"] = server.source();
+                for (key, value) in source.as_object().unwrap() {
+                    fields["source"][key] = value.clone();
+                }
+                compare_export_in(&server, "app", operation, &fields, env);
+            }
+        }
+    };
+    export(&jump, &env);
+    let refused = |code: &str| {
+        let text = match code {
+            "invalid_alias" => "Enter a valid OpenSSH host alias.",
+            "client_unavailable" => "The system OpenSSH client or selected configuration is unavailable.",
+            _ => "The SSH bastion could not connect to the database endpoint.",
+        };
+        format!("dataflect-database-driver native-protocol=32\n{{\"ssh_issue\":{{\"code\":\"{code}\"}},\"error\":\"{text}\"}}\n")
+    };
+    for (alias, code) in [("unknown", "connection_failed"), ("changed", "connection_failed"), ("-jump", "invalid_alias")] {
+        assert_eq!(run("verify-profile", &serde_json::json!({"ssh_bastion": alias}), &serde_json::json!({}), &env).unwrap(), refused(code), "{alias}");
+    }
+    let closed = serde_json::json!({"ssh_bastion": "jump", "port": 1});
+    assert_eq!(run("query", &closed, &serde_json::json!({"sql": "SELECT 1"}), &env).unwrap(), refused("connection_failed"));
+    for (source, env) in [
+        (serde_json::json!({"ssh_bastion": "unknown"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "changed"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "-jump"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "jump"}), &[("DATAFLECT_SSH_CONFIG", "relative/config")][..]),
+        (serde_json::json!({"ssh_bastion": "jump"}), &[("DATAFLECT_SSH_CONFIG", "/missing/config")][..]),
+        (serde_json::json!({"ssh_bastion": "jump"}), &[][..]),
+        (serde_json::json!({"ssh_bastion": "jump", "password": "wrong"}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "jump", "host": "localhost"}), &env[..]),
+        (closed.clone(), &env[..]),
+        (serde_json::json!({"ssh_bastion": "jump", "ca_certificate_pem": server.file("other-ca.pem")}), &env[..]),
+        (serde_json::json!({"ssh_bastion": "jump", "mysql_session_time_zone": "+03:00"}), &env[..]),
+    ] {
+        for (operation, fields) in &operations {
+            run(operation, &source, fields, env);
+        }
+        export(&source, env);
+    }
+}
+
+#[test]
+fn mysql_ssh_bastions_match_the_go_driver() {
+    ssh_bastions_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_ssh_bastions_match_the_go_driver() {
+    ssh_bastions_match(Flavor::MariaDb);
+}
+
+/// SIGTERM through a bastion: the same reply as Go, about as soon, and no OpenSSH process left behind.
+#[test]
+fn sigterm_cancels_a_mysql_query_through_a_bastion_as_in_go() {
+    let Some(server) = Server::start(Flavor::MySql) else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    let Some(go) = common::go_driver() else { return };
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let mut request = serde_json::json!({"operation": "query", "source": server.source(), "sql": "SELECT SLEEP(30)"});
+    request["source"]["ssh_bastion"] = "jump".into();
+    let (args, request) = (["--native-protocol=32", "query"], request.to_string());
+    let delay = Some(std::time::Duration::from_millis(2000));
+    let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &env);
+    let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &env);
+    assert_eq!(have, want);
+    assert!(want.stdout.contains("cancelled"), "{}", want.stdout);
+    assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let leftover = Command::new("pgrep").args(["-f", &format!("-F {config}")]).output().unwrap();
+    assert!(leftover.stdout.is_empty(), "{}", String::from_utf8_lossy(&leftover.stdout));
 }

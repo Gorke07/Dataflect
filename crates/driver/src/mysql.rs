@@ -115,12 +115,15 @@ pub(crate) enum Error {
     Timeout,
     /// Any other error, such as a malformed packet or an unsupported plugin.
     Failed,
+    /// The SSH bastion could not start, or its forwarding ended before the database answered (`sshIssue`).
+    Ssh(crate::ssh::SshIssue),
 }
 
 impl Error {
     /// `nativeReadIssueCode` for a go-sql-driver error.
     pub(crate) fn issue(&self) -> Issue {
         match self {
+            Self::Ssh(ssh) => Issue::Ssh(*ssh),
             Self::Server { number, .. } => match number {
                 1045 | 1698 => Issue::AuthenticationFailed,
                 1044 | 1142 | 1143 | 1227 | 1370 => Issue::PermissionDenied,
@@ -207,10 +210,13 @@ pub(crate) struct Settings {
     config: Arc<rustls::ClientConfig>,
     name: rustls::pki_types::ServerName<'static>,
     identity: Option<Arc<crate::identity::Presenter>>,
+    bastion: Option<crate::ssh::Bastion>,
 }
 
 /// Check a connection's settings as `connectWithOptions` does before dialing.
 pub(crate) fn settings(source: &Source) -> Result<Settings, Issue> {
+    // As for PostgreSQL: the bastion, the server's name and address, then TLS.
+    let bastion = crate::ssh::Bastion::configure(source).map_err(Issue::Ssh)?;
     if !source.complete() || !crate::source::valid_server_host(&source.host) {
         return Err(Issue::Failed);
     }
@@ -223,7 +229,7 @@ pub(crate) fn settings(source: &Source) -> Result<Settings, Issue> {
     };
     let config = crate::tls::client_config(source.ca_bundle(), identity.clone()).map_err(|_| Issue::TlsFailed)?;
     let name = crate::tls::server_name(&source.host).map_err(|_| Issue::TlsFailed)?;
-    Ok(Settings { config, name, identity })
+    Ok(Settings { config, name, identity, bastion })
 }
 
 /// `encodeConnectionAttributes`: go-sql-driver's own attributes, then `program_name`.
@@ -381,14 +387,28 @@ impl Conn {
     /// `connector.Connect`: dial, read the handshake, switch to TLS, authenticate. `timeout` is the read and write
     /// timeout of every step after the dial.
     pub(crate) async fn connect(source: &Source, settings: &Settings, timeout: Duration) -> Result<Self, Error> {
-        let address = (source.host.as_str(), source.port);
-        let tcp = match tokio::time::timeout(DIAL_TIMEOUT, tokio::net::TcpStream::connect(address)).await {
-            Ok(Ok(stream)) => stream,
-            _ => return Err(Error::Connection),
+        let Some(bastion) = &settings.bastion else {
+            let address = (source.host.as_str(), source.port);
+            let tcp = match tokio::time::timeout(DIAL_TIMEOUT, tokio::net::TcpStream::connect(address)).await {
+                Ok(Ok(stream)) => stream,
+                _ => return Err(Error::Connection),
+            };
+            let _ = socket_keepalive(&tcp);
+            return Self::login(Box::new(tcp), source, settings, timeout).await;
         };
-        let _ = socket_keepalive(&tcp);
+        // `sshDatabaseConnector.Connect`: a forwarding that ended before the database sent a byte means the bastion
+        // refused the host key, the login or the forwarding. Later failures keep their own errors.
+        let forward = bastion.dial().map_err(Error::Ssh)?;
+        let state = forward.state();
+        Self::login(Box::new(forward), source, settings, timeout)
+            .await
+            .map_err(|error| if state.failed_before_database() { Error::Ssh(crate::ssh::SshIssue::ConnectionFailed) } else { error })
+    }
+
+    /// The handshake, TLS, the login and the session settings over a connected stream.
+    async fn login(stream: Box<dyn Transport>, source: &Source, settings: &Settings, timeout: Duration) -> Result<Self, Error> {
         let mut conn = Self {
-            stream: Box::new(tcp),
+            stream,
             buffer: Vec::new(),
             start: 0,
             sequence: 0,
@@ -1575,14 +1595,12 @@ pub async fn run_query(source: &Source, request: &crate::postgres::QueryText<'_>
         let _ = session.exec("ROLLBACK").await;
         Ok(Answer::Preview { grid, elapsed_ms: elapsed, span })
     };
-    let result = match tokio::time::timeout_at(deadline, work).await {
-        Ok(result) => result,
-        Err(_) => Err(Error::Timeout),
-    };
+    let mut limits = crate::postgres::Limits::new(deadline.into_std(), settings.bastion.is_some());
+    let result = limits.run(async { work.await.map_err(Issue::from) }).await;
     if let Some(conn) = conn {
         conn.close().await;
     }
-    result.map_err(Issue::from)
+    result
 }
 
 /// The values of a text-protocol row as go-sql-driver converts them (`textRows.readRow` without `parseTime`):
@@ -1949,8 +1967,9 @@ pub(crate) async fn run_conn<T, E: ConnFailure>(
     sigterm: bool,
     work: impl AsyncFnOnce(&mut Conn) -> Result<T, E>,
 ) -> Result<T, E> {
-    let settings = settings(source)?;
-    let mut limits = crate::postgres::Limits::new(deadline, sigterm);
+    let settings = settings(source).map_err(E::connect_failed)?;
+    // Over a bastion the Go driver always listens for SIGTERM, so the OpenSSH process does not outlive it.
+    let mut limits = crate::postgres::Limits::new(deadline, sigterm || settings.bastion.is_some());
     let mut conn: Option<Conn> = None;
     let result = limits
         .run(async {
@@ -2100,14 +2119,12 @@ pub async fn verify_profile(source: &Source) -> Result<(), Issue> {
         }
         session.exec("ROLLBACK").await
     };
-    let result = match tokio::time::timeout_at(deadline, work).await {
-        Ok(result) => result,
-        Err(_) => Err(Error::Timeout),
-    };
+    let mut limits = crate::postgres::Limits::new(deadline.into_std(), settings.bastion.is_some());
+    let result = limits.run(async { work.await.map_err(Issue::from) }).await;
     if let Some(conn) = conn {
         conn.close().await;
     }
-    result.map_err(Issue::from)
+    result
 }
 
 #[cfg(test)]

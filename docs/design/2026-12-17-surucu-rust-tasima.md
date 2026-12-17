@@ -420,6 +420,11 @@ biçimler:
   (`handleParams`) ve düzen ile şekil özetlerindeki bağlantıya giriyor. Geçersiz ya da MySQL dışı dilim Go'ya kalıyor
   (Go isteği reddediyor). MariaDB'nin kabul etmediği uçlarda (-13:59, +14:00) giriş her iki sürücüde aynı biçimde
   başarısız. Doğrulama, sorgu, tablo açma, veri anlık görüntüsü, tarama ve dışa aktarma Go ile aynı.
+- **MySQL SSH atlama sunucusu: bitti.** Salt okunur MySQL ve MariaDB işlemleri `ssh_bastion` ile de Rust'ta.
+  Bağlantı, PostgreSQL'deki `ssh -W` iletimini kullanıyor. Veritabanı tek bayt göndermeden biten iletim, Go'nun
+  `sshDatabaseConnector`'ı gibi `connection_failed` SSH sorunu. Atlama sunucusu varken SIGTERM her işlemde dinleniyor,
+  böylece OpenSSH süreci sürücüden uzun yaşamıyor. Canlı testler her işlemi `jump` üzerinden, bilinmeyen ve değişmiş
+  ana makine anahtarıyla, geçersiz adla, eksik yapılandırmayla, yanlış parola, CA ve kapalı uçla Go ile karşılaştırıyor.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

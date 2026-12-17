@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -228,4 +229,71 @@ pub fn without_script_elapsed(stdout: &str) -> String {
         from = digits;
     }
     text
+}
+
+/// A disposable OpenSSH server on loopback that only lets this user in with a test key, and the client
+/// configuration for it: `jump` trusts its host key, `unknown` has no host key on file and `changed` another key.
+pub struct Bastion {
+    dir: tempfile::TempDir,
+    sshd: std::process::Child,
+}
+
+impl Bastion {
+    pub fn start() -> Option<Self> {
+        if !Path::new("/usr/sbin/sshd").exists() || !Path::new("/usr/bin/ssh").exists() {
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        for key in ["host_key", "other_host_key", "client_key"] {
+            checked(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", &path(key)]));
+        }
+        std::fs::copy(path("client_key.pub"), path("authorized_keys")).unwrap();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::write(
+            path("sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nPidFile {}\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAllowTcpForwarding yes\nPermitTTY no\n",
+                path("host_key"),
+                path("authorized_keys"),
+                path("sshd.pid")
+            ),
+        )
+        .unwrap();
+        let host_key = |name: &str| std::fs::read_to_string(path(&format!("{name}.pub"))).unwrap();
+        std::fs::write(path("known_hosts"), format!("[127.0.0.1]:{port} {}", host_key("host_key"))).unwrap();
+        std::fs::write(path("changed_hosts"), format!("[127.0.0.1]:{port} {}", host_key("other_host_key"))).unwrap();
+        std::fs::write(path("no_hosts"), "").unwrap();
+        let user = std::env::var("USER").unwrap();
+        let mut config = String::new();
+        for (alias, known) in [("jump", "known_hosts"), ("unknown", "no_hosts"), ("changed", "changed_hosts")] {
+            config.push_str(&format!(
+                "Host {alias}\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
+                path("client_key"),
+                path(known)
+            ));
+        }
+        std::fs::write(path("ssh_config"), config).unwrap();
+        let sshd = Command::new("/usr/sbin/sshd").args(["-D", "-f", &path("sshd_config"), "-E", &path("sshd.log")]).spawn().unwrap();
+        // The bastion owns the process from here, so dropping it stops sshd even if it never listens.
+        let bastion = Self { dir, sshd };
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Some(bastion);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("sshd did not start: {}", std::fs::read_to_string(bastion.dir.path().join("sshd.log")).unwrap_or_default());
+    }
+
+    pub fn config(&self) -> String {
+        self.dir.path().join("ssh_config").display().to_string()
+    }
+}
+
+impl Drop for Bastion {
+    fn drop(&mut self) {
+        let _ = self.sshd.kill();
+        let _ = self.sshd.wait();
+    }
 }

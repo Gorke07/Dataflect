@@ -28,6 +28,7 @@ impl From<Error> for SchemaError {
             Error::Connection => SchemaError::new("invalid connection"),
             Error::Tls => SchemaError::new("failed to connect to the MySQL server: TLS failed"),
             Error::Failed => SchemaError::new("The MySQL server returned an unexpected reply."),
+            Error::Ssh(ssh) => Issue::Ssh(ssh).into(),
         }
     }
 }
