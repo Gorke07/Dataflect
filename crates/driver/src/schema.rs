@@ -170,7 +170,40 @@ async fn namespace_names(client: &tokio_postgres::Client) -> Result<Vec<String>,
 
 /// `native-schema-names`.
 pub async fn schema_names(source: &Source) -> Result<Vec<String>, SchemaError> {
+    if source.engine == "mysql" {
+        let deadline = std::time::Instant::now() + DEFAULT_OPERATION_TIMEOUT;
+        return crate::mysql::run_conn(source, DEFAULT_OPERATION_TIMEOUT, deadline, false, async |conn: &mut crate::mysql::Conn| {
+            mysql_namespace_names(conn).await
+        })
+        .await;
+    }
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| namespace_names(&session.client).await).await
+}
+
+/// The current database under the names `@@lower_case_table_names` gives it (`mysqlNativeDatabaseSchema`).
+pub(crate) const MYSQL_DATABASE_SCHEMA: &str = "SCHEMA_NAME=DATABASE() AND CASE @@lower_case_table_names
+	WHEN 0 THEN BINARY SCHEMA_NAME=BINARY DATABASE()
+	ELSE BINARY LOWER(CONVERT(SCHEMA_NAME USING utf8mb4))=BINARY LOWER(CONVERT(DATABASE() USING utf8mb4)) END";
+
+/// `nativeSchemaNames` for MySQL: the current database, unless it is a system database.
+pub(crate) async fn mysql_namespace_names(conn: &mut crate::mysql::Conn) -> Result<Vec<String>, SchemaError> {
+    let statement = format!(
+        "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE {MYSQL_DATABASE_SCHEMA} AND LOWER(SCHEMA_NAME) NOT IN ('information_schema','mysql','performance_schema','sys') ORDER BY BINARY SCHEMA_NAME LIMIT {}",
+        OBJECT_LIMIT + 1
+    );
+    let (rows, more) = crate::mysql_catalog::rows(conn, &statement, &[], OBJECT_LIMIT).await?;
+    let mut names: Vec<String> = Vec::new();
+    for row in &rows {
+        let name = text(&row[0])?;
+        if !valid_name(&name) || names.last() == Some(&name) {
+            return Err(SchemaError::new(TOO_MANY_NAMESPACES));
+        }
+        names.push(name);
+    }
+    if more {
+        return Err(SchemaError::new(TOO_MANY_NAMESPACES));
+    }
+    Ok(names)
 }
 
 /// A snapshot (`catalogSnapshot`), with Go's field order.

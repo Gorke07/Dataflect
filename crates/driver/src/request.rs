@@ -218,7 +218,7 @@ impl Request {
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
             "objects" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
-            "native-schema-names" => self.native_postgres() && self.no_fields(),
+            "native-schema-names" => (self.native_postgres() || self.native_mysql()) && self.no_fields(),
             "native-schema-snapshot" => {
                 self.native_postgres() && self.sql.is_none() && self.object.is_none() && self.browse.is_none() && self.schema_name.is_some()
             }
@@ -882,7 +882,14 @@ mod tests {
             assert!(request(&format!(r#"{{"operation":"verify-profile",{}}}"#, mysql.replace(from, to))).is_none(), "{to}");
         }
         assert!(Request::parse("objects", format!(r#"{{"operation":"objects",{mysql}}}"#).as_bytes()).is_some());
-        assert!(Request::parse("native-schema-names", format!(r#"{{"operation":"native-schema-names",{mysql}}}"#).as_bytes()).is_none());
+        assert!(Request::parse("native-schema-names", format!(r#"{{"operation":"native-schema-names",{mysql}}}"#).as_bytes()).is_some());
+        assert!(
+            Request::parse(
+                "object-relationships",
+                format!(r#"{{"operation":"object-relationships",{mysql},"object":{{"schema":"a","name":"b","kind":"table"}}}}"#).as_bytes()
+            )
+            .is_none()
+        );
         // MySQL previews are answered here, with a cursor and parameters too; an explain at the cursor goes to Go.
         let query = |operation: &str, extra: &str| Request::parse(operation, format!(r#"{{"operation":"{operation}",{mysql}{extra}}}"#).as_bytes());
         assert!(query("query", r#","sql":"SELECT 1""#).is_some());

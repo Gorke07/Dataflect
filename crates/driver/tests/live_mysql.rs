@@ -880,3 +880,28 @@ fn mysql_relation_structures_match_the_go_driver() {
 fn mariadb_relation_structures_match_the_go_driver() {
     relation_structures_match(Flavor::MariaDb);
 }
+
+fn schema_names_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql("CREATE DATABASE `Odd``Name`; GRANT ALL ON `Odd``Name`.* TO 'app'@'%'; GRANT SELECT ON mysql.* TO 'app'@'%'");
+    let names = |database: &str| {
+        let mut source = server.source();
+        source["database"] = database.into();
+        same_reply("native-schema-names", serde_json::json!({"operation": "native-schema-names", "source": source}))
+    };
+    let Some(app) = names("app") else { return };
+    assert_eq!(app, serde_json::json!({"schema_names": ["app"]}));
+    assert_eq!(names("Odd`Name").unwrap(), serde_json::json!({"schema_names": ["Odd`Name"]}));
+    assert_eq!(names("mysql").unwrap(), serde_json::json!({"schema_names": []}));
+    assert!(names("absent").unwrap()["error"].is_string());
+}
+
+#[test]
+fn mysql_schema_names_match_the_go_driver() {
+    schema_names_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_schema_names_match_the_go_driver() {
+    schema_names_match(Flavor::MariaDb);
+}
