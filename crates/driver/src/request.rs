@@ -133,6 +133,10 @@ impl Request {
         {
             return None;
         }
+        // Go decodes a SQL Server SELECT strictly (`decodeQueryRequest`): only these keys, each once and none null.
+        if matches!(operation, "query" | "explain") && request.source.engine == "sqlserver" && !strict::sqlserver_select(input) {
+            return None;
+        }
         (request.operation == operation && request.covered()).then_some(request)
     }
 
@@ -265,6 +269,7 @@ impl Request {
             // A whole-text preview: no cursor, no parameters (those arrive as other fields) and no `{{name}}`
             // placeholders, which ask for parameter values first.
             // An explain at the cursor runs the statement itself in Go; the editor never asks for one.
+            "query" | "explain" if self.source.engine == "sqlserver" => self.native_sqlserver(),
             "query" | "explain" => {
                 (self.native_postgres() || self.native_mysql())
                     && self.object.is_none()
@@ -550,6 +555,16 @@ pub async fn run(request: &Request) -> Reply {
                 parameters: request.parameters.as_ref(),
             };
             let plan = request.operation == "explain";
+            if request.source.engine == "sqlserver" {
+                return match crate::sqlserver::select(&request.source, text.sql, text.parameters, plan).await {
+                    Ok(crate::sqlserver::SelectAnswer::Preview { grid, elapsed_ms }) => {
+                        Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), ..Reply::default() }
+                    }
+                    Ok(crate::sqlserver::SelectAnswer::Plan(grid)) => Reply { grid: Some(grid), ..Reply::default() },
+                    Ok(crate::sqlserver::SelectAnswer::Required(names)) => Reply { required_parameters: Some(names), ..Reply::default() },
+                    Err(issue) => Reply::read_issue(issue),
+                };
+            }
             let answer = if request.source.engine == "mysql" {
                 crate::mysql::run_query(&request.source, &text, plan).await
             } else {
@@ -781,6 +796,45 @@ mod strict {
     use std::fmt;
 
     use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+
+    /// A SQL Server SELECT request as `decodeQueryRequest` reads it: `operation`, `source`, `sql` and a non-empty
+    /// `parameters` object, the source with only the fields Go knows and each parameter only `kind` and `text`.
+    pub fn sqlserver_select(input: &[u8]) -> bool {
+        const SOURCE: [&str; 14] = [
+            "engine",
+            "path",
+            "host",
+            "port",
+            "database",
+            "user",
+            "password",
+            "local_plaintext",
+            "ca_certificate_pem",
+            "client_certificate_pem",
+            "client_private_key_pem",
+            "mysql_session_time_zone",
+            "read_only",
+            "ssh_bastion",
+        ];
+        let Ok(serde_json::Value::Object(request)) = serde_json::from_slice::<serde_json::Value>(input) else { return false };
+        if !deep(input) || !request.keys().all(|key| matches!(key.as_str(), "operation" | "source" | "sql" | "parameters")) {
+            return false;
+        }
+        // A time zone is only for MySQL sources.
+        let source_valid = request
+            .get("source")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|source| source.keys().all(|key| SOURCE.contains(&key.as_str())) && !source.contains_key("mysql_session_time_zone"));
+        let parameters_valid = match request.get("parameters") {
+            None => true,
+            Some(serde_json::Value::Object(values)) => {
+                crate::parameters::valid_script_names(values.keys())
+                    && values.values().all(|value| value.as_object().is_some_and(|value| value.keys().all(|key| key == "kind" || key == "text")))
+            }
+            Some(_) => false,
+        };
+        source_valid && parameters_valid
+    }
 
     /// Whether `input` is an object with each key once and no null at any depth.
     pub fn deep(input: &[u8]) -> bool {

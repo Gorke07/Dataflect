@@ -183,13 +183,21 @@ fn request(operation: &str, port: u16, ca: &str, edit: impl FnOnce(&mut serde_js
     serde_json::to_vec(&value).unwrap()
 }
 
-/// The reply with its varying parts fixed: the connect time of a diagnostics grid.
+/// The reply with its varying parts fixed: the connect time of a diagnostics grid and a query's time.
 fn stable(stdout: &str) -> String {
+    let stdout = &mask_digits(stdout, "\"query_elapsed_ms\":");
     let marker = "\"Connect and verify\"},{\"kind\":\"text\",\"text\":\"";
     let Some(start) = stdout.find(marker) else { return stdout.to_owned() };
     let digits = start + marker.len();
     let end = stdout[digits..].find(|char: char| !char.is_ascii_digit()).map_or(stdout.len(), |end| digits + end);
     format!("{}0{}", &stdout[..digits], &stdout[end..])
+}
+
+fn mask_digits(text: &str, marker: &str) -> String {
+    let Some(start) = text.find(marker) else { return text.to_owned() };
+    let digits = start + marker.len();
+    let end = text[digits..].find(|char: char| !char.is_ascii_digit()).map_or(text.len(), |end| digits + end);
+    format!("{}0{}", &text[..digits], &text[end..])
 }
 
 /// Asserts both drivers give the same reply to `body`, the Rust one without the Go build when `answer_here`, and
@@ -346,6 +354,7 @@ INSERT INTO dbo.composite VALUES (2, N'x', 1), (1, N'y', 2), (1, N'x', 3);
 CREATE TABLE dbo.hidden_key (k int PRIMARY KEY, v int);
 INSERT INTO dbo.hidden_key VALUES (1, 10), (2, 20);
 DENY SELECT ON dbo.hidden_key (k) TO app;
+GRANT SHOWPLAN TO app;
 ";
 
 const WIDE_FIXTURE: &str = "
@@ -380,6 +389,117 @@ fn sqlserver_reads_match_the_go_driver() {
     connections_match(&server);
     catalogs_match(&server);
     browsing_matches(&server);
+    selects_match(&server);
+}
+
+fn selects_match(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let run = |operation: &str, sql: &str, parameters: Option<serde_json::Value>| {
+        let body = request(operation, port, &ca, |value| {
+            value["sql"] = sql.into();
+            if let Some(parameters) = &parameters {
+                value["parameters"] = parameters.clone();
+            }
+        });
+        compare(operation, &body, true).unwrap()
+    };
+    let statements = [
+        "SELECT * FROM dbo.paged",
+        "select top 5 n, label from dbo.paged where n > 3 and label like N'row 1%' order by label desc",
+        "SELECT p.n, p.grp FROM dbo.paged AS p WHERE (p.grp = 3 OR p.grp IN (1, NULL)) AND p.n BETWEEN 10 AND 90 ORDER BY p.n OFFSET 5 ROWS FETCH NEXT 7 ROWS ONLY",
+        "SELECT n FROM dbo.paged WHERE n NOT BETWEEN 5 AND NULL ORDER BY n OFFSET 100 ROWS",
+        "SELECT n FROM dbo.paged WHERE label = NULL",
+        "SELECT n FROM dbo.paged WHERE label NOT LIKE 'row 1%' AND n <> 4 AND n != 5 AND n <= 20 AND n >= 2;",
+        "SELECT COUNT(*) FROM dbo.paged",
+        "SELECT COUNT_BIG(DISTINCT grp) AS groups, COUNT(label) AS labelled FROM dbo.paged WHERE n > 10",
+        "SELECT grp, COUNT(*) AS rows_in FROM dbo.paged GROUP BY grp ORDER BY rows_in DESC",
+        "SELECT grp, label, COUNT(*) FROM dbo.paged GROUP BY label, grp",
+        "SELECT TOP (3) grp, COUNT(*) AS c FROM dbo.paged GROUP BY grp",
+        "SELECT * FROM dbo.code_pages",
+        "SELECT id, c_decimal, c_money, c_float, c_real, c_date, c_datetime2, c_dto, c_guid, c_varbinary, c_bit FROM dbo.kinds ORDER BY id",
+        "SELECT id FROM dbo.kinds WHERE c_decimal BETWEEN -1.5 AND 1234.56 OR c_numeric = 99999",
+        "SELECT id FROM dbo.kinds WHERE c_date = '2024-02-29' OR c_datetime2 > '2000-01-01T00:00:00.0000001'",
+        "SELECT id FROM dbo.kinds WHERE c_guid = '6f9619ff-8b86-d011-b42d-00c04fc964ff' OR c_guid = '6F9619FF-8B86-D011-B42D-00C04FC964FF'",
+        "SELECT id FROM dbo.kinds WHERE c_varchar LIKE '%é%' OR c_nvarchar = N'Merhaba dünya'",
+        "SELECT id, c_text FROM dbo.kinds",
+        "SELECT id FROM dbo.kinds ORDER BY c_text",
+        "SELECT * FROM dbo.kinds",
+        "SELECT * FROM dbo.keyless",
+        "SELECT k, v FROM dbo.hidden_key",
+        "SELECT v FROM dbo.hidden_key",
+        "SELECT * FROM dbo.hidden_key",
+        "SELECT id FROM dbo.secret",
+        "SELECT id FROM dbo.item_names",
+        "SELECT n FROM dbo.missing",
+        "SELECT [Ürün].* FROM [şema].[Ürün] AS [Ürün]",
+        "SELECT * FROM [Sales Data].[Order] Lines]",
+        "DELETE FROM dbo.paged",
+        "SELECT n FROM dbo.paged WHERE n = 'x'",
+        "SELECT TOP 100001 n FROM dbo.paged",
+        "SELECT n FROM dbo.paged OFFSET 1 ROWS",
+        "SELECT a.n FROM dbo.paged AS b",
+        "",
+    ];
+    let mut previews = 0;
+    let mut plans = 0;
+    for statement in statements {
+        previews += usize::from(run("query", statement, None).contains("\"query_elapsed_ms\""));
+        plans += usize::from(run("explain", statement, None).contains("Physical operator"));
+    }
+    // Most statements are read; the rest are refused as Go refuses them.
+    assert!(previews >= 20 && plans >= 20, "{previews} previews, {plans} plans");
+    let grouped = run("query", "SELECT grp, COUNT(*) AS rows_in FROM dbo.paged GROUP BY grp ORDER BY rows_in DESC", None);
+    assert!(grouped.contains("\"rows_in\""), "{grouped}");
+    let refused = run("query", "DELETE FROM dbo.paged", None);
+    assert!(refused.contains("syntax_error"), "{refused}");
+    let named = "SELECT n, label FROM dbo.paged WHERE n > {{floor}} AND label LIKE {{pattern}} ORDER BY n OFFSET {{skip}} ROWS FETCH NEXT {{take}} ROWS ONLY";
+    let required = run("query", named, None);
+    assert!(required.contains("required_parameters"), "{required}");
+    for parameters in [
+        serde_json::json!({"floor": {"kind": "integer", "text": "10"}, "pattern": {"kind": "text", "text": "row 2%"}, "skip": {"kind": "integer", "text": "1"}, "take": {"kind": "integer", "text": "3"}}),
+        serde_json::json!({"floor": {"kind": "real", "text": "1.5"}, "pattern": {"kind": "text", "text": "row%"}, "skip": {"kind": "integer", "text": "0"}, "take": {"kind": "integer", "text": "2"}}),
+        serde_json::json!({"floor": {"kind": "null"}, "pattern": {"kind": "null"}, "skip": {"kind": "integer", "text": "0"}, "take": {"kind": "integer", "text": "2"}}),
+        serde_json::json!({"floor": {"kind": "integer", "text": "1"}, "pattern": {"kind": "text", "text": "x"}, "skip": {"kind": "integer", "text": "0"}, "take": {"kind": "integer", "text": "0"}}),
+        serde_json::json!({"floor": {"kind": "integer", "text": "1"}, "pattern": {"kind": "text", "text": "x"}, "skip": {"kind": "real", "text": "1"}, "take": {"kind": "integer", "text": "2"}}),
+        serde_json::json!({"floor": {"kind": "integer", "text": "1"}}),
+        serde_json::json!({"floor": {"kind": "boolean", "text": "true"}, "pattern": {"kind": "text", "text": "x"}, "skip": {"kind": "integer", "text": "0"}, "take": {"kind": "integer", "text": "2"}}),
+    ] {
+        run("query", named, Some(parameters.clone()));
+        run("explain", named, Some(parameters));
+    }
+    for (statement, parameters) in [
+        (
+            "SELECT id FROM dbo.kinds WHERE c_real = {{x}} OR c_float = {{y}} OR c_bit = {{z}}",
+            serde_json::json!({"x": {"kind": "real", "text": "1.1"}, "y": {"kind": "real", "text": "1234567.5"}, "z": {"kind": "boolean", "text": "true"}}),
+        ),
+        (
+            "SELECT id FROM dbo.kinds WHERE c_nvarchar IN ({{a}}, {{b}})",
+            serde_json::json!({"a": {"kind": "text", "text": "Merhaba dünya"}, "b": {"kind": "text", "text": "x".repeat(4096)}}),
+        ),
+        (
+            "SELECT id FROM dbo.kinds WHERE c_date BETWEEN {{low}} AND {{high}}",
+            serde_json::json!({"low": {"kind": "text", "text": "0001-01-01"}, "high": {"kind": "text", "text": "2024-02-29"}}),
+        ),
+        ("SELECT n FROM dbo.paged", serde_json::json!({"x": {"kind": "integer", "text": "1"}})),
+    ] {
+        run("query", statement, Some(parameters.clone()));
+        run("explain", statement, Some(parameters));
+    }
+    // Shapes Go refuses before reading them.
+    let edits: [fn(&mut serde_json::Value); 4] = [
+        |value| value["browse"] = serde_json::json!({"page": 0}),
+        |value| value["parameters"] = serde_json::json!({}),
+        |value| value["source"]["mysql_session_time_zone"] = "+00:00".into(),
+        |value| value["sql"] = serde_json::Value::Null,
+    ];
+    for edit in edits {
+        let body = request("query", port, &ca, |value| {
+            value["sql"] = "SELECT n FROM dbo.paged".into();
+            edit(value);
+        });
+        compare("query", &body, false).unwrap();
+    }
 }
 
 fn browsing_matches(server: &Server) {

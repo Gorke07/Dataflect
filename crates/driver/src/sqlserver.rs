@@ -262,21 +262,25 @@ async fn rows(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_>)], 
     conn.query(sql, arguments).await?;
     let mut found = Vec::new();
     let mut columns = false;
+    let mut finished = false;
+    let mut more = false;
+    // The rest of the reply is read too, as closing the rows does, so the session can run another statement.
     while let Some(token) = conn.next().await? {
         match token {
-            Token::Columns(_) if columns => break,
+            Token::Columns(_) if columns => finished = true,
             Token::Columns(_) => columns = true,
-            Token::Row(row) => {
+            Token::Row(row) if !finished => {
                 if found.len() == limit {
-                    // The Go driver stops here; the session ends with the operation.
-                    return Ok((found, true));
+                    more = true;
+                    finished = true;
+                    continue;
                 }
                 found.push(row);
             }
             _ => {}
         }
     }
-    Ok((found, false))
+    Ok((found, more))
 }
 
 /// `sqlServerObjectRows`: schema, name and kind, each a valid SQL Server name.
@@ -413,13 +417,20 @@ pub(crate) fn cell(value: &tds::Value, database_type: &str) -> crate::values::Va
 }
 
 /// A grid of a statement's first result: at most 32 columns and `limit` rows (`readEngineGrid`).
-async fn read_grid(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_>)], limit: usize) -> Result<crate::postgres::Grid, Failure> {
+async fn read_grid(
+    conn: &mut Conn,
+    sql: &str,
+    arguments: &[(&str, tds::Param<'_>)],
+    limit: usize,
+    byte_limit: Option<usize>,
+) -> Result<crate::postgres::Grid, Failure> {
     conn.query(sql, arguments).await?;
     let mut columns: Option<std::sync::Arc<Vec<tds::Column>>> = None;
     let mut grid = crate::postgres::Grid { columns: Vec::new(), rows: Vec::new(), more_rows: false, hidden_columns: 0 };
     let mut types = Vec::new();
     let mut visible = 0;
     let mut finished = false;
+    let mut remaining = None;
     while let Some(token) = conn.next().await? {
         match token {
             Token::Columns(found) if columns.is_none() => {
@@ -428,6 +439,10 @@ async fn read_grid(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_
                 grid.hidden_columns = found.len() - visible;
                 types = found.iter().map(|column| column.info.database_type_name()).collect();
                 columns = Some(found);
+                if let Some(limit) = byte_limit {
+                    // "The query preview column names exceed the output size limit."
+                    remaining = Some(limit.checked_sub(crate::json::go_encoded_len(&grid)).ok_or(Issue::Failed)?);
+                }
             }
             Token::Row(row) if !finished && columns.is_some() => {
                 if grid.rows.len() == limit {
@@ -436,9 +451,19 @@ async fn read_grid(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_
                     finished = true;
                     continue;
                 }
-                grid.rows.push(row.iter().take(visible).zip(&types).map(|(value, database_type)| cell(value, database_type)).collect());
+                let cells: Vec<_> = row.iter().take(visible).zip(&types).map(|(value, database_type)| cell(value, database_type)).collect();
+                if let Some(remaining) = remaining.as_mut() {
+                    let cost = crate::json::go_encoded_len(&cells) + usize::from(!grid.rows.is_empty());
+                    if cost > *remaining {
+                        grid.more_rows = true;
+                        finished = true;
+                        continue;
+                    }
+                    *remaining -= cost;
+                }
+                grid.rows.push(cells);
             }
-            Token::Done { more: false, .. } if columns.is_some() => finished = true,
+            Token::Done { .. } if columns.is_some() => finished = true,
             _ => {}
         }
     }
@@ -653,7 +678,7 @@ pub(crate) async fn open_object(
         let columns = browse_columns(&mut session.conn, object).await?;
         let (statement, arguments, hidden, keyed) = page_query(object, &columns, browse)?;
         let arguments: Vec<(&str, tds::Param<'_>)> = arguments.iter().map(|(name, value)| (name.as_str(), *value)).collect();
-        let mut grid = read_grid(&mut session.conn, &statement, &arguments, crate::browse::PAGE_SIZE).await?;
+        let mut grid = read_grid(&mut session.conn, &statement, &arguments, crate::browse::PAGE_SIZE, None).await?;
         if !keyed && grid.more_rows {
             return Err(Issue::Failed.into());
         }
@@ -661,4 +686,135 @@ pub(crate) async fn open_object(
         Ok(grid)
     })
     .await
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The editor's SELECT (`runSQLServerSelect`, `runSQLServerExplain`).
+
+const EXACT_OBJECT: &str = " AND CONVERT(varbinary(256),s.name)=CONVERT(varbinary(256),@schema)
+	AND CONVERT(varbinary(256),o.name)=CONVERT(varbinary(256),@name)
+	AND o.type=@kind";
+
+/// A table's identity, which ordinary DDL changes (`sqlServerSelectTableIdentity`).
+#[derive(PartialEq)]
+struct TableIdentity {
+    object_id: i64,
+    created: tds::Time,
+    modified: tds::Time,
+}
+
+impl From<crate::sqlserver_select::Unsupported> for Failure {
+    fn from(_: crate::sqlserver_select::Unsupported) -> Self {
+        Self::Issue(Issue::SyntaxError)
+    }
+}
+
+/// `readSQLServerSelectTable`: the one readable ordinary table the SELECT names.
+async fn select_table(conn: &mut Conn, schema: &str, name: &str) -> Result<TableIdentity, Failure> {
+    let sql =
+        format!("SELECT o.object_id,o.create_date,o.modify_date\n\t{LOCAL_TABLE_JOIN}{USER_RELATIONS}{EXACT_OBJECT}{ORDINARY_TABLE}{}", readable_relation());
+    let arguments = [("schema", tds::Param::Text(schema)), ("name", tds::Param::Text(name)), ("kind", tds::Param::Text("U"))];
+    let (found, _) = rows(conn, &sql, &arguments, usize::MAX).await?;
+    let Some(first) = found.first() else { return Err(crate::sqlserver_select::Unsupported.into()) };
+    let identity = match first.as_slice() {
+        [tds::Value::Int(object_id), tds::Value::Time(created), tds::Value::Time(modified)] => {
+            TableIdentity { object_id: *object_id, created: *created, modified: *modified }
+        }
+        _ => return Err(Issue::Failed.into()),
+    };
+    if identity.object_id <= 0 || found.len() > 1 {
+        return Err(crate::sqlserver_select::Unsupported.into());
+    }
+    Ok(identity)
+}
+
+/// Runs a statement and reads its reply to the end (`ExecContext`).
+async fn exec(conn: &mut Conn, sql: &str) -> Result<(), Failure> {
+    conn.query(sql, &[]).await?;
+    while conn.next().await?.is_some() {}
+    Ok(())
+}
+
+/// The reply to the editor's SELECT: a preview with its time, a plan, or the parameters it needs.
+pub(crate) enum SelectAnswer {
+    Preview { grid: crate::postgres::Grid, elapsed_ms: u128 },
+    Plan(crate::postgres::Grid),
+    Required(Vec<String>),
+}
+
+/// `query` and `explain` for SQL Server: the SELECT is checked and its parameters bound before connecting.
+pub(crate) async fn select(
+    source: &Source,
+    sql: &str,
+    parameters: Option<&std::collections::BTreeMap<String, crate::parameters::Parameter>>,
+    explain: bool,
+) -> Result<SelectAnswer, Issue> {
+    use crate::sqlserver_select::{Prepared, build, prepare, showplan_batch};
+    let plan = match prepare(sql, parameters) {
+        Ok(Prepared::Ready(plan)) => *plan,
+        Ok(Prepared::Required(names)) => return Ok(SelectAnswer::Required(names)),
+        Err(_) => return Err(Issue::SyntaxError),
+    };
+    let operation = if explain { "explain" } else { "query" };
+    with_session(source, operation, async |session, _| {
+        let conn = &mut session.conn;
+        let before = select_table(conn, &plan.schema, &plan.name).await?;
+        let object = crate::browse::Object { schema: plan.schema.clone(), name: plan.name.clone(), kind: "table".into() };
+        let columns = browse_columns(conn, &object).await?;
+        let built = build(&plan, &columns)?;
+        let answer = if explain {
+            let batch = showplan_batch(&built.statement, &built.arguments)?;
+            // The SET commands are batches of their own on the one connection, around the rebuilt SELECT.
+            exec(conn, "SET SHOWPLAN_XML ON").await?;
+            let read = read_showplan(conn, &batch).await;
+            let off = exec(conn, "SET SHOWPLAN_XML OFF").await;
+            let grid = read?;
+            off?;
+            SelectAnswer::Plan(grid)
+        } else {
+            let arguments: Vec<(&str, tds::Param<'_>)> = built.arguments.iter().map(|(name, value)| (name.as_str(), value.param())).collect();
+            let started = std::time::Instant::now();
+            let mut grid = read_grid(conn, &built.statement, &arguments, 200, Some(crate::postgres::QUERY_GRID_BYTES)).await?;
+            grid.hidden_columns = built.hidden;
+            let elapsed_ms = started.elapsed().as_millis();
+            if grid.columns != built.names {
+                return Err(crate::sqlserver_select::Unsupported.into());
+            }
+            SelectAnswer::Preview { grid, elapsed_ms }
+        };
+        // Ordinary DDL during the read withholds what it saw; this is no lock against an administrator.
+        if select_table(conn, &plan.schema, &plan.name).await? != before {
+            return Err(crate::sqlserver_select::Unsupported.into());
+        }
+        Ok(answer)
+    })
+    .await
+}
+
+/// `readSQLServerShowplan`: one result of one XML document, summarized.
+async fn read_showplan(conn: &mut Conn, batch: &str) -> Result<crate::postgres::Grid, Failure> {
+    conn.query(batch, &[]).await?;
+    let (mut results, mut width, mut rows) = (0, 0, Vec::new());
+    while let Some(token) = conn.next().await? {
+        match token {
+            Token::Columns(columns) => {
+                results += 1;
+                if results == 1 {
+                    width = columns.len();
+                }
+            }
+            Token::Row(row) if results == 1 => rows.push(row),
+            _ => {}
+        }
+    }
+    let bad = || Failure::Issue(Issue::Failed);
+    if results == 0 || width != 1 || rows.is_empty() {
+        return Err(bad());
+    }
+    let tds::Value::Text(document) = &rows[0][0] else { return Err(bad()) };
+    let grid = crate::sqlserver_select::summarize_showplan(document).map_err(|_| bad())?;
+    if rows.len() > 1 || results > 1 {
+        return Err(bad());
+    }
+    Ok(grid)
 }

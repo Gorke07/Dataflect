@@ -405,6 +405,9 @@ pub(crate) enum Token {
 pub(crate) enum Param<'a> {
     Text(&'a str),
     Int(i64),
+    Float(f64),
+    Real(f32),
+    Bool(bool),
 }
 
 impl Param<'_> {
@@ -416,6 +419,9 @@ impl Param<'_> {
                 if size == 0 || size > 8000 { "nvarchar(max)".into() } else { format!("nvarchar({})", size / 2) }
             }
             Self::Int(_) => "bigint".into(),
+            Self::Float(_) => "float".into(),
+            Self::Real(_) => "real".into(),
+            Self::Bool(_) => "bit".into(),
         }
     }
 
@@ -450,6 +456,15 @@ impl Param<'_> {
                 out.extend_from_slice(&[ty::INTN, 8, 8]);
                 out.extend_from_slice(&value.to_le_bytes());
             }
+            Self::Float(value) => {
+                out.extend_from_slice(&[ty::FLTN, 8, 8]);
+                out.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+            Self::Real(value) => {
+                out.extend_from_slice(&[ty::FLTN, 4, 4]);
+                out.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+            Self::Bool(value) => out.extend_from_slice(&[ty::BITN, 1, 1, u8::from(*value)]),
         }
     }
 }
