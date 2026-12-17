@@ -199,6 +199,9 @@ pub(crate) struct Conn {
     capabilities: u32,
     ext_capabilities: u32,
     status: u16,
+    /// The affected rows of the last OK packet (`mysqlResult.affectedRows`); with `CLIENT_FOUND_ROWS`, the matched
+    /// rows of an UPDATE.
+    affected_rows: u64,
     /// `ReadTimeout` and `WriteTimeout`.
     timeout: Duration,
     password: String,
@@ -415,6 +418,7 @@ impl Conn {
             capabilities: 0,
             ext_capabilities: 0,
             status: 0,
+            affected_rows: 0,
             timeout,
             password: source.password.clone(),
             closed: false,
@@ -642,7 +646,8 @@ impl Conn {
 
     /// `handleOkPacket`: the server status.
     fn handle_ok(&mut self, data: &[u8]) {
-        let (_, _, affected) = read_lenenc_int(&data[1..]);
+        let (rows, _, affected) = read_lenenc_int(&data[1..]);
+        self.affected_rows = rows;
         let (_, _, insert) = read_lenenc_int(data.get(1 + affected..).unwrap_or_default());
         let position = 1 + affected + insert;
         if let Some(status) = data.get(position..position + 2) {
@@ -755,6 +760,11 @@ impl Conn {
         data.push(command);
         data.extend_from_slice(argument);
         self.write_packet(&data).await
+    }
+
+    /// The rows the last statement changed, as `Result.RowsAffected` reports them.
+    pub(crate) fn affected_rows(&self) -> u64 {
+        self.affected_rows
     }
 
     /// `Ping`.
@@ -1430,7 +1440,7 @@ impl Column {
 }
 
 /// The grid cell of a binary-protocol value (`formatGridValue`).
-fn grid_cell(value: &Value, column: &Column) -> crate::values::Value {
+pub(crate) fn grid_cell(value: &Value, column: &Column) -> crate::values::Value {
     use crate::values::{Value as Cell, binary_preview, bounded_text, format_float, format_float32};
     match value {
         Value::Null => Cell { kind: "null", text: String::new() },

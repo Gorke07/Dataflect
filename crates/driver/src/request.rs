@@ -36,6 +36,7 @@ pub fn answered_here(operation: &str) -> bool {
             | "native-export-jsonl"
             | "plan"
             | "apply"
+            | "check-row-edits"
             | "native-sql-write-review"
             | "native-sql-write-apply"
             | "native-migration-review"
@@ -84,6 +85,8 @@ pub struct Request {
     #[serde(default)]
     write_environment: Option<String>,
     #[serde(default)]
+    native_review: Option<String>,
+    #[serde(default)]
     reviewed_change_digest: Option<String>,
     #[serde(default)]
     native_sql_write: Option<crate::sql_write::Input>,
@@ -116,6 +119,7 @@ impl Request {
                 | "native-export-jsonl"
                 | "plan"
                 | "apply"
+                | "check-row-edits"
                 | "native-sql-write-review"
                 | "native-sql-write-apply"
                 | "native-migration-review"
@@ -167,7 +171,38 @@ impl Request {
         if !staged && (self.changes.is_some() || self.write_environment.is_some() || self.reviewed_change_digest.is_some()) {
             return false;
         }
+        if self.native_review.is_some() && !staged && self.operation != "check-row-edits" {
+            return false;
+        }
         match self.operation.as_str() {
+            // Native MySQL edits (`validateMySQLNativeReview`) in a reviewed environment, with the same limits as
+            // PostgreSQL edits; a request Go refuses is left to it.
+            "plan" | "apply" if self.native_review.is_some() => {
+                let digest = self.reviewed_change_digest.as_deref().unwrap_or_default();
+                let digest_valid = if self.operation == "apply" {
+                    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                } else {
+                    digest.is_empty()
+                };
+                self.source.engine == "mysql"
+                    && !self.source.read_only
+                    && self.source.direct_tls()
+                    && matches!(self.native_review.as_deref(), Some("development" | "staging"))
+                    && self.write_environment.is_none()
+                    && digest_valid
+                    && self.object.is_some()
+                    && self.changes.is_some()
+                    && self.no_other_fields()
+                    && !crate::changes::classified_policy()
+            }
+            "check-row-edits" => {
+                self.source.engine == "mysql"
+                    && self.source.read_only
+                    && self.source.direct_tls()
+                    && matches!(self.native_review.as_deref(), Some("development" | "staging"))
+                    && self.object.is_some()
+                    && self.no_other_fields()
+            }
             // Staged edits to a writable PostgreSQL connection in a reviewed environment. Requests without an
             // environment, and every plan and apply under a policy that classifies endpoints, stay with the Go build, so
             // a review and its apply are never split between the two drivers.
@@ -411,6 +446,10 @@ pub struct Reply {
     structure: Option<crate::structure::Structure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     updates: Option<Vec<crate::changes::Update>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    editable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_primary_key: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     change_digest: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -527,6 +566,21 @@ pub async fn run(request: &Request) -> Reply {
             match crate::postgres::session_activity(&request.source, request.operation == "native-postgres-session-activity").await {
                 Ok(grid) => Reply { grid: Some(grid), ..Reply::default() },
                 Err(issue) => Reply::read_issue(issue),
+            }
+        }
+        "plan" | "apply" if request.native_review.is_some() => {
+            let (Some(object), Some(changes), Some(review)) = (&request.object, &request.changes, &request.native_review) else { return Reply::default() };
+            let digest = request.reviewed_change_digest.as_deref().unwrap_or_default();
+            crate::mysql_changes::run(request.operation == "apply", &request.source, object, changes, review, digest).await.map_or_else(
+                |error| Reply::write_error(&error, &request.source.password),
+                |plan| plan.map_or_else(Reply::default, |plan| Reply { updates: Some(plan.updates), change_digest: Some(plan.digest), ..Reply::default() }),
+            )
+        }
+        "check-row-edits" => {
+            let Some(object) = &request.object else { return Reply::default() };
+            match crate::mysql_changes::check(&request.source, object).await {
+                Ok(has_primary_key) => Reply { editable: true, has_primary_key: Some(has_primary_key), ..Reply::default() },
+                Err(error) => Reply::write_error(&error, &request.source.password),
             }
         }
         "plan" | "apply" => crate::changes::run(

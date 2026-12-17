@@ -301,8 +301,8 @@ uygulamanın test dışı kodunda tek tek arandı. Ayrıca `--capabilities`, `--
 | `native-query-script` | P M S | P, M (salt okunur) |
 | `native-data-scan`, `native-data-probe` | P M | P, M (salt okunur) |
 | `native-data-transfer` | P M | P |
-| `check-row-edits` | M | — |
-| `plan`, `apply` | P M | P (yazılabilir, ortamlı) |
+| `check-row-edits` | M | M (salt okunur, `native_review`) |
+| `plan`, `apply` | P M | P (yazılabilir, ortamlı), M (yazılabilir, `native_review`) |
 | `native-sql-write-review`, `native-sql-write-apply` | P M | P |
 | `native-migration-review`, `native-migration-apply` | P M | P |
 | `native-import-inspect`, `native-import-preview`, `native-import-apply` | P M | P |
@@ -425,6 +425,14 @@ biçimler:
   `sshDatabaseConnector`'ı gibi `connection_failed` SSH sorunu. Atlama sunucusu varken SIGTERM her işlemde dinleniyor,
   böylece OpenSSH süreci sürücüden uzun yaşamıyor. Canlı testler her işlemi `jump` üzerinden, bilinmeyen ve değişmiş
   ana makine anahtarıyla, geçersiz adla, eksik yapılandırmayla, yanlış parola, CA ve kapalı uçla Go ile karşılaştırıyor.
+- **MySQL hücre düzenlemeleri (`check-row-edits`, `plan`, `apply`): bitti.** `native_review` (development ya da
+  staging) ile gelen düzenlemeler Rust'ta. Tablo görünür bir InnoDB tablosu olmalı ve tetikleyicisi olmamalı; bunu
+  kanıtlamak için doğrudan TRIGGER yetkisi gerekiyor. Kimlik, AUTO_INCREMENT sayacı çıkarılmış tanımın özeti. Anahtar
+  sırası `SHOW INDEX`'ten geliyor. FLOAT anahtar, ızgaranın gösterdiği float32 değeri float64 olarak bağlıyor. Plan
+  argümanları Go'nun `[]any` JSON'uyla aynı biçimde yazılıyor (sayılar, işaretsiz sayılar, Go float biçimi); `raw_value`
+  özelliği bu yüzden açık. Uygulama tabloyu `FOR UPDATE` ile kilitliyor, katı kipe geçiyor, her satırdan önce korumayı
+  doğruluyor ve her yazımdan sonra uyarı sayıyor. Sınıflandıran politika Go'da kalıyor. Canlı testler planları, hata
+  metinlerini ve uygulamaları (aynı başlangıç satırlarından, sonraki satırlar dahil) iki sürücüde karşılaştırıyor.
 - **MySQL sırası.** (1) `query`: Go önizlemeyi önizleme bütçesi için `max_execution_time` (MySQL) ya da
   `max_statement_time` (MariaDB) koyup `PrepareContext` ile çalıştırıyor, yani değerler argümansız sorguda da
   **ikili protokolle** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`, `binaryRows.readRow`) geliyor; `checkReadQuery`'nin

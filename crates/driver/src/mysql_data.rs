@@ -29,7 +29,7 @@ fn unavailable<E>(_: E) -> DataIssue {
 }
 
 /// The current database (`mysqlCurrentSchema`).
-const CURRENT_SCHEMA: &str = "TABLE_SCHEMA=DATABASE() AND CASE @@lower_case_table_names
+pub(crate) const CURRENT_SCHEMA: &str = "TABLE_SCHEMA=DATABASE() AND CASE @@lower_case_table_names
 	WHEN 0 THEN CAST(TABLE_SCHEMA AS BINARY)=CAST(DATABASE() AS BINARY)
 	ELSE CAST(LOWER(CONVERT(TABLE_SCHEMA USING utf8mb4)) AS BINARY)=CAST(LOWER(CONVERT(DATABASE() USING utf8mb4)) AS BINARY) END";
 

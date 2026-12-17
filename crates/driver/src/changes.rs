@@ -19,7 +19,7 @@ use crate::schema::{self, SchemaError};
 use crate::source::Source;
 
 /// The most edits a batch holds (`stagedChangeLimit`).
-const MAX_CHANGES: usize = 50;
+pub(crate) const MAX_CHANGES: usize = 50;
 /// The longest edit value (`stagedValueLimit`).
 const MAX_VALUE: usize = 1024;
 
@@ -28,9 +28,9 @@ const MAX_VALUE: usize = 1024;
 #[serde(deny_unknown_fields)]
 pub struct Cell {
     #[serde(default)]
-    kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    text: String,
+    pub(crate) text: String,
 }
 
 /// A staged edit (`change`).
@@ -38,32 +38,84 @@ pub struct Cell {
 #[serde(deny_unknown_fields)]
 pub struct Change {
     #[serde(default)]
-    kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    column: String,
+    pub(crate) column: String,
     #[serde(default)]
-    original: BTreeMap<String, Cell>,
+    pub(crate) original: BTreeMap<String, Cell>,
     #[serde(default)]
-    replacement: Cell,
+    pub(crate) replacement: Cell,
     #[serde(default)]
-    values: BTreeMap<String, Cell>,
+    pub(crate) values: BTreeMap<String, Cell>,
+}
+
+/// A bound value of a planned statement, as Go holds it in `[]any` and encodes it in the plan and its digest.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Arg {
+    Null,
+    Text(String),
+    Integer(i64),
+    Unsigned(u64),
+    /// A float64, which `encoding/json` writes in its own number format.
+    Float(f64),
+}
+
+impl Arg {
+    fn from_text(value: Option<String>) -> Self {
+        value.map_or(Self::Null, Self::Text)
+    }
+
+    /// The value as go-sql-driver binds it.
+    pub(crate) fn typed(&self) -> crate::parameters::Typed {
+        use crate::parameters::Typed;
+        match self {
+            Self::Null => Typed::Null,
+            Self::Text(text) => Typed::Text(text.clone()),
+            Self::Integer(number) => Typed::Integer(*number),
+            Self::Unsigned(number) => Typed::Unsigned(*number),
+            Self::Float(number) => Typed::Real(*number),
+        }
+    }
+}
+
+impl Serialize for Arg {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Null => serializer.serialize_none(),
+            Self::Text(text) => serializer.serialize_str(text),
+            Self::Integer(number) => serializer.serialize_i64(*number),
+            Self::Unsigned(number) => serializer.serialize_u64(*number),
+            Self::Float(number) => {
+                let text = crate::export::json_float(*number).map_err(|_| serde::ser::Error::custom("json: unsupported value"))?;
+                serde_json::value::RawValue::from_string(text).map_err(serde::ser::Error::custom)?.serialize(serializer)
+            }
+        }
+    }
 }
 
 /// A planned statement (`update`).
 #[derive(Debug, Serialize)]
 pub struct Update {
-    sql: String,
-    args: Vec<Option<String>>,
+    pub(crate) sql: String,
+    pub(crate) args: Vec<Arg>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    guard: Option<Guard>,
+    pub(crate) guard: Option<Guard>,
+    /// The columns a native MySQL insert names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) insert_columns: Vec<String>,
 }
 
 /// The check that the row is still as loaded (`rowGuard`).
 #[derive(Debug, Serialize)]
-struct Guard {
-    sql: String,
-    args: Vec<Option<String>>,
-    original: BTreeMap<String, Cell>,
+pub(crate) struct Guard {
+    pub(crate) sql: String,
+    pub(crate) args: Vec<Arg>,
+    pub(crate) original: BTreeMap<String, Cell>,
+    /// Of a native MySQL edit: the FLOAT key columns, then every key column in key order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) float32_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) key_columns: Vec<String>,
 }
 
 /// A column as `listColumns` reads it, encoded with Go's field names for the digest.
@@ -104,7 +156,7 @@ pub struct WriteError {
 }
 
 impl WriteError {
-    fn text(text: impl Into<String>) -> Self {
+    pub(crate) fn text(text: impl Into<String>) -> Self {
         Self { error: SchemaError::new(text), denied: false, outcome_unknown: false }
     }
 
@@ -150,7 +202,7 @@ fn preflight(source: &Source, environment: &str, apply: bool, digest: Option<&st
 }
 
 /// `checkDatabaseWritePolicy` for an apply. A classified policy never reaches this module.
-fn policy_allows(source: &Source, environment: &str) -> Result<(), WriteError> {
+pub(crate) fn policy_allows(source: &Source, environment: &str) -> Result<(), WriteError> {
     let policy = crate::policy::current().map_err(|_| WriteError::denied())?;
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
     if policy.classified() || !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment) {
@@ -259,16 +311,22 @@ async fn apply_changes(
     client.batch_execute("COMMIT").await.map_err(server)
 }
 
-fn conflict() -> WriteError {
+pub(crate) fn conflict() -> WriteError {
     WriteError::text("A row changed since it was loaded. The transaction was rolled back.")
 }
 
-fn params(args: &[Option<String>]) -> Vec<Option<&str>> {
-    args.iter().map(Option::as_deref).collect()
+/// The PostgreSQL arguments as text, which every planned PostgreSQL value is.
+fn params(args: &[Arg]) -> Vec<Option<&str>> {
+    args.iter()
+        .map(|arg| match arg {
+            Arg::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Run a write statement and return the rows it changed.
-async fn execute(client: &tokio_postgres::Client, sql: &str, args: &[Option<String>]) -> Result<u64, WriteError> {
+async fn execute(client: &tokio_postgres::Client, sql: &str, args: &[Arg]) -> Result<u64, WriteError> {
     let statement = client.prepare(sql).await.map_err(server)?;
     let formats = vec![0; statement.columns().len()];
     let rows = client.query_raw_with_result_formats_nullable(&statement, &params(args), &formats).await.map_err(server)?;
@@ -319,18 +377,18 @@ fn matches_cell(oid: u32, raw: Option<&[u8]>, expected: &Cell) -> bool {
 /// Bind parameters numbered as `dataBindings` numbers them.
 #[derive(Default)]
 struct Binds {
-    args: Vec<Option<String>>,
+    args: Vec<Arg>,
 }
 
 impl Binds {
     fn add(&mut self, value: Option<String>) -> String {
-        self.args.push(value);
+        self.args.push(Arg::from_text(value));
         format!("${}", self.args.len())
     }
 }
 
 /// `mutationValue`.
-fn mutation_value(cell: &Cell, null_allowed: bool) -> Result<Option<String>, WriteError> {
+pub(crate) fn mutation_value(cell: &Cell, null_allowed: bool) -> Result<Option<String>, WriteError> {
     match cell.kind.as_str() {
         "null" => {
             if !null_allowed {
@@ -362,7 +420,7 @@ fn mutation_parameter(binds: &mut Binds, field: &Column, cell: &Cell, null_allow
 }
 
 /// `changeKeyPredicate`: the primary key as loaded.
-fn key_predicate(keys: &[&Column], original: &BTreeMap<String, Cell>) -> (String, Vec<Option<String>>) {
+fn key_predicate(keys: &[&Column], original: &BTreeMap<String, Cell>) -> (String, Vec<Arg>) {
     let mut binds = Binds::default();
     let clauses: Vec<String> = keys
         .iter()
@@ -379,7 +437,7 @@ fn quote(name: &str) -> String {
 }
 
 /// `%q` of a column name.
-fn go_quoted(name: &str) -> String {
+pub(crate) fn go_quoted(name: &str) -> String {
     crate::go_text::quote(name)
 }
 
@@ -492,8 +550,14 @@ fn plan_update(table: &str, keys: &[&Column], fields: &[Column], change: &Change
     for name in keys.iter().map(|key| &key.Name).chain([&field.Name]) {
         original.insert(name.clone(), change.original.get(name).cloned().unwrap_or_default());
     }
-    let guard = Guard { sql: format!("SELECT {} FROM {table}{predicate} FOR UPDATE", projection.join(", ")), args: guard_args, original };
-    Ok(Update { sql, args: binds.args, guard: Some(guard) })
+    let guard = Guard {
+        sql: format!("SELECT {} FROM {table}{predicate} FOR UPDATE", projection.join(", ")),
+        args: guard_args,
+        original,
+        float32_keys: Vec::new(),
+        key_columns: Vec::new(),
+    };
+    Ok(Update { sql, args: binds.args, guard: Some(guard), insert_columns: Vec::new() })
 }
 
 /// `planInsert`.
@@ -522,7 +586,7 @@ fn plan_insert(table: &str, fields: &[Column], change: &Change) -> Result<Update
     } else {
         format!("INSERT INTO {table} ({}) VALUES ({})", names.join(", "), parameters.join(", "))
     };
-    Ok(Update { sql, args: binds.args, guard: None })
+    Ok(Update { sql, args: binds.args, guard: None, insert_columns: Vec::new() })
 }
 
 /// `planDelete`.
@@ -539,8 +603,14 @@ fn plan_delete(table: &str, fields: &[Column], keys: &[&Column], change: &Change
         mutation_value(cell, field.Primary == 0).map_err(|error| WriteError::text(format!("Column {}: {}", go_quoted(&field.Name), error.error.text(""))))?;
     }
     let (predicate, args) = key_predicate(keys, &change.original);
-    let guard = Guard { sql: format!("SELECT * FROM {table}{predicate} FOR UPDATE"), args: args.clone(), original: change.original.clone() };
-    Ok(Update { sql: format!("DELETE FROM {table}{predicate}"), args, guard: Some(guard) })
+    let guard = Guard {
+        sql: format!("SELECT * FROM {table}{predicate} FOR UPDATE"),
+        args: args.clone(),
+        original: change.original.clone(),
+        float32_keys: Vec::new(),
+        key_columns: Vec::new(),
+    };
+    Ok(Update { sql: format!("DELETE FROM {table}{predicate}"), args, guard: Some(guard), insert_columns: Vec::new() })
 }
 
 /// `digestChanges`: everything the apply must find unchanged, without credentials.

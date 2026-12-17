@@ -1521,3 +1521,187 @@ fn sigterm_cancels_a_mysql_query_through_a_bastion_as_in_go() {
     let leftover = Command::new("pgrep").args(["-f", &format!("-F {config}")]).output().unwrap();
     assert!(leftover.stdout.is_empty(), "{}", String::from_utf8_lossy(&leftover.stdout));
 }
+
+const EDIT_FIXTURE: &str = "
+    CREATE TABLE app.people (id int PRIMARY KEY, name varchar(20) NOT NULL, note text, score decimal(6,2), twice int AS (id * 2));
+    CREATE TABLE app.floaty (k float PRIMARY KEY, v int);
+    CREATE TABLE app.pairs (a int, b varchar(10), v int, PRIMARY KEY (b, a));
+    CREATE TABLE app.wide (id bigint unsigned PRIMARY KEY, d decimal(9,3), v int);
+    CREATE TABLE app.counted (id int AUTO_INCREMENT PRIMARY KEY, v int DEFAULT 7);
+    CREATE TABLE app.nokey (v int);
+    CREATE TABLE app.old (id int PRIMARY KEY) ENGINE=MyISAM;
+    CREATE TABLE app.watched (id int PRIMARY KEY, v int);
+    CREATE TRIGGER app.watched_audit BEFORE UPDATE ON app.watched FOR EACH ROW SET NEW.v = NEW.v;
+    CREATE VIEW app.people_view AS SELECT id, name FROM app.people;
+    CREATE USER 'plain'@'%' IDENTIFIED BY 'secret';
+    GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'plain'@'%';";
+
+const EDIT_RESET: &str = "
+    DELETE FROM app.people; INSERT INTO app.people (id, name, note, score) VALUES (1, 'a', NULL, 1.50), (2, 'b', 'é<&>', -3.25);
+    DELETE FROM app.floaty; INSERT INTO app.floaty VALUES (1.1, 1), (-2.5, 2);
+    DELETE FROM app.pairs; INSERT INTO app.pairs VALUES (1, 'x', 10), (2, 'x', 20);
+    DELETE FROM app.wide; INSERT INTO app.wide VALUES (18446744073709551615, 1.5, 1);
+    DELETE FROM app.counted; ALTER TABLE app.counted AUTO_INCREMENT = 1; INSERT INTO app.counted (v) VALUES (1)";
+
+const EDIT_DUMP: &str = "SELECT * FROM app.people ORDER BY id; SELECT * FROM app.floaty ORDER BY k; SELECT * FROM app.pairs ORDER BY b, a;
+    SELECT * FROM app.wide; SELECT * FROM app.counted ORDER BY id";
+
+/// A staged edit request: `fields` over a writable `app` connection with a native review.
+fn edit_request(server: &Server, operation: &str, fields: serde_json::Value) -> serde_json::Value {
+    let mut request = serde_json::json!({"operation": operation, "source": server.source(), "native_review": "development"});
+    request["source"]["read_only"] = (operation == "check-row-edits").into();
+    for (key, value) in fields.as_object().unwrap() {
+        if key == "source" {
+            for (key, value) in value.as_object().unwrap() {
+                request["source"][key] = value.clone();
+            }
+        } else {
+            request[key] = value.clone();
+        }
+    }
+    request
+}
+
+/// An apply through each driver from the same starting rows: the same reply and the same rows after it.
+fn compare_apply(server: &Server, request: &serde_json::Value) -> Option<serde_json::Value> {
+    let go = common::go_driver()?;
+    let (args, request) = (["--native-protocol=32", "apply"], request.to_string());
+    server.sql(EDIT_RESET);
+    let want = common::run(&go, &args, request.as_bytes(), false);
+    let want_rows = server.sql(EDIT_DUMP);
+    server.sql(EDIT_RESET);
+    let have = common::run(&common::rust_driver(), &args, request.as_bytes(), true);
+    let have_rows = server.sql(EDIT_DUMP);
+    assert_eq!(have, want, "{request}");
+    assert_eq!(have_rows, want_rows, "{request}");
+    Some(reply(&want.stdout))
+}
+
+fn native_edits_match(flavor: Flavor) {
+    let Some(server) = Server::start(flavor) else { return };
+    server.sql(EDIT_FIXTURE);
+    server.sql(EDIT_RESET);
+    let table = |name: &str| serde_json::json!({"schema": "app", "name": name, "kind": "table"});
+    let text = |value: &str| serde_json::json!({"kind": "text", "text": value});
+    let null = serde_json::json!({"kind": "null", "text": ""});
+    let update = |column: &str, original: serde_json::Value, replacement: serde_json::Value| serde_json::json!({"kind": "update", "column": column, "original": original, "replacement": replacement});
+    let insert = |values: serde_json::Value| serde_json::json!({"kind": "insert", "column": "", "values": values});
+    let delete = |original: serde_json::Value| serde_json::json!({"kind": "delete", "column": "", "original": original});
+    let person = serde_json::json!({"id": text("1"), "name": text("a"), "note": (null.clone()), "score": text("1.50"), "twice": text("2")});
+    let rename = update("name", serde_json::json!({"id": text("1"), "name": text("a")}), text("z"));
+
+    for (name, source) in [
+        ("people", serde_json::json!({})),
+        ("nokey", serde_json::json!({})),
+        ("old", serde_json::json!({})),
+        ("watched", serde_json::json!({})),
+        ("missing", serde_json::json!({})),
+        ("people", serde_json::json!({"user": "plain"})),
+        ("people", serde_json::json!({"password": "wrong"})),
+    ] {
+        let request = edit_request(&server, "check-row-edits", serde_json::json!({"object": table(name), "source": source}));
+        let Some(answer) = same_reply("check-row-edits", request) else { return };
+        if name == "people" && source.as_object().unwrap().is_empty() {
+            assert_eq!(answer, serde_json::json!({"editable": true, "has_primary_key": true}));
+        }
+    }
+    let view = edit_request(&server, "check-row-edits", serde_json::json!({"object": {"schema": "app", "name": "people_view", "kind": "view"}}));
+    same_reply("check-row-edits", view).unwrap();
+
+    let plans = [
+        ("people", vec![rename.clone()], serde_json::json!({})),
+        ("people", vec![update("name", serde_json::json!({"id": text("1"), "name": text("a")}), null.clone())], serde_json::json!({})),
+        ("people", vec![update("note", serde_json::json!({"id": text("2"), "note": text("é<&>")}), text("n")), rename.clone()], serde_json::json!({})),
+        ("people", vec![update("id", serde_json::json!({"id": text("1")}), text("5"))], serde_json::json!({})),
+        ("people", vec![update("twice", serde_json::json!({"id": text("1"), "twice": text("2")}), text("5"))], serde_json::json!({})),
+        ("people", vec![update("name", serde_json::json!({"id": (null.clone()), "name": text("a")}), text("z"))], serde_json::json!({})),
+        ("people", vec![update("name", serde_json::json!({"id": text("x"), "name": text("a")}), text("z"))], serde_json::json!({})),
+        ("people", vec![rename.clone(), rename.clone()], serde_json::json!({})),
+        ("people", vec![rename.clone(), delete(person.clone())], serde_json::json!({})),
+        ("people", vec![insert(serde_json::json!({"id": text("9"), "name": text("n"), "score": text("2.5")}))], serde_json::json!({})),
+        ("people", vec![insert(serde_json::json!({"id": text("9"), "twice": text("1")}))], serde_json::json!({})),
+        ("people", vec![insert(serde_json::json!({"id": text("9"), "nope": text("1")}))], serde_json::json!({})),
+        ("people", vec![insert(serde_json::json!({"id": text("9"), "name": (null.clone())}))], serde_json::json!({})),
+        ("people", vec![insert(serde_json::json!({"id": text("9"), "name": {"kind": "binary", "text": "00"}}))], serde_json::json!({})),
+        ("people", vec![delete(person.clone())], serde_json::json!({})),
+        ("people", vec![delete(serde_json::json!({"id": text("1")}))], serde_json::json!({})),
+        ("people", vec![serde_json::json!({"kind": "merge", "column": "name"})], serde_json::json!({})),
+        ("people", vec![rename.clone(); 51], serde_json::json!({})),
+        ("people", vec![], serde_json::json!({})),
+        ("people", vec![rename.clone()], serde_json::json!({"user": "plain"})),
+        ("people", vec![rename.clone()], serde_json::json!({"mysql_session_time_zone": "+03:00"})),
+        ("floaty", vec![update("v", serde_json::json!({"k": text("1.1"), "v": text("1")}), text("5"))], serde_json::json!({})),
+        ("floaty", vec![update("v", serde_json::json!({"k": text("inf"), "v": text("1")}), text("5"))], serde_json::json!({})),
+        ("floaty", vec![delete(serde_json::json!({"k": text("-2.5"), "v": text("2")}))], serde_json::json!({})),
+        ("pairs", vec![update("v", serde_json::json!({"a": text("2"), "b": text("x"), "v": text("20")}), text("21"))], serde_json::json!({})),
+        ("wide", vec![update("v", serde_json::json!({"id": text("18446744073709551615"), "v": text("1")}), text("2"))], serde_json::json!({})),
+        ("wide", vec![update("v", serde_json::json!({"id": text("-1"), "v": text("1")}), text("2"))], serde_json::json!({})),
+        ("counted", vec![insert(serde_json::json!({}))], serde_json::json!({})),
+        ("nokey", vec![update("v", serde_json::json!({"v": text("1")}), text("2"))], serde_json::json!({})),
+        ("nokey", vec![insert(serde_json::json!({"v": text("1")}))], serde_json::json!({})),
+        ("old", vec![insert(serde_json::json!({"id": text("1")}))], serde_json::json!({})),
+        ("watched", vec![insert(serde_json::json!({"id": text("1")}))], serde_json::json!({})),
+    ];
+    for (name, changes, source) in &plans {
+        let request = edit_request(&server, "plan", serde_json::json!({"object": table(name), "changes": changes, "source": source}));
+        let answer = same_reply("plan", request).unwrap();
+        if *name == "floaty" && changes[0]["original"]["k"]["text"] == "1.1" {
+            assert!(answer.to_string().contains("1.100000023841858"), "{answer}");
+        }
+    }
+
+    // Applies of reviewed plans: each driver from the same rows, with the same reply and the same rows after.
+    let reviewed = |name: &str, changes: &serde_json::Value| {
+        let request = edit_request(&server, "plan", serde_json::json!({"object": table(name), "changes": changes}));
+        let digest = same_reply("plan", request).unwrap()["change_digest"].clone();
+        edit_request(&server, "apply", serde_json::json!({"object": table(name), "changes": changes, "reviewed_change_digest": digest}))
+    };
+    let applies = [
+        (
+            "people",
+            serde_json::json!([
+                rename,
+                insert(serde_json::json!({"id": text("9"), "name": text("n")})),
+                delete(serde_json::json!({"id": text("2"), "name": text("b"), "note": text("é<&>"), "score": text("-3.25"), "twice": text("4")}))
+            ]),
+        ),
+        // A value the column rounds: MySQL notes the truncation, and the batch is rolled back.
+        ("people", serde_json::json!([update("score", serde_json::json!({"id": text("1"), "score": text("1.50")}), text("1.234"))])),
+        // A row that no longer holds the loaded value.
+        ("people", serde_json::json!([update("name", serde_json::json!({"id": text("1"), "name": text("changed")}), text("z"))])),
+        ("people", serde_json::json!([insert(serde_json::json!({"id": text("1"), "name": text("dup")}))])),
+        ("people", serde_json::json!([update("name", serde_json::json!({"id": text("1"), "name": text("a")}), text("way too long for twenty"))])),
+        (
+            "floaty",
+            serde_json::json!([
+                update("v", serde_json::json!({"k": text("1.1"), "v": text("1")}), text("5")),
+                delete(serde_json::json!({"k": text("-2.5"), "v": text("2")}))
+            ]),
+        ),
+        ("pairs", serde_json::json!([update("v", serde_json::json!({"a": text("2"), "b": text("x"), "v": text("20")}), text("21"))])),
+        ("wide", serde_json::json!([update("v", serde_json::json!({"id": text("18446744073709551615"), "v": text("1")}), text("2"))])),
+        ("counted", serde_json::json!([insert(serde_json::json!({})), insert(serde_json::json!({"v": (null.clone())}))])),
+    ];
+    for (name, changes) in &applies {
+        server.sql(EDIT_RESET);
+        let request = reviewed(name, changes);
+        if compare_apply(&server, &request).is_none() {
+            return;
+        }
+    }
+    server.sql(EDIT_RESET);
+    let mut stale = reviewed("people", &serde_json::json!([update("name", serde_json::json!({"id": text("1"), "name": text("a")}), text("z"))]));
+    stale["reviewed_change_digest"] = "0".repeat(64).into();
+    let answer = compare_apply(&server, &stale).unwrap();
+    assert_eq!(answer["error"], "The staged plan changed after review. Review it again before applying.");
+}
+
+#[test]
+fn mysql_native_edits_match_the_go_driver() {
+    native_edits_match(Flavor::MySql);
+}
+
+#[test]
+fn mariadb_native_edits_match_the_go_driver() {
+    native_edits_match(Flavor::MariaDb);
+}
