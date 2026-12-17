@@ -1,0 +1,101 @@
+# Veritabanı sürücüsünü Go'dan Rust'a taşıma
+
+Tarih: 2026-12-17
+
+## Neden
+
+Dataflect'in sunucu veritabanı işlemleri `driver/` altındaki Go programında (`dataflect-database-driver`). Bu program
+Codeyard'dan geldi: yaklaşık 29 bin satır kod ve 24 bin satır test. Uygulamanın geri kalanı Rust. Hedef, Go
+bağımlılığını tamamen kaldırmak: tek bir dil, tek bir derleme ve tek bir lisans listesi.
+
+## Kapsam
+
+- Uygulamayla sürücü arasındaki sözleşme değişmiyor. Yani:
+  - Komut satırı: `--capabilities` ve `--native-protocol=32 <işlem>`.
+  - stdin'den tek bir JSON istek, stdout'a protokol başlığı ve tek bir JSON yanıt.
+  - Kod tarafında `DATAFLECT_SQL_SCRIPT_STARTED` işareti ve çıkış kodları.
+  - İptal: önce SIGTERM, ardından süreç grubuna SIGKILL.
+- Uygulama tarafında (`crates/app`) değişiklik yok.
+- Biçim etiketleri (`codeyard-…-v1` alan ayırıcıları) ve değerlerin metne dökümü bayt bayt aynı kalacak. İnceleme
+  özetleri bu metinleri hash'liyor; tek bir farklı karakter onayı bozar.
+- Kullanıcıya görünen hata metinleri aynı kalacak, çünkü çevirileri `tr.tsv`'de bu metinlere bağlı.
+
+## Yaklaşım: kademeli geçiş
+
+- `crates/driver` paketi, adı `dataflect-database-driver` olan bir Rust programı üretiyor. Uygulama bu programı
+  başlatıyor.
+- Rust'ta henüz yazılmamış bir işlemde Rust programı kendini Go derlemesiyle değiştiriyor. Go derlemesinin adı
+  `dataflect-database-driver-go`, `scripts/build-driver.sh` ile derleniyor. Unix'te bu bir `exec`: aynı süreç
+  numarası, aynı stdin ve stdout, aynı sinyaller. Uygulama farkı görmüyor.
+- Her aşamada uygulama tam çalışır durumda kalıyor. Go derlemesi ancak bütün işlemler taşındığında silinecek.
+
+Başka seçenekler de vardı. Biri, sürücüyü uygulamanın içine almak (ayrı süreç olmadan). Sözleşme, iptal ve
+yetki sınırı ayrı sürece göre kurulduğu için bu bir yeniden tasarım olurdu; taşımayla birlikte yapılmıyor. Diğeri,
+her şeyi bir seferde yazıp sonra değiştirmek. 29 bin satırı bir seferde değiştirmek, hatanın nereden geldiğini
+bulmayı imkânsız kılıyor.
+
+## Sıra kuralı
+
+Uygulama protokol başlığını okumadan isteği yazmıyor. Rust sürücüsü bu yüzden başlığı stdin'i okumadan önce yazıyor.
+İsteği okuduktan sonra Go'ya devretmesi gerekirse Go'nun kendi başlığını atıp gerisini aynen iletiyor.
+`tests/common` da sürücüleri bu sırayla çalıştırıyor: önce ilk satır, sonra istek. İlk sürümde başlık isteği
+okuduktan sonra yazılıyordu; `--check-database-driver` bu yüzden zaman aşımına düşüyordu. Bu sıra artık testle
+korunuyor.
+
+## Açık riskler
+
+- **Windows.** Windows'ta `exec` yok: Rust sürücüsü Go derlemesini alt süreç olarak başlatıyor. Uygulama Rust sürecini
+  öldürdüğünde Go süreci, bir yazma işleminin ortasında bile olsa, çalışmaya devam eder. Windows derlemesinden önce Go
+  sürecini kapanınca öldürülen bir Job Object'e koymak gerekiyor.
+- **Bağımlılık denetimi.** `cargo-deny` bu makinede kurulu değil. Lisanslar `THIRD_PARTY_CRATES.md` üzerinden elle
+  tarandı (820 crate'in hepsi izinli). Yasaklı sürüm ve güvenlik duyurusu denetimi yapılmadı.
+- **SCRAM kanal bağlama.** Rust tarafı bunu sunmuyor; pgx sunucu isterse kullanıyor. Parola doğrulaması doğrulanmış TLS
+  oturumunun içinde kalıyor. Kanal bağlamayı zorunlu tutan bir sunucuda ise iki sürücü farklı davranır.
+- **Sistem kök sertifikaları.** Go macOS'ta Security.framework ile doğruluyor. Rust `rustls-native-certs` ile
+  anahtarlıktaki kökleri okuyup webpki ile doğruluyor. Kurumsal bir kökte ya da kısıtlı bir güven ayarında sonuç
+  farklı olabilir.
+
+## Doğrulama
+
+- `crates/driver/tests/differential.rs`: aynı istek iki sürücüye de gönderiliyor; stdout ve çıkış kodu aynı
+  olmalı. Go derlemesi bulunmazsa testler görünür bir satırla atlanıyor. `DATAFLECT_REQUIRE_GO_DRIVER=1` ise
+  bu durumda testler başarısız oluyor.
+- Canlı motor testleri, makinedeki Homebrew PostgreSQL, MySQL ve MariaDB ile geçici kümeler kurarak yapılacak.
+  SQL Server için bir container gerekiyor.
+- Go testleri (24 bin satır) davranış tanımı olarak okunacak; her işlem taşınırken ilgili Go testleri Rust'a
+  çevrilecek.
+- `DATAFLECT_DRIVER_NO_DELEGATION=1` Go'ya devri kapatıyor. Testler bu sayede yanıtın gerçekten Rust kodundan
+  geldiğini doğruluyor. Uygulama sürücüyü temizlenmiş bir ortamla başlattığı için bu değişkeni hiçbir zaman
+  ayarlamıyor.
+- Uygulamanın 634 testi sahte bir sürücüyle çalışıyor. Bu yüzden yanlış bir sürücüyle de geçerler; tek başlarına
+  doğrulama sayılmazlar.
+
+## Sıra
+
+1. El sıkışma (`--capabilities`), Go'ya devir ve karşılaştırma testi düzeneği. **Bitti.**
+2. PostgreSQL bağlantısı ve `verify-profile`. **Kısmen bitti:** TLS (sistem kökleri ve özel CA) ile doğrudan
+   bağlantı Rust'ta; istemci sertifikası ve SSH atlama sunucusu hâlâ Go'da. `crates/driver/tests/live_postgres.rs`
+   geçici bir küme kuruyor. Doğru, yanlış ve boş parola, olmayan veritabanı, sertifikayla eşleşmeyen ad, yanlış CA,
+   CA'sız bağlantı, CRLF satır sonlu, iki sertifikalı ve CA olmayan sertifika içeren CA paketleri, TLS'siz sunucu ve
+   kapalı port durumlarında iki sürücünün aynı yanıtı verdiğini doğruluyor. Sunucu günlüğünde kopan bağlantı
+   olmadığını da denetliyor. `tests/differential.rs` yanıt vermeyen bir sunucuda zaman aşımını ve SIGTERM ile
+   iptali hem yanıt hem süre olarak (en fazla 1,5 sn fark) Go ile karşılaştırıyor; SIGTERM'in Go'ya devredilen bir
+   isteğe ulaştığını da denetliyor.
+3. PostgreSQL okuma: `objects`, `open-object`, `query`, `native-schema-names`, `native-schema-snapshot`,
+   `native-data-snapshot`.
+4. PostgreSQL yazma ve inceleme: `apply`, `plan`, `native-sql-write-*`, `native-migration-*`, içe ve dışa aktarma,
+   yedek alma ve geri yükleme.
+5. MySQL ve MariaDB için aynı sıra.
+6. SQL Server. `tiberius`'un çalışan bir isteği iptal edip edemediği ve Go'daki her kimlik doğrulama ve TLS
+   kipini destekleyip desteklemediği önce denenecek.
+7. SSH atlama sunucusu (`ssh_bastion.go`). OpenSSH alt süreci kullanıyor, bu yüzden Rust'a geçişi doğrudan.
+8. Go derlemesinin, `driver/` klasörünün ve `build-driver.sh`'ın silinmesi.
+
+## Kitaplıklar
+
+- PostgreSQL: `tokio-postgres` ve `tokio-rustls`. Projede rustls 0.23 ve tokio 1.54 zaten var.
+- MySQL ve MariaDB: `mysql_async`.
+- SQL Server: `tiberius`.
+- SQLite: zaten kullanılan `rusqlite`; uygulamanın yerel SQLite kodu `crates/database` içinde.
+
+Yeni her bağımlılık `deny.toml` denetiminden geçmeli ve `THIRD_PARTY_CRATES.md`'ye eklenmeli.

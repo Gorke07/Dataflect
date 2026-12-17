@@ -1,0 +1,46 @@
+DATAFLECT   /   Görsel kimlik   /   1.0
+
+İlk kullanım
+
+Açık zeminde    01-Logo/light/Dataflect-light.svg
+Koyu zeminde    01-Logo/dark/Dataflect-dark.svg
+Tek renk        01-Logo/mono/
+Küçük alan      02-Symbol/
+Yalnızca yazı   03-Wordmark/
+
+“light” ve “dark” dosyanın kullanılacağı zemini belirtir. Logo ve sembol
+dosyalarının arka planı saydamdır. Avatar görselleri zemin içerir.
+Ana logonun SVG dosyasında harfler çizime dönüştürülmüştür. Yazı tipi gerekmez.
+Logoyu tek parça olarak ölçekleyin. Sembol solda kalır.
+
+04-App
+App, saydam köşeli hazır simgedir. App-small, 16–40 px için çizilmiştir.
+Square, arka planı tamamen opak kare sürümdür. Köşeleri sistemin belirlediği
+alanlarda bu sürümü kullanın. Dosyaların sonundaki sayı piksel genişliğidir.
+
+05-Web
+favicon.svg açık ve koyu sistem temaları için iki palet içerir.
+Her temanın sabit SVG, PNG ve çok boyutlu ICO sürümleri de vardır.
+head.html örneği 05-Web içeriğinin site kökünde olduğunu varsayar.
+Örnek açık renkli ana ekran simgesini ve manifesti kullanır.
+Sabit koyu tema için light/ yollarını dark/ olarak değiştirin.
+Alt dizin kullanırsanız HTML yollarını ve manifestteki start_url değerini uyarlayın.
+Yeni dosya eklemeden önce varsa mevcut manifestinizle birleştirin.
+
+06-Desktop
+Her iki temada macOS için Dataflect.icns, Windows için Dataflect.ico,
+Linux için hicolor klasörü yer alır. Mac simgelerinde dış boşluk hazırdır.
+ICO, 16 / 24 / 32 / 48 / 64 / 128 / 256 px içerir. Mac için 16–1024 px kullanılır.
+İki temadan dilediğinizi seçin. Tema değiştirme uygulamada yönetilir.
+
+07-Design
+brand.json renk ve geçiş koordinatlarını, dataflect.css arayüzde
+kullanılabilecek renk değişkenlerini içerir. CSS geçişleri dekoratif yüzeyler
+içindir. Logonun birebir görünümü için SVG dosyasını kullanın.
+Arayüz önerileri Inter ve DM Mono’dur. Font dosyaları pakete dahil değildir.
+
+08-Vector-PDF
+Vektör kaynaklar RGB renklerindedir. Beyaz logoyu koyu zemine yerleştirin.
+Kâğıt ve baskı profili için baskı öncesi prova alın.
+
+Görsel örnekler ve kullanım ölçüleri için Dataflect-Marka-Kilavuzu.pdf dosyasını açın.

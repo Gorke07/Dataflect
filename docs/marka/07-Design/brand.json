@@ -1,0 +1,87 @@
+{
+  "name": "Dataflect",
+  "version": "1.0",
+  "theme": {
+    "light": {
+      "surface": "#FFFFFF",
+      "wordmark": "#19153F",
+      "accent": "#643AF4"
+    },
+    "dark": {
+      "surface": "#0E0D20",
+      "wordmark": "#F9F8FF",
+      "accent": "#B396FF"
+    }
+  },
+  "type": {
+    "ui": "Inter",
+    "code": "DM Mono"
+  },
+  "stripes": {
+    "positions": [
+      0,
+      0.49,
+      1
+    ],
+    "coordinates": [
+      [
+        55,
+        5,
+        159,
+        46
+      ],
+      [
+        27,
+        49,
+        148,
+        83
+      ],
+      [
+        2,
+        117,
+        147,
+        88
+      ]
+    ],
+    "viewBox": [
+      0,
+      0,
+      180,
+      120
+    ],
+    "light": [
+      [
+        "#6375FF",
+        "#4135FD",
+        "#3913DA"
+      ],
+      [
+        "#A060FF",
+        "#7129F3",
+        "#5222DC"
+      ],
+      [
+        "#DF83F5",
+        "#AD4EFA",
+        "#772AF1"
+      ]
+    ],
+    "dark": [
+      [
+        "#95A7FF",
+        "#776AFF",
+        "#5D4CF6"
+      ],
+      [
+        "#C195FF",
+        "#A069FF",
+        "#8047FF"
+      ],
+      [
+        "#F9ABF5",
+        "#D986FF",
+        "#AD53FA"
+      ]
+    ]
+  }
+}

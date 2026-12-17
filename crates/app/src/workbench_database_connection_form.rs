@@ -1,0 +1,645 @@
+//! Dedicated editor for a new native database connection.
+
+use super::profiles::Store;
+use super::*;
+
+#[path = "workbench_database_connection_url.rs"]
+mod connection_url;
+#[path = "workbench_database_connection_form_view.rs"]
+mod view;
+
+pub(super) struct ConnectionForm {
+    engine: Engine,
+    section: Section,
+    section_focus: [FocusHandle; 2],
+    advanced_open: bool,
+    general_scroll: gpui::ScrollHandle,
+    environment: Environment,
+    environment_open: bool,
+    environment_focus: FocusHandle,
+    environment_options: [FocusHandle; Environment::CHOICES.len()],
+    mysql_session_time_zone: Option<String>,
+    ssh_bastion: Option<String>,
+    focus: FocusHandle,
+    name: Entity<TextField>,
+    host: Entity<TextField>,
+    port: Entity<TextField>,
+    database: Entity<TextField>,
+    user: Entity<TextField>,
+    _fields_changed: [Subscription; 5],
+    _host_url: Subscription,
+    /// The Host text at its last change, to tell a paste from typing.
+    host_seen: String,
+    password: Option<String>,
+    remember: bool,
+    ca: Option<String>,
+    client_identity: Option<client_identity::Identity>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Section {
+    General,
+    Security,
+}
+
+impl Section {
+    fn for_error(notice: &Notice) -> Option<Self> {
+        match notice {
+            Notice::InvalidAddress
+            | Notice::InvalidProfile
+            | Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::AuthenticationFailed | driver::ReadIssue::ConnectionFailed)) => {
+                Some(Self::General)
+            }
+            Notice::InvalidCertificate
+            | Notice::InvalidClientIdentity
+            | Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::TlsFailed) | driver::ProbeError::Ssh(_)) => Some(Self::Security),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FormAction {
+    SelectSection(Section),
+    ToggleAdvanced,
+    Engine(Engine),
+    ToggleEnvironment,
+    SetEnvironment(Environment),
+    TimeZone,
+    Password,
+    ToggleRemember,
+    Certificate,
+    ChooseClientIdentity,
+    ClearClientIdentity,
+    ChooseSshBastion,
+    ClearSshBastion,
+    Test,
+    Save,
+    Connect,
+    Close,
+    CancelVerification,
+}
+
+impl ConnectionForm {
+    fn new(engine: Engine, cx: &mut Context<DatabasePage>) -> Self {
+        let field = |cx: &mut Context<DatabasePage>, placeholder: &str, value: &str| {
+            cx.new(|cx| {
+                let mut field = TextField::new(placeholder, cx).with_tab_stop();
+                field.set_text(value, cx);
+                field
+            })
+        };
+        let [name, host, port, database, user] = [
+            field(cx, t("Optional unless saving"), ""),
+            field(cx, "localhost", ""),
+            field(cx, "", &engine.port().to_string()),
+            field(cx, "", ""),
+            field(cx, "", ""),
+        ];
+        let fields_changed = [&name, &host, &port, &database, &user].map(|field| cx.observe(field, |_, _, cx| cx.notify()));
+        let host_url = cx.observe(&host, |page, host, cx| page.fill_connection_form_from_url(&host, cx));
+        Self {
+            engine,
+            section: Section::General,
+            section_focus: std::array::from_fn(|_| cx.focus_handle()),
+            advanced_open: false,
+            general_scroll: gpui::ScrollHandle::new(),
+            environment: Environment::default(),
+            environment_open: false,
+            environment_focus: cx.focus_handle(),
+            environment_options: std::array::from_fn(|_| cx.focus_handle()),
+            mysql_session_time_zone: None,
+            ssh_bastion: None,
+            focus: cx.focus_handle(),
+            name,
+            host,
+            port,
+            database,
+            user,
+            _fields_changed: fields_changed,
+            _host_url: host_url,
+            host_seen: String::new(),
+            password: None,
+            remember: false,
+            ca: None,
+            client_identity: None,
+        }
+    }
+
+    fn validation(&self, cx: &App) -> FieldValidation {
+        let [host, port, database, user, name] = [&self.host, &self.port, &self.database, &self.user, &self.name].map(|field| field.read(cx).text().trim());
+        FieldValidation {
+            host: check_field(host, valid_endpoint_host, t("Enter a host to continue."), t("Enter a hostname or IP address.")),
+            port: check_field(port, |value| value.parse::<u16>().is_ok_and(|port| port > 0), t("Enter a port to continue."), t("Use a port from 1 to 65535.")),
+            database: check_field(
+                database,
+                |value| Endpoint::valid_database(self.engine, value),
+                t("Enter a database name to continue."),
+                t("This database name is invalid."),
+            ),
+            user: check_field(
+                user,
+                |value| Endpoint::valid_user(self.engine, value),
+                t("Enter a username to continue."),
+                t("This username is invalid for the selected engine."),
+            ),
+            name: check_field(
+                name,
+                profiles::valid_profile_name,
+                t("Enter a connection name to save."),
+                t("Use a connection name of 1–80 printable characters."),
+            ),
+        }
+    }
+
+    fn set_engine(&mut self, engine: Engine, cx: &mut Context<DatabasePage>) {
+        self.engine = engine;
+        self.mysql_session_time_zone = None;
+        self.ssh_bastion = None;
+        if self.client_identity.take().is_some() {
+            self.remember = false;
+        }
+        self.port.update(cx, |field, cx| field.set_text(&engine.port().to_string(), cx));
+    }
+
+    /// Spread a connection URL pasted into the Host field over the form. The password moves to the masked password
+    /// and the Host field keeps only the host, so the secret is never left in plain text.
+    fn apply_url(&mut self, url: connection_url::ConnectionUrl, cx: &mut Context<DatabasePage>) {
+        if url.engine != self.engine {
+            self.set_engine(url.engine, cx);
+        }
+        self.host.update(cx, |field, cx| field.set_text(&url.host, cx));
+        if let Some(port) = url.port {
+            self.port.update(cx, |field, cx| field.set_text(&port.to_string(), cx));
+        }
+        for (field, value) in [(&self.database, url.database), (&self.user, url.user)] {
+            if let Some(value) = value {
+                field.update(cx, |field, cx| field.set_text(&value, cx));
+            }
+        }
+        if let Some(password) = url.password {
+            self.password = Some(password);
+        }
+    }
+
+    fn section_focus(&self, section: Section) -> &FocusHandle {
+        &self.section_focus[section as usize]
+    }
+
+    fn reveal_error_section(&mut self, notice: &Notice) -> Option<FocusHandle> {
+        let section = Section::for_error(notice).filter(|&section| section != self.section)?;
+        self.section = section;
+        Some(self.section_focus(section).clone())
+    }
+
+    fn endpoint(&self, cx: &App) -> Option<Endpoint> {
+        let endpoint = Endpoint::from_parts(
+            self.engine,
+            self.user.read(cx).text().trim(),
+            self.host.read(cx).text().trim(),
+            self.port.read(cx).text().trim().parse().ok()?,
+            self.database.read(cx).text().trim(),
+        )?
+        .with_mysql_session_time_zone(self.mysql_session_time_zone.as_deref())?
+        .with_ssh_bastion(self.ssh_bastion.as_deref())?;
+        if let Some(identity) = &self.client_identity { endpoint.with_client_identity(identity.clone()) } else { Some(endpoint) }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FieldIssue {
+    Missing(&'static str),
+    Invalid(&'static str),
+}
+
+impl FieldIssue {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Missing(message) | Self::Invalid(message) => message,
+        }
+    }
+
+    fn inline(self) -> Option<&'static str> {
+        match self {
+            Self::Invalid(message) => Some(message),
+            Self::Missing(_) => None,
+        }
+    }
+}
+
+struct FieldValidation {
+    host: Option<FieldIssue>,
+    port: Option<FieldIssue>,
+    database: Option<FieldIssue>,
+    user: Option<FieldIssue>,
+    name: Option<FieldIssue>,
+}
+
+impl FieldValidation {
+    fn endpoint_issue(&self) -> Option<FieldIssue> {
+        self.host.or(self.port).or(self.database).or(self.user)
+    }
+}
+
+fn check_field(value: &str, valid: impl FnOnce(&str) -> bool, missing: &'static str, invalid: &'static str) -> Option<FieldIssue> {
+    if value.is_empty() { Some(FieldIssue::Missing(missing)) } else { (!valid(value)).then_some(FieldIssue::Invalid(invalid)) }
+}
+
+impl DatabasePage {
+    pub(in super::super) fn render_database_connection_form(&self, p: &Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        self.postgres.connection_form.as_ref().map(|form| view::render(form, self, p, cx))
+    }
+
+    fn can_use_database_connection_form(&self, cx: &App) -> bool {
+        !self.busy
+            && self.document_switch_allowed(cx)
+            && !self.postgres.navigation_blocked()
+            && !self.sqlite_edit_navigation_blocked()
+            && !self.sqlite_import_blocks_navigation()
+    }
+
+    pub(in super::super) fn can_open_database_connection_form(&self, cx: &App) -> bool {
+        self.can_use_database_connection_form(cx) && self.inline_picker.is_none() && self.export_parameters.is_none()
+    }
+
+    pub(in super::super) fn open_new_database_connection_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_database_connection_form(Engine::Postgres, window, cx);
+    }
+
+    pub(super) fn open_database_connection_form(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_postgres_picker(window, cx);
+        if !self.can_open_database_connection_form(cx) {
+            return;
+        }
+        self.postgres.notice = None;
+        let form = ConnectionForm::new(engine, cx);
+        window.focus(&form.name.focus_handle(cx));
+        self.postgres.connection_form = Some(form);
+        cx.notify();
+    }
+
+    fn fill_connection_form_from_url(&mut self, host: &Entity<TextField>, cx: &mut Context<Self>) {
+        let Some(form) = self.postgres.connection_form.as_mut().filter(|form| &form.host == host) else { return };
+        let text = host.read(cx).text().to_owned();
+        // Only a paste adds several characters in one change. Reacting to typing would split
+        // `postgres://u` into a host of `u` before the rest of the URL is typed.
+        let pasted = text.chars().count() > form.host_seen.chars().count() + 1;
+        form.host_seen.clone_from(&text);
+        let Some(url) = connection_url::parse(&text).filter(|_| pasted) else { return };
+        form.apply_url(url, cx);
+        self.postgres.notice = None;
+        cx.notify();
+    }
+
+    fn connection_form_action(&mut self, action: FormAction, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(action, FormAction::CancelVerification) && self.postgres.can_cancel() {
+            self.postgres.cancel_work();
+            // A connection or its test is being cancelled here, not a query.
+            self.postgres.notice = Some(Notice::Failed(driver::ProbeError::Cancelled));
+            cx.notify();
+            return;
+        }
+        if !self.can_use_database_connection_form(cx) {
+            return;
+        }
+        let Some(form) = self.postgres.connection_form.as_mut() else { return };
+        match action {
+            FormAction::SelectSection(section) => {
+                form.environment_open = false;
+                form.section = section;
+                window.focus(form.section_focus(section));
+            }
+            FormAction::ToggleAdvanced => {
+                form.environment_open = false;
+                form.advanced_open = !form.advanced_open;
+                if form.advanced_open {
+                    form.general_scroll.scroll_to_bottom();
+                }
+            }
+            FormAction::Engine(engine) if form.engine != engine => {
+                form.set_engine(engine, cx);
+                self.postgres.notice = None;
+            }
+            FormAction::ToggleEnvironment if form.advanced_open && form.section == Section::General => {
+                form.environment_open = !form.environment_open;
+                if form.environment_open {
+                    let index = Environment::CHOICES.iter().position(|choice| *choice == form.environment).unwrap_or(0);
+                    form.general_scroll.scroll_to_bottom();
+                    window.focus(&form.environment_options[index]);
+                } else {
+                    window.focus(&form.environment_focus);
+                }
+            }
+            FormAction::SetEnvironment(environment) if form.environment_open => {
+                form.environment = environment;
+                form.environment_open = false;
+                window.focus(&form.environment_focus);
+            }
+            FormAction::TimeZone if form.engine == Engine::Mysql => self.pick_connection_form_time_zone(window, cx),
+            FormAction::Password => self.pick_connection_form_password(None, window, cx),
+            FormAction::ToggleRemember => form.remember = !form.remember,
+            FormAction::Certificate => self.pick_connection_form_certificate(window, cx),
+            FormAction::ChooseSshBastion if form.engine.supports_full_workspace() && form.client_identity.is_none() => {
+                self.pick_connection_form_ssh(window, cx)
+            }
+            FormAction::ClearSshBastion => form.ssh_bastion = None,
+            FormAction::ChooseClientIdentity if form.engine.supports_full_workspace() && form.ssh_bastion.is_none() => {
+                self.pick_connection_form_client_identity(window, cx);
+            }
+            FormAction::ClearClientIdentity => {
+                form.client_identity = None;
+                form.remember = false;
+            }
+            FormAction::Test => self.verify_connection_form(false, window, cx),
+            FormAction::Save => self.verify_connection_form(true, window, cx),
+            FormAction::Connect => self.connect_from_connection_form(window, cx),
+            FormAction::Close => {
+                self.postgres.connection_form = None;
+                self.postgres.notice = None;
+                window.focus(&self.toolbar_focus[ToolbarAction::NewConnectionForm as usize]);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn pick_connection_form_time_zone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.postgres.connection_form else { return };
+        let Some(endpoint) = form.endpoint(cx) else {
+            self.show_connection_form_error(Notice::InvalidAddress, window);
+            return;
+        };
+        let return_focus = window.focused(cx);
+        self.prompt_mysql_session_time_zone(
+            endpoint,
+            move |page, endpoint, window, cx| {
+                page.dismiss_postgres_picker(window, cx);
+                if let Some(form) = &mut page.postgres.connection_form {
+                    form.mysql_session_time_zone = endpoint.mysql_session_time_zone().map(str::to_owned);
+                }
+                if let Some(focus) = &return_focus {
+                    window.focus(focus);
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn verify_connection_form(&mut self, saving: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.postgres.connection_form else { return };
+        let Some(endpoint) = form.endpoint(cx) else {
+            self.show_connection_form_error(Notice::InvalidAddress, window);
+            return;
+        };
+        let Some(password) = form.password.clone() else {
+            self.pick_connection_form_password(Some(if saving { FormAction::Save } else { FormAction::Test }), window, cx);
+            return;
+        };
+        let ca = form.ca.clone();
+        let remember = form.remember;
+        let identity = endpoint.client_identity().cloned();
+        if saving && identity.is_some() && !remember {
+            return;
+        }
+        let profile = if saving {
+            match Profile::new(form.name.read(cx).text(), endpoint.clone().without_client_identity(), ca.clone(), form.environment) {
+                Ok(profile) => Some(profile),
+                Err(_) => {
+                    self.show_connection_form_error(Notice::InvalidProfile, window);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let (work, cancellation) = self.postgres.start_work(WorkKind::TestingConnection);
+        let window_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let secret = password.clone();
+                let verification = cancellation.clone();
+                cx.background_spawn(async move { driver::verify(endpoint, secret, ca.as_deref(), &verification) }).await.map_err(Notice::Failed)?;
+                let Some(profile) = profile else { return Ok(Notice::ConnectionTestPassed) };
+                let save_allowed = this
+                    .update(cx, |page, cx| {
+                        if !cx.global::<Settings>().database_enabled {
+                            return false;
+                        }
+                        let Some(current) = page.postgres.work.as_mut().filter(|current| current.id == work && !current.cancellation.is_cancelled()) else {
+                            return false;
+                        };
+                        current.kind = WorkKind::Saving;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !save_allowed {
+                    return Err(Notice::Failed(driver::ProbeError::Cancelled));
+                }
+                let store = cx.background_spawn(async { Store::open_default().map_err(|_| Notice::ProfilesUnavailable) }).await?;
+                if remember {
+                    Ok(saved::persist_postgres_profile(store, profile, password, identity, cx).await.1)
+                } else {
+                    cx.background_spawn(async move { store.save(&profile).map_err(|_| Notice::ProfileSaveFailed) }).await?;
+                    Ok(Notice::ProfileSaved)
+                }
+            }
+            .await;
+            let _ = window_handle.update(cx, |_, window, cx| {
+                this.update(cx, |page, cx| {
+                    if !page.postgres.finish_work(work) {
+                        return;
+                    }
+                    match result {
+                        Ok(Notice::ProfileSaved) => {
+                            page.postgres.connection_form = None;
+                            page.postgres.notice = Some(Notice::ProfileSaved);
+                            page.refresh_saved_connection_list(cx);
+                            window.focus(&page.toolbar_focus[ToolbarAction::NewConnectionForm as usize]);
+                        }
+                        Ok(notice) => page.postgres.notice = Some(notice),
+                        Err(notice) => page.show_connection_form_error(notice, window),
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn pick_connection_form_password(&mut self, action: Option<FormAction>, window: &mut Window, cx: &mut Context<Self>) {
+        let verb = if matches!(action, Some(FormAction::Connect)) { t("Connect without saving") } else { t("Use password") };
+        let picker = cx.new(|cx| Picker::new(vec![Source::Secret { verb }], t("Database password"), "", None, cx));
+        let focus = window.focused(cx);
+        self.set_postgres_picker_with_focus(
+            picker,
+            focus.clone(),
+            move |page, picker, _, window, cx| {
+                let value = picker.read(cx).query().to_owned();
+                picker.update(cx, |picker, cx| picker.set_query(String::new(), cx));
+                page.dismiss_postgres_picker(window, cx);
+                if let Some(focus) = &focus {
+                    window.focus(focus);
+                }
+                if let Some(form) = &mut page.postgres.connection_form {
+                    form.password = Some(value);
+                    page.postgres.notice = None;
+                }
+                if let Some(action) = action {
+                    page.connection_form_action(action, window, cx);
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn pick_connection_form_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.postgres.connection_form.as_ref() else { return };
+        let Some(endpoint) = form.endpoint(cx) else {
+            self.show_connection_form_error(Notice::InvalidAddress, window);
+            return;
+        };
+        let owner = form.name.entity_id();
+        let engine = form.engine;
+        let focus = window.focused(cx);
+        self.choose_postgres_ssh(endpoint, window, cx, move |page, endpoint, window, cx| {
+            if let Some(form) = &mut page.postgres.connection_form
+                && form.name.entity_id() == owner
+                && form.engine == engine
+                && form.client_identity.is_none()
+            {
+                form.ssh_bastion = endpoint.ssh_bastion().map(str::to_owned);
+                page.dismiss_postgres_picker(window, cx);
+                if let Some(focus) = &focus {
+                    window.focus(focus);
+                }
+            }
+        });
+    }
+
+    fn pick_connection_form_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (work, _) = self.postgres.start_work(WorkKind::Certificate);
+        let mut result = cx.prompt_for_paths(connection_pem_path_prompt(t("Choose a PEM CA certificate…")));
+        cx.spawn_in(window, async move |this, cx| {
+            let certificate = if let Ok(Ok(Some(paths))) = (&mut result).await
+                && let Some(path) = paths.into_iter().next()
+            {
+                Some(cx.background_spawn(async move { read_ca(&path) }).await)
+            } else {
+                None
+            };
+            this.update_in(cx, |page, _, cx| {
+                if !page.postgres.finish_work(work) {
+                    return;
+                }
+                if let Some(form) = &mut page.postgres.connection_form {
+                    match certificate {
+                        Some(Ok(ca)) => {
+                            form.ca = Some(ca);
+                            page.postgres.notice = None;
+                        }
+                        Some(Err(_)) => page.postgres.notice = Some(Notice::InvalidCertificate),
+                        None => {}
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn pick_connection_form_client_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (work, _) = self.postgres.start_work(WorkKind::ClientIdentityFiles);
+        let certificate = cx.prompt_for_paths(connection_pem_path_prompt(t("Choose a PEM client certificate…")));
+        cx.spawn_in(window, async move |this, cx| {
+            let load = async {
+                let certificate = match certificate.await {
+                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                    Ok(Err(_)) => return Some(Err(Notice::InvalidClientIdentity)),
+                    _ => None,
+                }?;
+                let certificate = match cx.background_spawn(async move { read_ca(&certificate) }).await {
+                    Ok(certificate) => certificate,
+                    Err(_) => return Some(Err(Notice::InvalidClientIdentity)),
+                };
+                let key_prompt = this
+                    .update_in(cx, |page, _, cx| {
+                        (page.postgres.work.as_ref().is_some_and(|current| current.id == work) && cx.global::<Settings>().database_enabled)
+                            .then(|| cx.prompt_for_paths(connection_pem_path_prompt(t("Choose a PEM client private key…"))))
+                    })
+                    .ok()
+                    .flatten()?;
+                let key = match key_prompt.await {
+                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                    Ok(Err(_)) => return Some(Err(Notice::InvalidClientIdentity)),
+                    _ => None,
+                }?;
+                Some(
+                    cx.background_spawn(async move { read_pem_file(&key, client_identity::MAX_PRIVATE_KEY_BYTES as u64) })
+                        .await
+                        .ok()
+                        .and_then(|key| client_identity::Identity::new(certificate, key))
+                        .ok_or(Notice::InvalidClientIdentity),
+                )
+            };
+            let identity = load.await;
+            this.update_in(cx, |page, _, cx| {
+                if !page.postgres.finish_work(work) {
+                    return;
+                }
+                if cx.global::<Settings>().database_enabled
+                    && let Some(form) = &mut page.postgres.connection_form
+                {
+                    match identity {
+                        Some(Ok(identity)) => {
+                            form.client_identity = Some(identity);
+                            form.remember = false;
+                        }
+                        Some(Err(notice)) => page.postgres.notice = Some(notice),
+                        None => {}
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn connect_from_connection_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.postgres.connection_form else { return };
+        let Some(endpoint) = form.endpoint(cx) else {
+            self.show_connection_form_error(Notice::InvalidAddress, window);
+            return;
+        };
+        let Some(password) = form.password.clone() else {
+            self.pick_connection_form_password(Some(FormAction::Connect), window, cx);
+            return;
+        };
+        let target = ConnectionTarget { endpoint, ca: form.ca.clone(), profile: None, lease: None };
+        self.connect_postgres_for_job(target, password, PasswordOrigin::ConnectionForm, None, window, cx);
+    }
+
+    pub(super) fn show_connection_form_error(&mut self, notice: Notice, window: &mut Window) {
+        if let Some(form) = &mut self.postgres.connection_form {
+            if matches!(notice, Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::AuthenticationFailed))) {
+                form.password = None;
+            }
+            if let Some(focus) = form.reveal_error_section(&notice) {
+                window.focus(&focus);
+            }
+        }
+        self.postgres.notice = Some(notice);
+    }
+}
+
+fn connection_pem_path_prompt(prompt: &'static str) -> gpui::PathPromptOptions {
+    gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(prompt.into()) }
+}

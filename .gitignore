@@ -1,0 +1,41 @@
+target/
+.DS_Store
+__pycache__/
+*.pyc
+coverage/
+dist/
+notes.md
+*.profraw
+*.profdata
+lcov.info
+
+# Apple signing credentials belong in GitHub Actions Secrets, never source control.
+*.p12
+*.pfx
+*.p8
+*.keychain
+*.keychain-db
+*.key
+*.pem
+# Public Sigstore roots the registry pins (certificates and a public key, no secrets).
+!crates/yard/sigstore/*.pem
+!scripts/update-public-key.pem
+# Test-only CA and server certificate for ext-net's local TLS server; trusted by nothing outside its tests.
+!crates/ext-net/testdata/*.pem
+!crates/ext-net/testdata/*.key
+*.cer
+*.crt
+*.mobileprovision
+*.provisionprofile
+
+# The registry server's setup inputs (deploy/yard/setup.sh): never committed.
+/deploy/yard/yard
+/deploy/yard/origin.pem
+/deploy/yard/origin.key
+/deploy/yard/yard.env
+# The Docker stack's local inputs (deploy/yard/docker): the binary, the secrets file, the registry's folder.
+/deploy/yard/docker/bin/
+/deploy/yard/docker/host/yard
+/deploy/yard/docker/.env
+/deploy/yard/docker/data/
+/deploy/yard/docker/yard

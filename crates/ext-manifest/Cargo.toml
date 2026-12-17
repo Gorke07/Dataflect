@@ -1,0 +1,12 @@
+[package]
+name = "ext-manifest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Extension manifest (dataflect-extension.toml): parsing, validation, activation, permissions and risk"
+publish = false
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }

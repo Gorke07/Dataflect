@@ -1,0 +1,530 @@
+n	.babelrc	config-config
+n	.browserslistrc	config-config
+n	.dockerignore	package-docker
+n	.editorconfig	config-config
+n	.env	key-env
+n	.env.development	key-env
+n	.env.example	key-env
+n	.env.local	key-env
+n	.env.production	key-env
+n	.eslintignore	config-config
+n	.eslintrc	config-config
+n	.eslintrc.js	config-config
+n	.eslintrc.json	config-config
+n	.gitattributes	git-git
+n	.gitignore	git-git
+n	.gitkeep	git-git
+n	.gitlab-ci.yml	shell-infra
+n	.gitmodules	git-git
+n	.mailmap	git-git
+n	.node-version	config-config
+n	.npmrc	config-config
+n	.nvmrc	config-config
+n	.prettierignore	config-config
+n	.prettierrc	config-config
+n	.prettierrc.json	config-config
+n	.python-version	config-config
+n	.ruby-version	config-config
+n	.rustfmt.toml	config-config
+n	.stylelintrc	config-config
+n	.swiftlint.yml	config-config
+n	.tool-versions	config-config
+n	.travis.yml	shell-infra
+n	.yarnrc	config-config
+n	.yarnrc.yml	config-config
+n	__init__.py	code-python
+n	app.py	code-python
+n	astro.config.mjs	config-js
+n	authors	text-md
+n	azure-pipelines.yml	shell-infra
+n	babel.config.js	config-config
+n	build.gradle	package-java
+n	build.gradle.kts	package-java
+n	build.rs	code-rust
+n	bun.lockb	package-node
+n	cargo.lock	package-rust
+n	cargo.toml	package-rust
+n	cartfile	package-swift
+n	changelog	text-md
+n	changelog.md	text-md
+n	clippy.toml	config-config
+n	cmakelists.txt	shell-build
+n	cname	config-config
+n	code_of_conduct.md	text-md
+n	codeowners	git-git
+n	compose.yaml	package-docker
+n	compose.yml	package-docker
+n	composer.json	package-php
+n	composer.lock	package-php
+n	contributing.md	text-md
+n	copying	license-license
+n	cypress.config.ts	config-ts
+n	deny.toml	config-config
+n	docker-compose.yaml	package-docker
+n	docker-compose.yml	package-docker
+n	dockerfile	package-docker
+n	eslint.config.js	config-config
+n	eslint.config.mjs	config-config
+n	eslint.config.ts	config-config
+n	favicon.ico	image-design
+n	firebase.json	config-config
+n	gemfile	package-ruby
+n	gemfile.lock	package-ruby
+n	go.mod	package-go
+n	go.sum	package-go
+n	gradle.properties	package-java
+n	gradlew	package-java
+n	index.html	markup-html
+n	index.js	code-js
+n	index.ts	code-ts
+n	jenkinsfile	shell-infra
+n	jest.config.js	config-js
+n	jest.config.ts	config-ts
+n	jsconfig.json	config-ts
+n	justfile	shell-build
+n	lib.rs	code-rust
+n	licence	license-license
+n	license	license-license
+n	license.md	license-license
+n	license.txt	license-license
+n	main.go	code-go
+n	main.py	code-python
+n	main.rs	code-rust
+n	main.ts	code-ts
+n	makefile	shell-build
+n	manage.py	code-python
+n	mod.rs	code-rust
+n	netlify.toml	config-config
+n	next.config.js	config-js
+n	next.config.mjs	config-js
+n	next.config.ts	config-ts
+n	nginx.conf	config-config
+n	notice	license-license
+n	nuxt.config.ts	config-ts
+n	package-lock.json	package-node
+n	package.json	package-node
+n	package.swift	package-swift
+n	pipfile	package-python
+n	pipfile.lock	package-python
+n	playwright.config.ts	config-ts
+n	pnpm-lock.yaml	package-node
+n	podfile	package-swift
+n	poetry.lock	package-python
+n	pom.xml	package-java
+n	postcss.config.cjs	config-js
+n	postcss.config.js	config-js
+n	procfile	shell-build
+n	pyproject.toml	package-python
+n	rakefile	package-ruby
+n	readme	info-info
+n	readme.md	info-info
+n	readme.txt	info-info
+n	renovate.json	config-config
+n	requirements.txt	package-python
+n	robots.txt	config-config
+n	rollup.config.js	config-js
+n	rust-toolchain	config-config
+n	rust-toolchain.toml	config-config
+n	rustfmt.toml	config-config
+n	security.md	text-md
+n	settings.gradle	package-java
+n	settings.gradle.kts	package-java
+n	setup.cfg	package-python
+n	setup.py	package-python
+n	svelte.config.js	config-js
+n	tailwind.config.js	config-js
+n	tailwind.config.ts	config-ts
+n	tox.ini	package-python
+n	tsconfig.base.json	config-ts
+n	tsconfig.json	config-ts
+n	vagrantfile	shell-build
+n	vercel.json	config-config
+n	vite.config.js	config-js
+n	vite.config.ts	config-ts
+n	vitest.config.ts	config-ts
+n	webpack.config.js	config-js
+n	yarn.lock	package-node
+e	7z	archive-archive
+e	a	binary-binary
+e	aab	archive-archive
+e	aac	audio-audio
+e	adoc	text-text
+e	ai	image-design
+e	apk	archive-archive
+e	asc	key-key
+e	astro	markup-astro
+e	avi	video-video
+e	avif	image-image
+e	bash	shell-shell
+e	bat	shell-shell
+e	bib	text-tex
+e	bicep	config-infra
+e	bmp	image-image
+e	bz2	archive-archive
+e	c	code-c
+e	cc	code-cpp
+e	cer	key-key
+e	cfg	config-config
+e	cjs	code-js
+e	cjs.map	data-json
+e	class	code-java
+e	clj	code-lisp
+e	cljs	code-lisp
+e	cmake	config-config
+e	cmd	shell-shell
+e	conf	config-config
+e	config.js	config-js
+e	config.ts	config-ts
+e	cpp	code-cpp
+e	cr	code-zig
+e	crt	key-key
+e	cs	code-csharp
+e	css	style-css
+e	csv	table-csv
+e	cts	code-ts
+e	cxx	code-cpp
+e	d.ts	code-ts
+e	dart	code-dart
+e	db	database-db
+e	diff	diff-diff
+e	dll	binary-binary
+e	dmg	archive-archive
+e	doc	text-doc
+e	dockerfile	package-docker
+e	docx	text-doc
+e	dylib	binary-binary
+e	editorconfig	config-config
+e	ejs	markup-template
+e	el	code-lisp
+e	entitlements	markup-xml
+e	env	key-env
+e	eot	font-font
+e	erb	code-ruby
+e	erl	code-elixir
+e	ex	code-elixir
+e	exe	binary-binary
+e	exs	code-elixir
+e	fig	image-design
+e	fish	shell-shell
+e	flac	audio-audio
+e	gemspec	code-ruby
+e	gif	image-image
+e	gitignore	git-git
+e	gleam	code-zig
+e	go	code-go
+e	gpg	key-key
+e	gql	data-graphql
+e	gradle	config-config
+e	graphql	data-graphql
+e	gz	archive-archive
+e	h	code-c
+e	hbs	markup-template
+e	hcl	config-infra
+e	heic	image-image
+e	hh	code-cpp
+e	hpp	code-cpp
+e	hs	code-haskell
+e	htm	markup-html
+e	html	markup-html
+e	http	config-config
+e	ico	image-image
+e	img	archive-archive
+e	ini	config-config
+e	ipa	archive-archive
+e	ipynb	data-notebook
+e	iso	archive-archive
+e	jar	code-java
+e	java	code-java
+e	jinja	markup-template
+e	jl	code-julia
+e	jpeg	image-image
+e	jpg	image-image
+e	js	code-js
+e	json	data-json
+e	json5	data-json
+e	jsonc	data-json
+e	jsonl	data-json
+e	jsx	code-js
+e	key	slides-slides
+e	kt	code-kotlin
+e	kts	code-kotlin
+e	less	style-sass
+e	lib	binary-binary
+e	liquid	markup-template
+e	lisp	code-lisp
+e	lock	lock-lock
+e	lockb	lock-lock
+e	log	text-log
+e	lua	code-lua
+e	m	code-c
+e	m4a	audio-audio
+e	m4v	video-video
+e	make	config-config
+e	map	data-json
+e	markdown	markdown-md
+e	md	markdown-md
+e	mdx	markup-template
+e	min.css	style-css
+e	min.js	code-js
+e	mjs	code-js
+e	mk	config-config
+e	mkv	video-video
+e	ml	code-ocaml
+e	mli	code-ocaml
+e	mm	code-c
+e	mod	config-config
+e	module.css	style-css
+e	module.scss	style-sass
+e	mov	video-video
+e	mp3	audio-audio
+e	mp4	video-video
+e	msi	binary-binary
+e	mts	code-ts
+e	nim	code-zig
+e	nix	config-nix
+e	njk	markup-template
+e	numbers	table-sheet
+e	o	binary-binary
+e	obj	binary-binary
+e	odin	code-zig
+e	odp	slides-slides
+e	ods	table-sheet
+e	odt	text-doc
+e	ogg	audio-audio
+e	otf	font-font
+e	pages	text-doc
+e	patch	diff-diff
+e	pbxproj	config-config
+e	pdf	text-pdf
+e	pem	key-key
+e	php	code-php
+e	pl	code-perl
+e	plist	markup-xml
+e	pm	code-perl
+e	png	image-image
+e	podspec	config-config
+e	ppt	slides-slides
+e	pptx	slides-slides
+e	prisma	config-config
+e	properties	config-config
+e	proto	data-proto
+e	ps1	shell-shell
+e	psd	image-design
+e	psm1	shell-shell
+e	pub	key-key
+e	pug	markup-template
+e	py	code-python
+e	pyi	code-python
+e	pyw	code-python
+e	r	code-r
+e	rake	code-ruby
+e	rar	archive-archive
+e	rb	code-ruby
+e	rest	config-config
+e	rkt	code-lisp
+e	rs	code-rust
+e	rst	text-text
+e	sass	style-sass
+e	scala	code-scala
+e	scm	code-lisp
+e	scss	style-sass
+e	sh	shell-shell
+e	sketch	image-design
+e	so	binary-binary
+e	sol	code-solidity
+e	spec.js	test-test
+e	spec.jsx	test-test
+e	spec.ts	test-test
+e	spec.tsx	test-test
+e	sql	database-sql
+e	sqlite	database-db
+e	sqlite3	database-db
+e	stories.ts	slides-design
+e	stories.tsx	slides-design
+e	storyboard	markup-xml
+e	styl	style-css
+e	sum	config-config
+e	svelte	markup-svelte
+e	svg	image-design
+e	swift	code-swift
+e	tar	archive-archive
+e	test.js	test-test
+e	test.jsx	test-test
+e	test.ts	test-test
+e	test.tsx	test-test
+e	tex	text-tex
+e	tf	config-infra
+e	tfvars	config-infra
+e	tgz	archive-archive
+e	thrift	data-proto
+e	tiff	image-image
+e	toml	config-toml
+e	ts	code-ts
+e	tsbuildinfo	data-json
+e	tsv	table-csv
+e	tsx	code-ts
+e	ttf	font-font
+e	twig	markup-template
+e	txt	text-text
+e	v	code-zig
+e	vim	config-config
+e	vue	markup-vue
+e	war	code-java
+e	wasm	code-web
+e	wat	code-web
+e	wav	audio-audio
+e	webm	video-video
+e	webp	image-image
+e	woff	font-font
+e	woff2	font-font
+e	xcconfig	config-config
+e	xcodeproj	config-config
+e	xcworkspace	config-config
+e	xhtml	markup-html
+e	xib	markup-xml
+e	xls	table-sheet
+e	xlsx	table-sheet
+e	xml	markup-xml
+e	xsd	markup-xml
+e	xsl	markup-xml
+e	xz	archive-archive
+e	yaml	config-yaml
+e	yml	config-yaml
+e	zig	code-zig
+e	zip	archive-archive
+e	zsh	shell-shell
+e	zst	archive-archive
+f	.cache	folder-lock-lock	folder-lock-lock-open
+f	.circleci	folder-git-git	folder-git-git-open
+f	.config	folder-config-config	folder-config-config-open
+f	.devcontainer	folder-config-config	folder-config-config-open
+f	.git	folder-git-git	folder-git-git-open
+f	.github	folder-git-git	folder-git-git-open
+f	.gitlab	folder-git-git	folder-git-git-open
+f	.husky	folder-git-git	folder-git-git-open
+f	.idea	folder-config-config	folder-config-config-open
+f	.next	folder-binary-build	folder-binary-build-open
+f	.nuxt	folder-binary-build	folder-binary-build-open
+f	.svelte-kit	folder-binary-build	folder-binary-build-open
+f	.turbo	folder-binary-build	folder-binary-build-open
+f	.vscode	folder-config-config	folder-config-config-open
+f	__mocks__	folder-test-test	folder-test-test-open
+f	__tests__	folder-test-test	folder-test-test-open
+f	actions	folder-git-git	folder-git-git-open
+f	animations	folder-style-css	folder-style-css-open
+f	ansible	folder-package-docker	folder-package-docker-open
+f	api	folder-web-web	folder-web-web-open
+f	app	folder-code-ts	folder-code-ts-open
+f	apps	folder-code-ts	folder-code-ts-open
+f	assets	folder-image-image	folder-image-image-open
+f	audio	folder-audio-audio	folder-audio-audio-open
+f	backend	folder-web-web	folder-web-web-open
+f	bin	folder-binary-build	folder-binary-build-open
+f	build	folder-binary-build	folder-binary-build-open
+f	cache	folder-lock-lock	folder-lock-lock-open
+f	ci	folder-git-git	folder-git-git-open
+f	client	folder-web-web	folder-web-web-open
+f	cmd	folder-code-ts	folder-code-ts-open
+f	component	folder-code-ts	folder-code-ts-open
+f	components	folder-code-ts	folder-code-ts-open
+f	config	folder-config-config	folder-config-config-open
+f	configs	folder-config-config	folder-config-config-open
+f	core	folder-code-ts	folder-code-ts-open
+f	coverage	folder-test-test	folder-test-test-open
+f	crates	folder-code-ts	folder-code-ts-open
+f	css	folder-style-css	folder-style-css-open
+f	data	folder-database-db	folder-database-db-open
+f	database	folder-database-db	folder-database-db-open
+f	db	folder-database-db	folder-database-db-open
+f	debug	folder-binary-build	folder-binary-build-open
+f	demo	folder-text-md	folder-text-md-open
+f	demos	folder-text-md	folder-text-md-open
+f	deploy	folder-shell-shell	folder-shell-shell-open
+f	dist	folder-binary-build	folder-binary-build-open
+f	doc	folder-text-md	folder-text-md-open
+f	docker	folder-package-docker	folder-package-docker-open
+f	docs	folder-text-md	folder-text-md-open
+f	documentation	folder-text-md	folder-text-md-open
+f	e2e	folder-test-test	folder-test-test-open
+f	example	folder-text-md	folder-text-md-open
+f	examples	folder-text-md	folder-text-md-open
+f	fixtures	folder-test-test	folder-test-test-open
+f	fonts	folder-font-font	folder-font-font-open
+f	frontend	folder-web-web	folder-web-web-open
+f	gen	folder-binary-build	folder-binary-build-open
+f	generated	folder-binary-build	folder-binary-build-open
+f	helper	folder-shell-shell	folder-shell-shell-open
+f	helpers	folder-shell-shell	folder-shell-shell-open
+f	i18n	folder-markup-template	folder-markup-template-open
+f	icons	folder-image-image	folder-image-image-open
+f	images	folder-image-image	folder-image-image-open
+f	img	folder-image-image	folder-image-image-open
+f	inc	folder-code-ts	folder-code-ts-open
+f	include	folder-code-ts	folder-code-ts-open
+f	installer	folder-shell-shell	folder-shell-shell-open
+f	internal	folder-code-ts	folder-code-ts-open
+f	k8s	folder-package-docker	folder-package-docker-open
+f	kubernetes	folder-package-docker	folder-package-docker-open
+f	lang	folder-markup-template	folder-markup-template-open
+f	layouts	folder-web-web	folder-web-web-open
+f	lib	folder-code-ts	folder-code-ts-open
+f	libs	folder-code-ts	folder-code-ts-open
+f	locales	folder-markup-template	folder-markup-template-open
+f	log	folder-lock-lock	folder-lock-lock-open
+f	logs	folder-lock-lock	folder-lock-lock-open
+f	media	folder-image-image	folder-image-image-open
+f	migrations	folder-database-db	folder-database-db-open
+f	mocks	folder-test-test	folder-test-test-open
+f	model	folder-database-db	folder-database-db-open
+f	models	folder-database-db	folder-database-db-open
+f	modules	folder-code-ts	folder-code-ts-open
+f	node_modules	folder-package-node	folder-package-node-open
+f	obj	folder-binary-build	folder-binary-build-open
+f	out	folder-binary-build	folder-binary-build-open
+f	package	folder-code-ts	folder-code-ts-open
+f	packages	folder-code-ts	folder-code-ts-open
+f	pages	folder-web-web	folder-web-web-open
+f	pkg	folder-code-ts	folder-code-ts-open
+f	public	folder-image-image	folder-image-image-open
+f	release	folder-binary-build	folder-binary-build-open
+f	res	folder-image-image	folder-image-image-open
+f	resources	folder-image-image	folder-image-image-open
+f	routes	folder-web-web	folder-web-web-open
+f	samples	folder-text-md	folder-text-md-open
+f	schemas	folder-database-db	folder-database-db-open
+f	script	folder-shell-shell	folder-shell-shell-open
+f	scripts	folder-shell-shell	folder-shell-shell-open
+f	scss	folder-style-css	folder-style-css-open
+f	server	folder-web-web	folder-web-web-open
+f	site	folder-web-web	folder-web-web-open
+f	sounds	folder-audio-audio	folder-audio-audio-open
+f	source	folder-code-ts	folder-code-ts-open
+f	sources	folder-code-ts	folder-code-ts-open
+f	spec	folder-test-test	folder-test-test-open
+f	specs	folder-test-test	folder-test-test-open
+f	src	folder-code-ts	folder-code-ts-open
+f	static	folder-image-image	folder-image-image-open
+f	stubs	folder-test-test	folder-test-test-open
+f	styles	folder-style-css	folder-style-css-open
+f	target	folder-binary-build	folder-binary-build-open
+f	temp	folder-lock-lock	folder-lock-lock-open
+f	templates	folder-web-web	folder-web-web-open
+f	terraform	folder-package-docker	folder-package-docker-open
+f	test	folder-test-test	folder-test-test-open
+f	tests	folder-test-test	folder-test-test-open
+f	theme	folder-style-css	folder-style-css-open
+f	themes	folder-style-css	folder-style-css-open
+f	tmp	folder-lock-lock	folder-lock-lock-open
+f	tools	folder-shell-shell	folder-shell-shell-open
+f	translations	folder-markup-template	folder-markup-template-open
+f	util	folder-shell-shell	folder-shell-shell-open
+f	utils	folder-shell-shell	folder-shell-shell-open
+f	vendor	folder-package-node	folder-package-node-open
+f	video	folder-video-video	folder-video-video-open
+f	view	folder-web-web	folder-web-web-open
+f	views	folder-web-web	folder-web-web-open
+f	web	folder-web-web	folder-web-web-open
+f	workflows	folder-git-git	folder-git-git-open
+f	www	folder-web-web	folder-web-web-open
+d	file	blank-text
+d	folder	folder-plain-folder	folder-plain-folder-open

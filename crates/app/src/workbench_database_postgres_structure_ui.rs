@@ -1,0 +1,442 @@
+//! Read-only structure reports and comparison presentation for native server connections.
+
+use super::super::super::schema_view::relationships::{self, Graph};
+use super::{driver, *};
+use crate::a11y_controls::click_on;
+
+const DEFINITION_DISPLAY_CHARS: usize = 8_192;
+
+pub(in super::super) struct Navigation {
+    focus: FocusHandle,
+    copy_focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl Navigation {
+    pub(in super::super) fn new(cx: &mut Context<DatabasePage>) -> Self {
+        Self { focus: cx.focus_handle(), copy_focus: cx.focus_handle(), scroll: ScrollHandle::new() }
+    }
+
+    pub(in super::super) fn reset(&mut self) {
+        self.scroll = ScrollHandle::new();
+    }
+
+    pub(in super::super) fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+pub(super) fn status(message: &str, failed: bool, p: &Palette) -> impl IntoElement {
+    div()
+        .id("postgres-structure-status")
+        .debug_selector(|| "postgres-structure-status".into())
+        .relative()
+        .p(px(12.))
+        .text_color(c(if failed { p.danger } else { p.text_muted }))
+        .child(control(Control::text(t("Database Manager"), "postgres-structure-status", accesskit::Role::Status, message)))
+        .child(message.to_owned())
+}
+
+pub(super) fn render(
+    engine: Engine,
+    snapshot: &driver::RelationStructure,
+    navigation: &Navigation,
+    diagram: Option<&Graph>,
+    p: &Palette,
+    cx: &mut Context<DatabasePage>,
+) -> impl IntoElement {
+    let title = format!("{}.{}", display_text(&snapshot.relation.schema), display_text(&snapshot.relation.name));
+    let scroll = navigation.scroll.clone();
+    let definition = snapshot.definition.as_ref().filter(|value| !value.text.is_empty());
+    let kind = snapshot.relation.kind.as_str();
+    let has_constraint_section = matches!(kind, "table" | "foreign table");
+    let has_index_section = matches!(kind, "table" | "materialized view");
+    let definition_unavailable = matches!(kind, "view" | "materialized view") && definition.is_none();
+    div()
+        .id("postgres-structure")
+        .debug_selector(|| "postgres-structure".into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(5.))
+                .border_b_1()
+                .border_color(c(p.border))
+                .child(tagged("postgres-structure-title", accesskit::Role::Heading, title).min_w_0().font_weight(gpui::FontWeight::SEMIBOLD))
+                .when(diagram.is_none() && definition.is_some_and(|definition| !definition.truncated), |header| {
+                    header.child(copy_definition(navigation, p, cx))
+                }),
+        )
+        .child(
+            div()
+                .id("postgres-structure-content")
+                .relative()
+                .track_scroll(&navigation.scroll)
+                .track_focus(&navigation.focus.clone().tab_stop(true))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .gap(px(14.))
+                .p(px(10.))
+                .border_1()
+                .border_color(c(p.bg))
+                .focus(|panel| panel.border_color(c(p.accent)))
+                .overflow_y_scroll()
+                .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                    let offset = scroll.offset();
+                    let page = scroll.bounds().size.height;
+                    let end = -scroll.max_offset().height;
+                    let y = match event.keystroke.key.as_str() {
+                        "up" => offset.y + px(24.),
+                        "down" => offset.y - px(24.),
+                        "pageup" => offset.y + page,
+                        "pagedown" => offset.y - page,
+                        "home" => px(0.),
+                        "end" => end,
+                        _ => return,
+                    };
+                    scroll.set_offset(gpui::point(offset.x, y.clamp(end, px(0.))));
+                    window.refresh();
+                    cx.stop_propagation();
+                })
+                .child(control(
+                    Control::new(t("Database Manager"), "postgres-structure-content", accesskit::Role::Group, t("Relation structure"))
+                        .focus(navigation.focus.clone()),
+                ))
+                .when_else(
+                    diagram.is_some(),
+                    |panel| panel.children(diagram.map(|graph| relationships::diagram(graph, p))),
+                    |panel| {
+                        panel
+                            .child(columns(engine, snapshot, p))
+                            .when(has_constraint_section, |panel| panel.child(constraints(snapshot, p)))
+                            .when(has_index_section, |panel| panel.child(indexes(snapshot, p)))
+                            .children(definition.map(|definition| render_definition(definition, p)))
+                            .when(definition_unavailable, |panel| {
+                                panel.child(section("postgres-structure-definition", t("Definition")).child(section_note(
+                                    "postgres-structure-definition-unavailable",
+                                    t("View definition unavailable to this connection."),
+                                    p,
+                                )))
+                            })
+                    },
+                ),
+        )
+}
+
+pub(in super::super) fn column_identity_label(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres | Engine::SqlServer => t("Identity"),
+        Engine::Mysql => "AUTO_INCREMENT",
+    }
+}
+
+pub(in super::super) fn column_expression_label(generated: bool) -> &'static str {
+    if generated { t("Generation expression") } else { "DEFAULT" }
+}
+
+fn columns(engine: Engine, snapshot: &driver::RelationStructure, p: &Palette) -> gpui::Div {
+    section("postgres-structure-columns", t("Columns"))
+        .children(snapshot.columns.iter().enumerate().map(|(index, column)| {
+            let mut attributes = vec![display_text(&column.data_type)];
+            if column.primary_key > 0 {
+                attributes.push(tf("Primary key {}", &[&column.primary_key]));
+            }
+            attributes.push(if column.nullable { t("Nullable").into() } else { "NOT NULL".into() });
+            if column.identity {
+                attributes.push(column_identity_label(engine).into());
+            }
+            if column.generated {
+                attributes.push(t("Generated").into());
+            }
+            let default = column.default.as_ref().map(|value| format!("{} {}", column_expression_label(column.generated), metadata_sql(value)));
+            record(format!("postgres-structure-column-{index}"), display_text(&column.name), attributes.join(" · "), default, p)
+        }))
+        .children(snapshot.columns.is_empty().then(|| section_note("postgres-structure-columns-empty", t("No columns reported."), p)))
+        .children(snapshot.columns_truncated.then(|| section_note("postgres-structure-columns-incomplete", t("Column list is incomplete."), p)))
+}
+
+fn constraints(snapshot: &driver::RelationStructure, p: &Palette) -> gpui::Div {
+    section("postgres-structure-constraints", t("Constraints"))
+        .children(snapshot.constraints.iter().enumerate().map(|(index, constraint)| {
+            let kind = match constraint.kind.as_str() {
+                "Primary key" => t("Primary key").into(),
+                "Foreign key" => t("Foreign key").into(),
+                "Unique" => t("Unique").into(),
+                "Check" => t("Check").into(),
+                "Exclusion" => t("Exclusion").into(),
+                "Not null" => "NOT NULL".into(),
+                other => display_text(other),
+            };
+            record(format!("postgres-structure-constraint-{index}"), display_text(&constraint.name), kind, Some(metadata_sql(&constraint.definition)), p)
+        }))
+        .children(snapshot.constraints.is_empty().then(|| section_note("postgres-structure-constraints-empty", t("No constraints reported."), p)))
+        .children(snapshot.constraints_truncated.then(|| section_note("postgres-structure-constraints-incomplete", t("Constraint list is incomplete."), p)))
+}
+
+fn indexes(snapshot: &driver::RelationStructure, p: &Palette) -> gpui::Div {
+    section("postgres-structure-indexes", t("Indexes"))
+        .children(snapshot.indexes.chunk_by(|a, b| a.name == b.name).enumerate().map(|(index, parts)| {
+            let index_part = &parts[0];
+            let kind = match index_part.kind.as_str() {
+                "Primary" => t("Primary key").into(),
+                "Exclusion" => t("Exclusion").into(),
+                "Unique" => t("Unique").into(),
+                "Index" => t("Index").into(),
+                other => display_text(other),
+            };
+            let details = [kind, display_text(&index_part.method)].join(" · ");
+            let mut parts = parts
+                .iter()
+                .map(|part| {
+                    let expression = metadata_sql(&part.key_part);
+                    let annotation = display_text(&part.details);
+                    if annotation.is_empty() { format!("{}. {expression}", part.position) } else { format!("{}. {expression} · {annotation}", part.position) }
+                })
+                .collect::<Vec<_>>();
+            if let Some(predicate) = &index_part.predicate {
+                parts.push(format!("WHERE {}", metadata_sql(predicate)));
+            }
+            record(format!("postgres-structure-index-{index}"), display_text(&index_part.name), details, Some(parts.join("\n")), p)
+        }))
+        .children(snapshot.indexes.is_empty().then(|| section_note("postgres-structure-indexes-empty", t("No indexes reported."), p)))
+        .children(snapshot.indexes_truncated.then(|| section_note("postgres-structure-indexes-incomplete", t("Index list is incomplete."), p)))
+}
+
+fn render_definition(definition: &driver::StructureText, p: &Palette) -> gpui::Div {
+    let clipped = definition.text.chars().nth(DEFINITION_DISPLAY_CHARS).is_some();
+    let mut text = definition.text.chars().take(DEFINITION_DISPLAY_CHARS).map(sql_character).collect::<String>();
+    let note = if definition.truncated {
+        Some(t("The server definition was shortened."))
+    } else if clipped {
+        Some(t("Display shortened. Copy keeps the full value."))
+    } else {
+        None
+    };
+    if clipped || definition.truncated {
+        text.push('…');
+    }
+    section("postgres-structure-definition", t("Definition"))
+        .child(
+            tagged("postgres-structure-definition-sql", accesskit::Role::Document, text)
+                .min_w_0()
+                .p(px(8.))
+                .bg(c(p.surface))
+                .font_family(ui::MONO_FONT)
+                .whitespace_normal(),
+        )
+        .children(note.map(|note| section_note("postgres-structure-definition-note", note, p)))
+}
+
+fn copy_definition(navigation: &Navigation, p: &Palette, cx: &mut Context<DatabasePage>) -> impl IntoElement {
+    let id = "postgres-copy-definition";
+    let label = t("Copy definition");
+    let focus = &navigation.copy_focus;
+    let semantic = Control::new(t("Database Manager"), id, accesskit::Role::Button, label).focus(focus.clone());
+    click_on(
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .track_focus(&focus.clone().tab_stop(true))
+            .h(px(26.))
+            .px(px(9.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .border_1()
+            .border_color(c(p.border))
+            .rounded(px(theme::radius::SM))
+            .focus(|button| button.border_color(c(p.accent)))
+            .hover(|button| button.bg(c(p.surface_hover)))
+            .cursor_pointer()
+            .child(label),
+        semantic,
+        cx,
+        move |page, event, window, cx| {
+            if !event.is_keyboard() {
+                DatabasePage::copy_postgres_definition(page, window, cx);
+            }
+        },
+    )
+    .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, window, cx| {
+        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            cx.stop_propagation();
+            page.copy_postgres_definition(window, cx);
+        }
+    }))
+}
+
+pub(in super::super) fn comparison_endpoints(source: &str, target: &str, p: &Palette) -> gpui::Div {
+    let relation = |id, label: &'static str, name: &str| {
+        let name = display_text(name);
+        div()
+            .relative()
+            .flex_1()
+            .flex_basis(px(210.))
+            .min_w_0()
+            .max_w_full()
+            .px(px(8.))
+            .py(px(5.))
+            .border_b_1()
+            .border_color(c(p.border))
+            .bg(c(p.surface))
+            .child(control(Control::text(t("Database Manager"), id, accesskit::Role::Label, format!("{label} · {name}"))))
+            .child(div().text_color(c(p.text_muted)).child(label))
+            .child(div().whitespace_normal().font_family(ui::MONO_FONT).child(name))
+    };
+    div().flex().flex_wrap().gap(px(8.)).child(relation("postgres-comparison-source", t("Source"), source)).child(relation(
+        "postgres-comparison-target",
+        t("Target"),
+        target,
+    ))
+}
+
+pub(in super::super) fn comparison_header(source: &str, target: &str, change_count: usize, p: &Palette) -> gpui::Div {
+    div().flex().flex_col().flex_none().gap(px(6.)).child(comparison_endpoints(source, target, p)).child(
+        tagged(
+            "postgres-comparison-count",
+            accesskit::Role::Status,
+            if change_count == 0 {
+                t("No differences in the inspected structure.").to_owned()
+            } else {
+                tn("{} difference", "{} differences", change_count, &[])
+            },
+        )
+        .text_color(c(p.text_muted)),
+    )
+}
+
+pub(in super::super) fn comparison_row(index: usize, title: String, source: Option<&[String]>, target: Option<&[String]>, p: &Palette) -> gpui::Div {
+    let status = match (source, target) {
+        (Some(_), None) => t("Only in source"),
+        (None, Some(_)) => t("Only in target"),
+        _ => t("Changed"),
+    };
+    comparison_row_with_status(index, title, source, target, status, p)
+}
+
+pub(in super::super) fn comparison_row_with_status(
+    index: usize,
+    title: String,
+    source: Option<&[String]>,
+    target: Option<&[String]>,
+    status: &'static str,
+    p: &Palette,
+) -> gpui::Div {
+    let side = |label: &'static str, key, values: Option<&[String]>| {
+        let text = values.map_or_else(|| t("Not present").to_owned(), |values| values.join("\n").chars().map(sql_character).collect::<String>());
+        div()
+            .relative()
+            .flex_1()
+            .flex_basis(px(210.))
+            .min_w_0()
+            .max_w_full()
+            .px(px(8.))
+            .py(px(5.))
+            .bg(c(p.surface))
+            .child(control(Control::text(
+                t("Database Manager"),
+                format!("postgres-comparison-{index}-{key}"),
+                accesskit::Role::Label,
+                format!("{label} · {text}"),
+            )))
+            .child(div().text_color(c(p.text_muted)).child(label))
+            .child(
+                div()
+                    .whitespace_normal()
+                    .when_else(values.is_some(), |value| value.font_family(ui::MONO_FONT), |value| value.text_color(c(p.text_muted)))
+                    .child(text),
+            )
+    };
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(6.))
+        .pb(px(8.))
+        .border_b_1()
+        .border_color(c(p.border))
+        .child(control(Control::text(t("Database Manager"), format!("postgres-comparison-{index}"), accesskit::Role::Heading, format!("{title} · {status}"))))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap(px(6.))
+                .child(div().min_w_0().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .child(div().text_color(c(p.text_muted)).child(status)),
+        )
+        .child(div().flex().flex_wrap().gap(px(8.)).child(side(t("Source"), "source", source)).child(side(t("Target"), "target", target)))
+}
+
+fn section(id: &'static str, title: &str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .min_w_0()
+        .gap(px(4.))
+        .child(tagged(id, accesskit::Role::Heading, title.to_owned()).font_weight(gpui::FontWeight::SEMIBOLD))
+}
+
+fn record(id: String, name: String, detail: String, sql: Option<String>, p: &Palette) -> gpui::Div {
+    let accessible = sql.as_ref().map_or_else(|| format!("{name} · {detail}"), |sql| format!("{name} · {detail} · {sql}"));
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .py(px(4.))
+        .border_b_1()
+        .border_color(c(p.border))
+        .child(control(Control::text(t("Database Manager"), id, accesskit::Role::Label, accessible)))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap(px(8.))
+                .child(div().min_w_0().font_family(ui::MONO_FONT).child(name))
+                .child(div().min_w_0().text_color(c(p.text_muted)).child(detail)),
+        )
+        .children(sql.map(|sql| div().min_w_0().font_family(ui::MONO_FONT).whitespace_normal().text_color(c(p.text_muted)).child(sql)))
+}
+
+fn tagged(id: &'static str, role: accesskit::Role, text: String) -> gpui::Div {
+    div().relative().child(control(Control::text(t("Database Manager"), id, role, text.clone()))).child(text)
+}
+
+fn section_note(id: &'static str, text: &str, p: &Palette) -> gpui::Div {
+    tagged(id, accesskit::Role::Status, text.to_owned()).text_color(c(p.text_muted))
+}
+
+fn metadata_sql(value: &driver::StructureText) -> String {
+    let mut text = value.text.chars().map(sql_character).collect::<String>();
+    if value.truncated {
+        text.push('…');
+    }
+    text
+}
+
+pub(in super::super) fn sql_character(character: char) -> char {
+    if matches!(character, '\n' | '\t') {
+        character
+    } else if ext_manifest::is_deceptive(character) || matches!(character, '\u{2028}' | '\u{2029}') {
+        '�'
+    } else {
+        character
+    }
+}

@@ -1,0 +1,16 @@
+:root, [data-theme="light"] {
+  --df-surface: #FFFFFF;
+  --df-wordmark: #19153F;
+  --df-accent: #643AF4;
+  --df-ribbon-1: linear-gradient(111deg, #6375FF 0%, #4135FD 49%, #3913DA 100%);
+  --df-ribbon-2: linear-gradient(106deg, #A060FF 0%, #7129F3 49%, #5222DC 100%);
+  --df-ribbon-3: linear-gradient(79deg, #DF83F5 0%, #AD4EFA 49%, #772AF1 100%);
+}
+[data-theme="dark"] {
+  --df-surface: #0E0D20;
+  --df-wordmark: #F9F8FF;
+  --df-accent: #B396FF;
+  --df-ribbon-1: linear-gradient(111deg, #95A7FF 0%, #776AFF 49%, #5D4CF6 100%);
+  --df-ribbon-2: linear-gradient(106deg, #C195FF 0%, #A069FF 49%, #8047FF 100%);
+  --df-ribbon-3: linear-gradient(79deg, #F9ABF5 0%, #D986FF 49%, #AD53FA 100%);
+}

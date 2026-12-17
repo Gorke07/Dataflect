@@ -1,0 +1,103 @@
+//! `dataflect-database-driver`: the companion process the app starts for every server database operation.
+//!
+//! The contract with the app (see `crates/app/src/workbench_database_postgres_driver.rs`): the app runs
+//! `dataflect-database-driver --native-protocol=32 <operation>` with a cleared environment, writes one JSON request to
+//! stdin, and reads the protocol banner and one JSON response from stdout. It cancels with SIGTERM, then kills the
+//! process group.
+//!
+//! The driver is being ported from Go (`docs/design/2026-12-17-surucu-rust-tasima.md`). A request this program does
+//! not answer yet goes to the Go build (`dataflect-database-driver-go` beside this executable), which answers it as
+//! before: see [`delegate`].
+
+mod delegate;
+mod issue;
+mod postgres;
+mod request;
+mod source;
+mod tls;
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::process::ExitCode;
+
+use request::Request;
+
+/// The protocol version shared with the app. Version 32 adds native SQL Server foreign-key diagrams.
+const NATIVE_PROTOCOL_VERSION: &str = "32";
+const CAPABILITIES_ARGUMENT: &str = "--capabilities";
+const NATIVE_PROTOCOL_PREFIX: &str = "--native-protocol";
+/// The largest request an operation answered here reads, as the Go driver's default.
+const REQUEST_LIMIT: usize = 512 * 1024;
+/// Windows: the named event the app signals to cancel a recovery read.
+const RECOVERY_CANCEL_EVENT_ENV: &str = "DATAFLECT_DATABASE_RECOVERY_CANCEL_EVENT";
+
+fn capabilities_reply() -> String {
+    format!("{{\"component\":\"dataflect-database-driver\",\"native_protocol\":{NATIVE_PROTOCOL_VERSION}}}\n")
+}
+
+fn native_protocol_flag() -> String {
+    format!("{NATIVE_PROTOCOL_PREFIX}={NATIVE_PROTOCOL_VERSION}")
+}
+
+fn native_protocol_banner() -> String {
+    format!("dataflect-database-driver native-protocol={NATIVE_PROTOCOL_VERSION}\n")
+}
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let first = args.first().and_then(|arg| arg.to_str());
+    if first.is_some_and(|first| first.starts_with(CAPABILITIES_ARGUMENT)) {
+        return capabilities(&args);
+    }
+    let operation = match (first, args.get(1).and_then(|arg| arg.to_str())) {
+        (Some(flag), Some(operation)) if args.len() == 2 && flag == native_protocol_flag() => operation,
+        _ => return delegate::exec(&args),
+    };
+    // On Windows the app can hand over a cancellation event that the Go build negotiates before the request.
+    if !request::answered_here(operation) || std::env::var_os(RECOVERY_CANCEL_EVENT_ENV).is_some() {
+        return delegate::exec(&args);
+    }
+    // The app reads the banner before it writes the request.
+    let banner = native_protocol_banner();
+    if write_stdout(banner.as_bytes()) != ExitCode::SUCCESS {
+        return ExitCode::FAILURE;
+    }
+    let mut input = Vec::new();
+    let read = std::io::stdin().lock().take(REQUEST_LIMIT as u64 + 1).read_to_end(&mut input);
+    if read.is_err() || input.len() > REQUEST_LIMIT {
+        return delegate::after_banner(&args, &input, banner.as_bytes());
+    }
+    match Request::parse(operation, &input) {
+        Some(request) => answer(&request),
+        None => delegate::after_banner(&args, &input, banner.as_bytes()),
+    }
+}
+
+/// `--capabilities`: the component name and protocol version, for the app's driver check. Anything else that starts
+/// with the flag is refused, as the Go driver does.
+fn capabilities(args: &[OsString]) -> ExitCode {
+    if args.len() != 1 || args[0] != CAPABILITIES_ARGUMENT {
+        return ExitCode::FAILURE;
+    }
+    write_stdout(capabilities_reply().as_bytes())
+}
+
+/// Answer a request after the banner.
+fn answer(request: &Request) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(_) => return ExitCode::FAILURE,
+    };
+    let reply = runtime.block_on(request::run(request));
+    let Ok(mut line) = serde_json::to_vec(&reply) else { return ExitCode::FAILURE };
+    line.push(b'\n');
+    write_stdout(&line)
+}
+
+fn write_stdout(bytes: &[u8]) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}

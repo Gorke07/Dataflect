@@ -1,0 +1,13 @@
+[package]
+name = "theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Color tokens, built-in themes and contrast checks"
+publish = false
+
+[dependencies]
+serde_json = "1.0.154"
+
+[build-dependencies]
+serde_json = "1.0.154"

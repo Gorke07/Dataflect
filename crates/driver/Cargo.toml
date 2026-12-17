@@ -1,0 +1,28 @@
+[package]
+name = "driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dataflect database driver: the companion process that talks to database servers"
+publish = false
+
+[[bin]]
+name = "dataflect-database-driver"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "rt", "signal", "time"] }
+tokio-postgres = { version = "0.7.19", default-features = false, features = ["runtime"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+x509-parser = "0.18.1"
+base64 = "0.22.1"
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+libc = "0.2.191"

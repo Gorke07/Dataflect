@@ -1,0 +1,59 @@
+[package]
+name = "dataflect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dataflect: native SQL and data manager"
+publish = false
+
+[dependencies]
+accesskit = "0.25.1"
+database = { path = "../database" }
+tempfile = "3"
+dirs = "7.0.0"
+futures = { version = "0.3.34", default-features = false, features = ["std", "executor"] }
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+memchr = "2.8.3"
+mimalloc = "0.1.52"
+nucleo-matcher = "0.3.1"
+proto = { path = "../proto" }
+schema = { path = "../schema" }
+ext-manifest = { path = "../ext-manifest" }
+ext-ui = { path = "../ext-ui" }
+ext-net = { path = "../ext-net" }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "time"] }
+sha2 = "0.11.1"
+ring = { version = "0.17.14", default-features = false }
+serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip", "preserve_order"] }
+uuid = "1"
+theme = { path = "../theme" }
+similar = { version = "3", default-features = false, features = ["text"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+usvg = { version = "0.45.1", default-features = false }
+image = { version = "0.25", default-features = false }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
+
+[[bin]]
+name = "dataflect"
+path = "src/main.rs"
+
+[dev-dependencies]
+gpui = { version = "=0.2.2", features = ["test-support"] }
+ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Foundation", "Win32_Foundation", "Win32_System_Com", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_TaskScheduler", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility"] }
+accesskit_windows = "0.35.2"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSData", "NSError", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility", "NSApplication", "NSDockTile", "NSImage", "NSResponder", "NSWorkspace"] }
+accesskit_macos = "0.27.1"
+raw-window-handle = "0.6"

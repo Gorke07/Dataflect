@@ -1,0 +1,18 @@
+[package]
+name = "database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native database access for Dataflect"
+publish = false
+
+[dependencies]
+base64 = "0.22.1"
+rusqlite = { version = "0.41.0", features = ["backup", "bundled", "hooks", "limits"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["raw_value"] }
+sql-format = { path = "../sql-format" }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
