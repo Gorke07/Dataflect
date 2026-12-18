@@ -12,6 +12,8 @@ use crate::schema::{SchemaError, boolean, execute, integer, rows, text};
 
 /// The most dimensions and jobs a report lists.
 const ROW_LIMIT: usize = 50;
+/// The longest one TimescaleDB query may take, in milliseconds.
+const PART_TIMEOUT_MS: u32 = 2000;
 /// The longest job configuration, in bytes.
 const CONFIG_BYTES: usize = 4096;
 
@@ -132,6 +134,10 @@ pub(crate) async fn details(client: &tokio_postgres::Client, object: &Object) ->
     .await?;
     let Some(row) = found.first() else { return Ok(None) };
     let functions = quote(&text(&row[0])?);
+    // Sizes and compression statistics visit every chunk. A part that takes longer is left out, so a hypertable
+    // with very many chunks still gets its structure within the operation's time. Only the report's transaction
+    // sees this, and it ends right after.
+    execute(client, &format!("SET LOCAL statement_timeout = {PART_TIMEOUT_MS}")).await?;
     let params = [object.schema.as_str(), object.name.as_str()];
 
     // Which hypertable holds the rows: the object itself, or a continuous aggregate's materialization.
@@ -154,10 +160,14 @@ pub(crate) async fn details(client: &tokio_postgres::Client, object: &Object) ->
     } else {
         let Some((found, _)) = part(
             client,
-            "SELECT a.hypertable_schema, a.hypertable_name, a.materialized_only,
-				a.materialization_hypertable_schema, a.materialization_hypertable_name,
-				pg_catalog.to_jsonb(a)->>'compression_enabled', pg_catalog.left(a.view_definition,16385)
-			FROM timescaledb_information.continuous_aggregates a WHERE a.view_schema=$1 AND a.view_name=$2",
+            "SELECT COALESCE(p.view_schema, a.hypertable_schema), COALESCE(p.view_name, a.hypertable_name),
+				a.materialized_only, a.materialization_hypertable_schema, a.materialization_hypertable_name,
+				pg_catalog.to_jsonb(a)->>'compression_enabled', pg_catalog.left(a.view_definition,16385),
+				CASE WHEN p.view_name IS NULL THEN 'table' ELSE 'view' END
+			FROM timescaledb_information.continuous_aggregates a
+			LEFT JOIN timescaledb_information.continuous_aggregates p
+				ON p.materialization_hypertable_schema=a.hypertable_schema AND p.materialization_hypertable_name=a.hypertable_name
+			WHERE a.view_schema=$1 AND a.view_name=$2",
             &params,
             1,
         )
@@ -166,7 +176,8 @@ pub(crate) async fn details(client: &tokio_postgres::Client, object: &Object) ->
             return Ok(None);
         };
         let Some(row) = found.first() else { return Ok(None) };
-        let source = Object { schema: text(&row[0])?, name: text(&row[1])?, kind: "table".into() };
+        // A continuous aggregate on another one reads that one's materialization; name the aggregate instead.
+        let source = Object { schema: text(&row[0])?, name: text(&row[1])?, kind: text(&row[7])? };
         let enabled = row[5].as_deref() == Some("true");
         query = row[6].clone().map(|body| crate::structure::clip(body.trim().to_owned(), crate::structure::VIEW_BYTES));
         ("continuous aggregate", Some(source), Some(boolean(&row[2])?), (text(&row[3])?, text(&row[4])?), enabled)

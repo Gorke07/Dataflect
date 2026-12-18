@@ -23,9 +23,16 @@ pub(crate) struct RelationStructure {
     pub(crate) columns_truncated: bool,
     pub(crate) constraints_truncated: bool,
     pub(crate) indexes_truncated: bool,
-    /// TimescaleDB details of a hypertable or a continuous aggregate (PostgreSQL only).
-    #[serde(default)]
+    /// TimescaleDB details of a hypertable or a continuous aggregate (PostgreSQL only). Details the app cannot read
+    /// are dropped rather than refusing the report: they only add to it.
+    #[serde(default, deserialize_with = "lenient")]
     pub(crate) timescale: Option<Timescale>,
+}
+
+/// An optional section read from any JSON value, or nothing when it does not parse.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// The rows of a TimescaleDB section a report may list.
@@ -114,7 +121,8 @@ impl Timescale {
             _ => return false,
         };
         engine == Engine::Postgres
-            && self.source.as_ref().is_some_and(|source| source.kind == "table" && valid_relation(engine, source)) == aggregate
+            // A continuous aggregate reads a hypertable, or another continuous aggregate.
+            && self.source.as_ref().is_some_and(|source| matches!(source.kind.as_str(), "table" | "view") && valid_relation(engine, source)) == aggregate
             && self.source.is_some() == aggregate
             && self.materialized_only.is_some() == aggregate
             && (aggregate || self.query.is_none())
@@ -201,7 +209,10 @@ pub(crate) fn structure(
     }
 
     let reply: Reply = run(Request::new("relation-structure", &endpoint, &password, ca, Some(relation)), cancellation, RESPONSE_BYTES)?;
-    let snapshot = reply.structure;
+    let mut snapshot = reply.structure;
+    if snapshot.timescale.as_ref().is_some_and(|timescale| !timescale.valid_for(endpoint.engine, relation)) {
+        snapshot.timescale = None;
+    }
     if snapshot.valid_for(endpoint.engine, relation) { Ok(snapshot) } else { Err(ProbeError::InvalidResponse) }
 }
 
@@ -246,7 +257,6 @@ impl RelationStructure {
             || (self.definition.is_some() && !view)
             || (engine == Engine::Postgres && view && self.definition.is_none())
             || self.definition.as_ref().is_some_and(|value| !value.fits(VIEW_BYTES) || value.text.is_empty())
-            || self.timescale.as_ref().is_some_and(|timescale| !timescale.valid_for(engine, relation))
         {
             return false;
         }
@@ -423,14 +433,16 @@ mod tests {
                 "config":{"text":"{\"drop_after\": \"90 days\"}","truncated":false},"status":"Scheduled"}],
             "jobs_truncated": false
         });
+        // The details, if they parse and fit the relation; the rest of the report stays valid either way.
         let parse = |relation: &RemoteRelation, timescale: &serde_json::Value| -> Option<RelationStructure> {
-            let report: RelationStructure = serde_json::from_value(timescale_report(relation, timescale.clone())).ok()?;
-            report.valid_for(Engine::Postgres, relation).then_some(report)
+            let report: RelationStructure = serde_json::from_value(timescale_report(relation, timescale.clone())).unwrap();
+            assert!(report.valid_for(Engine::Postgres, relation));
+            report.timescale.as_ref().is_some_and(|details| details.valid_for(Engine::Postgres, relation)).then_some(report)
         };
         let report = parse(&table, &hypertable).unwrap();
         assert_eq!(report.timescale.as_ref().unwrap().compression.as_ref().unwrap().compressed_chunks, Some(6));
         let report: RelationStructure = serde_json::from_value(timescale_report(&table, hypertable.clone())).unwrap();
-        assert!(!report.valid_for(Engine::SqlServer, &table));
+        assert!(!report.timescale.unwrap().valid_for(Engine::SqlServer, &table));
         assert!(parse(&view, &hypertable).is_none());
         let aggregate = serde_json::json!({
             "kind": "continuous aggregate", "source": {"schema":"public","name":"metrics","kind":"table"}, "materialized_only": true,
@@ -465,9 +477,10 @@ mod tests {
         ] {
             assert!(parse(&table, &changed).is_none(), "{changed}");
         }
+        assert!(parse(&view, &broken(&["source", "kind"], "view".into(), &aggregate)).is_some(), "an aggregate on an aggregate");
         for changed in [
             broken(&["materialized_only"], serde_json::Value::Null, &aggregate),
-            broken(&["source", "kind"], "view".into(), &aggregate),
+            broken(&["source", "kind"], "materialized view".into(), &aggregate),
             broken(&["query", "text"], "".into(), &aggregate),
         ] {
             assert!(parse(&view, &changed).is_none(), "{changed}");

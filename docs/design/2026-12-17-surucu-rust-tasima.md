@@ -610,6 +610,15 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   yalnız o parçayı eksik bırakıyor. Uygulamanın bilmediği boyut türleri gönderilmiyor, çünkü uygulama yanıtı katı
   denetliyor ve geçersiz bir bölüm tüm yapı raporunu reddettirir. Uygulama bu bölümü yapı görünümünde sütunların
   altında "TimescaleDB" başlığıyla gösteriyor. Uzantı olmayan veritabanlarında yanıt aynı; Go kayıtları değişmedi.
+  - Uygulama okuyamadığı ya da ilişkiyle uyuşmayan bir `timescale` bölümünü atıyor, raporun geri kalanını
+    reddetmiyor: bölüm yalnız ek bilgi.
+  - Boyut ve sıkıştırma istatistikleri her chunk'ı geziyor (3000 chunk'ta rapor ~0,9 sn). TimescaleDB parçaları
+    `SET LOCAL statement_timeout = 2000` altında koşuyor; süreyi aşan parça eksik kalıyor, rapor işlem süresi içinde
+    dönüyor.
+  - Başka bir continuous aggregate üzerine kurulan aggregate'in kaynağı iç materialization tablosu değil, o
+    aggregate (tür `view`).
+  - Yanıta alan eklendi ama protokol sürümü 32'de kaldı. Bu, uygulama ve sürücü her zaman birlikte dağıtıldığı
+    sürece doğru; ayrı dağıtılırlarsa sürüm artırılmalı.
 - **Continuous aggregate'ler** görünüm gibi değil, kendi türüyle listelenmeli; yenileme politikası ve gerçek zamanlı
   toplama durumu gösterilmeli.
 - **Tablo açma.** Hypertable açılırken varsayılan sıralama zaman sütununa göre azalan olmalı (en yeni veri önce),
@@ -623,7 +632,8 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   PostgreSQL'e kurmadan kullanıyor: geçici küme `extension_control_path` ve `dynamic_library_path` ile paketin kendi
   dizinlerini görüyor (PostgreSQL 18 gerekiyor), `shared_preload_libraries = 'timescaledb'` ve
   `timescaledb.telemetry_level = off` ile başlıyor. Paket yoksa test atlanıyor. Bu testler Go'da hiç olmayan davranışı
-  sınadığı için kayıtlı Go yanıtlarıyla değil, sabit beklentilerle karşılaştırılıyor.
+  sınadığı için kayıtlı Go yanıtlarıyla değil, sabit beklentilerle karşılaştırılıyor. Sabit beklentiler (chunk adları ve sayıları, varsayılan
+  aralıklar) TimescaleDB 2.32.3 ile alındı; başka bir sürümde değişebilir.
 
 ## Kitaplıklar
 

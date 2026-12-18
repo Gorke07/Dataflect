@@ -575,7 +575,7 @@ fn timescaledb_internals_stay_out_of_the_object_list() {
 }
 
 /// The structure report of a hypertable and a continuous aggregate carries their TimescaleDB details; a plain table
-/// and a plain view carry none, and neither does a hypertable's structure for a user who may not read its jobs.
+/// and a plain view carry none. A user with only SELECT gets the details too, less any part they may not read.
 #[test]
 fn timescaledb_structure_reports_hypertables_and_continuous_aggregates() {
     let _replies = common::replies();
@@ -4366,4 +4366,50 @@ fn postgres_tool_identities_match_the_go_driver() {
         let identity: serde_json::Value = serde_json::from_str(&want.stdout).unwrap();
         assert_eq!(identity["engine"], "postgres", "{identity}");
     }
+}
+
+/// Shapes beyond the plain case: integer time, a hypertable without chunks, a compressed continuous aggregate, and a
+/// continuous aggregate on another one, which names that aggregate as its source rather than its materialization.
+#[test]
+fn timescaledb_structure_covers_integer_time_empty_and_stacked_aggregates() {
+    let _replies = common::replies();
+    let Some(cluster) = Cluster::start_timescale() else { return };
+    for sql in [
+        "CREATE EXTENSION timescaledb",
+        "CREATE TABLE public.readings (ts timestamptz NOT NULL, v int)",
+        "SELECT create_hypertable('public.readings', by_range('ts', interval '1 day'))",
+        "INSERT INTO public.readings SELECT '2026-01-01 00:00+00'::timestamptz + x * interval '1 hour', x FROM generate_series(0, 239) x",
+        "CREATE TABLE public.ticks (t bigint NOT NULL, v int)",
+        "SELECT create_hypertable('public.ticks', by_range('t', 1000))",
+        "INSERT INTO public.ticks SELECT x, x FROM generate_series(0, 2500) x",
+        "CREATE TABLE public.waiting (ts timestamptz NOT NULL)",
+        "SELECT create_hypertable('public.waiting', by_range('ts'))",
+        "CREATE MATERIALIZED VIEW public.daily WITH (timescaledb.continuous) AS \
+         SELECT time_bucket('1 day', ts) AS day, sum(v) AS total FROM public.readings GROUP BY 1",
+        "CREATE MATERIALIZED VIEW public.weekly WITH (timescaledb.continuous) AS \
+         SELECT time_bucket('7 days', day) AS week, sum(total) AS total FROM public.daily GROUP BY 1",
+        "ALTER MATERIALIZED VIEW public.daily SET (timescaledb.compress = true)",
+        "SELECT count(compress_chunk(c)) FROM show_chunks('public.daily') c",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let details = |name: &str, kind: &str| {
+        let reply =
+            rust_only(&cluster, "postgres", "app", "relation-structure", serde_json::json!({"object": {"schema": "public", "name": name, "kind": kind}}));
+        reply["structure"]["timescale"].clone()
+    };
+    let ticks = details("ticks", "table");
+    assert_eq!(ticks["dimensions"], serde_json::json!([{"column": "t", "data_type": "bigint", "kind": "time", "interval": "1000"}]));
+    assert_eq!(ticks["chunks"], 3, "{ticks}");
+    let waiting = details("waiting", "table");
+    assert_eq!(waiting["chunks"], 0, "{waiting}");
+    assert_eq!(waiting["dimensions"][0]["interval"], "7 days", "{waiting}");
+    let daily = details("daily", "view");
+    assert_eq!(daily["source"], serde_json::json!({"schema": "public", "name": "readings", "kind": "table"}));
+    assert_eq!(daily["compression_enabled"], true, "{daily}");
+    let chunks = daily["chunks"].as_i64().unwrap();
+    assert!(chunks > 0 && daily["compression"]["compressed_chunks"] == chunks, "{daily}");
+    let weekly = details("weekly", "view");
+    assert_eq!(weekly["source"], serde_json::json!({"schema": "public", "name": "daily", "kind": "view"}));
+    assert!(weekly["query"]["text"].as_str().unwrap().contains("FROM public.daily"), "{weekly}");
 }
