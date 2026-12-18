@@ -2,6 +2,10 @@
 
 Tarih: 2026-12-17
 
+**Durum (2026-12-18): taşıma bitti.** Go programı, `driver/` klasörü ve `scripts/build-driver.sh` silindi. Uygulamanın
+başlattığı `dataflect-database-driver` yalnız Rust. Aşağıdaki adımlar taşıma sırasında yazıldı; "hâlâ Go'da" diyen
+cümleler o günün durumunu anlatıyor. Bugünkü doğrulama düzeni "Go'dan sonra testler" bölümünde.
+
 ## Neden
 
 Dataflect'in sunucu veritabanı işlemleri `driver/` altındaki Go programında (`dataflect-database-driver`). Bu program
@@ -44,21 +48,26 @@ korunuyor.
 
 ## Açık riskler
 
-- **Windows.** Windows'ta `exec` yok: Rust sürücüsü Go derlemesini alt süreç olarak başlatıyor. Uygulama Rust sürecini
-  öldürdüğünde Go süreci, bir yazma işleminin ortasında bile olsa, çalışmaya devam eder. Windows derlemesinden önce Go
-  sürecini kapanınca öldürülen bir Job Object'e koymak gerekiyor.
+- **Windows: derlendi, çalıştırılmadı.** Windows parçaları Go'daki kurallarla Rust'a taşındı ve
+  `x86_64-pc-windows-gnu` hedefine derleniyor; hiçbiri bir Windows makinesinde çalıştırılmadı:
+  - makine politikası (`ProgramData\Dataflect\database-policy.json`, kökten itibaren her düzeyde ACL denetimi; okunamayan
+    ya da güvenilmeyen her durumda yazma kapalı),
+  - SSH (`System32\OpenSSH\ssh.exe`, kapanınca süreç ağacını öldüren Job Object, `CREATE_NO_WINDOW`),
+  - iptal olayı (`DATAFLECT_DATABASE_RECOVERY_CANCEL_EVENT`, `Local\Dataflect.DatabaseRecovery.<32 hex>`, onay satırı),
+  - yedek ve geri yükleme araçları (Program Files altında, yalnız yöneticilerin ya da TrustedInstaller'ın
+    değiştirebildiği `.exe`, `pg_dump`/`pg_restore` sürüm eşleşmesi, zorunlu açık CA),
+  - geçici dizinler (`%LOCALAPPDATA%\Dataflect-recovery-v1`, korumalı DACL, kira dosyasıyla süpürme),
+  - `timestamptz` için yerel saat dilimi (`GetDynamicTimeZoneInformation`).
+  İlk Windows derlemesinden önce bunlar bir Windows makinesinde denenmeli.
 - **Bağımlılık denetimi.** `cargo-deny` bu makinede kurulu değil. Lisanslar `THIRD_PARTY_CRATES.md` üzerinden elle
   tarandı (820 crate'in hepsi izinli). Yasaklı sürüm ve güvenlik duyurusu denetimi yapılmadı.
 - **SCRAM kanal bağlama.** Rust tarafı bunu sunmuyor; pgx sunucu isterse kullanıyor. Parola doğrulaması doğrulanmış TLS
   oturumunun içinde kalıyor. Kanal bağlamayı zorunlu tutan bir sunucuda ise iki sürücü farklı davranır.
-- **Yerel saat dilimi (Windows).** `timestamptz` değerleri Go'daki gibi sürücünün yerel saat diliminde yazılıyor.
-  Rust bunu Unix'te `localtime_r` ile okuyor; Windows'ta henüz karşılığı yok ve orada `timestamptz` içeren her sorgu
-  `failed` döner. Windows derlemesinden önce Job Object ile birlikte çözülmeli.
 - **Sistem kök sertifikaları.** Go macOS'ta Security.framework ile doğruluyor. Rust `rustls-native-certs` ile
   anahtarlıktaki kökleri okuyup webpki ile doğruluyor. Kurumsal bir kökte ya da kısıtlı bir güven ayarında sonuç
   farklı olabilir.
 
-## Doğrulama
+## Doğrulama (taşıma sırasında)
 
 - `crates/driver/tests/differential.rs`: aynı istek iki sürücüye de gönderiliyor; stdout ve çıkış kodu aynı
   olmalı. Go derlemesi bulunmazsa testler görünür bir satırla atlanıyor. `DATAFLECT_REQUIRE_GO_DRIVER=1` ise
@@ -290,7 +299,7 @@ korunuyor.
    derlemesinde `compile_error!` veriyor. Özetler Go'nun birim testlerinden ve geçici bir Go testinden alınan
    vektörlerle birim testlerinde sabit.
 7. SSH atlama sunucusu (`ssh_bastion.go`). OpenSSH alt süreci kullanıyor, bu yüzden Rust'a geçişi doğrudan.
-8. Go derlemesinin, `driver/` klasörünün ve `build-driver.sh`'ın silinmesi.
+8. Go derlemesinin, `driver/` klasörünün ve `build-driver.sh`'ın silinmesi. **Bitti.**
 
 ## Kalan iş matrisi
 
@@ -368,8 +377,8 @@ biçimler:
   ve anahtar dosyaları siliniyor). `pg_restore` sürerken gelen SIGTERM (yalnızca geri yüklenen veritabanında uyuyan
   bir materialized view ile) iki sürücüde `cancelled`/`unknown`, oluşturulan veritabanı kalıyor. `created_unrestored`
   yolu canlı testte tetiklenemedi; Go ile kod okunarak eşlendi. `--check-database-recovery-tools` (toplu rapor ve
-  postgres/mysql/mariadb kimlikleri) de Rust'ta. **Windows'ta** iptal olayı ve geçici dizin kuralları
-  yüzünden bu işlemler Go'da kalıyor: Go silinmeden önce taşınması gereken bir engel.
+  postgres/mysql/mariadb kimlikleri) de Rust'ta. **Windows'ta** iptal olayı ve geçici dizin kurallarıyla
+  birlikte Rust'a taşındı (derlendi, çalıştırılmadı; bkz. Açık riskler).
 - **MySQL/MariaDB protokol istemcisi ve `verify-profile`: bitti** (`mysql.rs`). go-sql-driver'ın el sıkışması
   (yetenek bayrakları, MariaDB genişletilmiş bayrakları, utf8mb4_general_ci, Go'nun bağlantı öznitelikleri ve
   `program_name`), SSL isteği ve `tls.rs` ile TLS, kimlik doğrulama (`caching_sha2_password` hızlı ve tam yol,
@@ -508,7 +517,7 @@ biçimler:
 
 **Kullanılmayan Go işlemleri (40).** Uygulama bunları hiç göndermiyor: SQLite işlemleri, eski `data`/`export-*`/
 `import-*` yolları, `columns`, `indexes`, `triggers`, `constraints`, `definition`, `count-rows`, `schema-snapshot`,
-`storage-usage` ve benzerleri. Bunlar taşınmayacak; Go ile birlikte kalkacak.
+`storage-usage` ve benzerleri. Bunlar taşınmadı; Go ile birlikte kalktı.
 
 **Test ortamları.** PostgreSQL 17/18, MySQL 8.4 ve MariaDB 11.8 Homebrew'da kurulu; yerel test kümeleri bunlarla
 kurulacak. SQL Server macOS'ta yerel çalışmıyor; kullanıcı onayıyla Docker'da `mssql/server:2022-latest`
@@ -523,13 +532,37 @@ bilinmiyor) yolu da denenecek.
 okuma işlemleri hep `read_only: true`, yazılabilir bağlantı yalnızca yazma işlemlerinde (`plan`/`apply`, içe aktarma,
 aktarım, göç, SQL yazma ve geri yükleme uygulaması) gönderiliyor; PostgreSQL düzenlemeleri hep `write_environment`
 taşıyor. Go bu biçimleri (yazılabilir bağlantıda okuma, düz bağlantı, eski `columns`/`data`/`count-rows`/`sqlite-*`
-işlemleri, hatta bilinmeyen işlem adları) yine de bağlanıp çalıştırıyor. Bunlar taşınmayacak: Go silindiğinde
-`covered()` dışındaki her istek Go'nun genel reddini (`{"error":"Invalid database request."}`) alacak. Bugün bu
-istekler hâlâ Go'ya gidiyor.
+işlemleri, hatta bilinmeyen işlem adları) yine de bağlanıp çalıştırıyordu. Bunlar taşınmadı: `covered()` dışındaki
+her istek Go'nun o işlem ailesi için verdiği reddi alıyor: SQL Server düzenlemede `native_sqlserver_edit_issue`, betikte
+`query_script_issue`, SQL yazmada `native_sql_write_issue` (parametreler çözülemiyorsa `invalid_parameters`), göç,
+içe aktarma, aktarım ve veri işlemlerinde kendi `invalid_request` sorunu, gerisinde
+`{"error":"Invalid database request."}`; dışa aktarma çıkış kodu 1. Test kayıtlarındaki 45 ret Go'nunkiyle bayt bayt
+aynı. Go'nun yine de yanıtladığı 24 biçim (fazla ya da eksik alan, eski sayfalama, yazılabilir ya da düz SQL Server
+bağlantısı) uygulamanın istek kurucularında ve denetimlerinde üretilemiyor; artık reddediliyor.
 
-**Go'nun silinmesinden önce.** Go, testlerin karşılaştırma ölçütü. Silmeden önce yanıtları sabit dosyalara (golden)
-dondurulacak. "Bitti" şu demek: `delegate` modülü yok, Go derlenmiyor ve paketlenmiyor, `--check-database-driver` ve
-test takımı Go olmadan geçiyor.
+## Go'dan sonra testler
+
+Go, taşıma boyunca testlerin karşılaştırma ölçütüydü. Silinmeden önce yanıtları `crates/driver/tests/golden/` altına
+dondu:
+
+- Testler Go'yu hâlâ aynı yerde çağırıyor (`common::reference()`), ama orada artık Rust sürücüsü çalışıyor. Yan
+  etkiler (yazılan satırlar, sunucu günlüğü) ve bir sonraki isteğe taşınan değerler (inceleme özetleri, arşivler) bu
+  yüzden hep canlı. Bu yanıtın, Go'nun kayıttaki yanıtına normalleştirilmiş olarak eşit olması gerekiyor.
+- Kayıt test adına ve çağrı sırasına göre (`tests/golden/<dosya>/<test>.json`). Eksik, farklı ya da okunmamış bir
+  kayıt testi düşürüyor.
+- Normalleştirme yalnız çalıştırmadan çalıştırmaya değişeni siliyor:
+  - özetler ve uzun hex değerler, testteki ilk görünüş sırasına göre numaralanıyor; bir incelemenin özeti
+    uygulamasında aynı numarayla dönmek zorunda,
+  - geçen süreler, oturum etkinliğindeki sayılar, SQL Server'ın ürettiği kısıt adları ve uç portları,
+  - ikili çıktının SHA-256'sı ve uzunluğu; `pg_dump` arşivleri oluşturma zamanını taşıdığı için yalnız uzunluğu.
+- Özetlerin baytları normalleştirmede kayboluyor. Bu yüzden her inceleme özeti (`sql_write`, `changes`,
+  `mysql_changes`, `import`, `data_scan`, `data` düzen özeti, `migration`, `mysql_migration`, iki geri yükleme özeti)
+  sabit girdi ve sabit sonuçla birim testinde. Değerler, canlı testler bu fonksiyonları Go ile bayt bayt
+  karşılaştırırken alındı.
+- Kayıt iki kez, taze kümelerle alındı ve iki dizin aynıydı. Go olmadan ve bozulmuş bir kayıtla da denendi.
+- Yeniden kayıt için Go derlemesi gerekir: `DATAFLECT_GOLDEN=record DATAFLECT_GO_DRIVER=<yol>`. Go silindiği için
+  bu ancak git geçmişinden derlenerek yapılabilir. Sürücünün bilinçli değişen bir yanıtı için kayıttaki ilgili
+  girdi elle güncellenir.
 
 ## TimescaleDB (taşımadan sonra)
 

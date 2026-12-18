@@ -46,7 +46,7 @@ Dataflect bu yüzeyi küçük bir kabukla (`crates/app/src/workbench.rs`) karş�
 | `large*.rs`, `image_size.rs` | Bırakıldı | Büyük dosya ve görsel görüntüleyici veritabanı kodunda kullanılmıyor. |
 | `host`, `agent` crate'leri | Bırakıldı | Codeyard'ın uzak editör ajanı. Veritabanı tarafına gereken tek parça SSH config okuma. |
 | `ext-manifest`, `ext-net`, `ext-ui`, `schema`, `proto`, `theme` | Aynen taşındı | Sırasıyla: aldatıcı metin kontrolü, denetim (audit) HTTPS taşıması, kod tamamlama durumu, şema türleri, karşılaştırma zaman biçimi, tasarım token'ları. |
-| Go sürücüsü | Taşındı, Rust'a geçiyor | `scripts/build-driver.sh` ile `target/<profil>/dataflect-database-driver-go` olarak derleniyor. Uygulamanın başlattığı `dataflect-database-driver` artık Rust (`crates/driver`); henüz taşınmamış istekleri Go derlemesine veriyor. Bkz. `2026-12-17-surucu-rust-tasima.md`. |
+| Go sürücüsü | Rust'a taşındı ve silindi | Uygulamanın başlattığı `dataflect-database-driver` yalnız Rust (`crates/driver`). Bkz. `2026-12-17-surucu-rust-tasima.md`. |
 | Go sürücü testleri | Geçiyor | `go vet` temiz, `go test ./...` geçiyor. Canlı sunucu testleri ortam değişkeni olmadan atlanıyor. Alan ayırıcıları Codeyard'daki hâline döndüğü için sabit özetler de Codeyard'dakiyle aynı. |
 | Alt crate testleri | Geçiyor | `database` (72), `sql-format`, `schema`, `proto`, `ext-manifest`, `ext-net`, `ext-ui`, `theme`. Codeyard eklenti belgelerini ve TypeScript SDK'sını karşılaştıran 6 test çıkarıldı, çünkü bu belgeler Dataflect'te yok. |
 | Uygulama testleri | Geçiyor | 634 geçti, 0 hata, 17 yok sayıldı (canlı sunucu gerektirenler). Codeyard'ın aynı testleri karşılaştırma için koşturuldu: 495 geçti, 0 hata. Ayrıntı aşağıda. |
