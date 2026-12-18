@@ -115,6 +115,9 @@ pub(super) struct RemoteCatalog {
 pub(super) struct SqlCatalog {
     pub(super) tables: Vec<PostgresCompletionRelation>,
     pub(super) truncated: bool,
+    /// The PostgreSQL database has TimescaleDB, whose functions the editor then offers.
+    #[serde(default)]
+    pub(super) timescale: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]

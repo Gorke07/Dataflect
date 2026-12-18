@@ -23,6 +23,10 @@ const TABLE_LIMIT: usize = 1000;
 pub struct Catalog {
     tables: Vec<Table>,
     truncated: bool,
+    /// The database has TimescaleDB: the editor offers its functions. Its own schemas, chunks and compressed chunks
+    /// are then left out of the tables. The Go driver had neither.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    timescale: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,12 +91,15 @@ pub async fn sql_catalog(source: &Source, priority: &Object) -> Result<Catalog, 
     postgres::with_session(source, BUDGET, async |session| {
         let client = &session.client;
         client.batch_execute("begin read only").await.map_err(postgres::session_issue)?;
+        let (found, _) = crate::browse::text_rows(client, "SELECT 1 FROM pg_catalog.pg_extension WHERE extname='timescaledb'", &[], 1).await?;
+        let timescale = !found.is_empty();
+        let hidden = if timescale { format!(" AND {} AND {}", crate::browse::TIMESCALE_SCHEMA, crate::browse::TIMESCALE_CHUNK) } else { String::new() };
         // The selected relation's columns first, then one physical ordinal across all peers at a time.
         let sql = format!(
             "SELECT n.nspname,c.relname,a.attname,COALESCE(pg_catalog.pg_table_is_visible(c.oid), FALSE)
 			FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
 			JOIN pg_catalog.pg_attribute AS a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
-			WHERE {} AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+			WHERE {}{hidden} AND has_column_privilege(c.oid, a.attnum, 'SELECT')
 			ORDER BY (n.nspname=$1 AND c.relname=$2) DESC, a.attnum, n.nspname, c.relname LIMIT {}",
             crate::catalog_sql::VISIBLE_SCHEMA,
             COLUMN_LIMIT + 1
@@ -105,7 +112,7 @@ pub async fn sql_catalog(source: &Source, priority: &Object) -> Result<Catalog, 
                 _ => Err(Issue::Failed),
             })
             .collect::<Result<Vec<Row>, Issue>>()?;
-        let catalog = collect(rows);
+        let catalog = Catalog { timescale, ..collect(rows) };
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = client.batch_execute("rollback").await;
         Ok(catalog)

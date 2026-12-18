@@ -24,7 +24,7 @@ impl DatabasePage {
         let priority = session.data.selected.clone();
         self.postgres.completion_load = None;
         self.postgres.completion_note = None;
-        session.set_completion(Arc::new(completion_matcher(&endpoint, &[])), cx);
+        session.set_completion(Arc::new(completion_matcher(&endpoint, &[], false)), cx);
 
         let (work, token) = self.postgres.start_work(WorkKind::RefreshingSchema);
         let task = cx.background_spawn(async move {
@@ -48,6 +48,7 @@ impl DatabasePage {
                 match result {
                     Ok((objects, completion)) => {
                         let sql_server = session.endpoint.engine == Engine::SqlServer;
+                        let timescale = completion.as_ref().is_ok_and(|catalog| catalog.timescale);
                         let (tables, note) = match completion {
                             Ok(mut catalog) if sql_server => {
                                 let unmatched = retain_sqlserver_completion_tables(&objects.relations, &mut catalog.tables);
@@ -62,7 +63,7 @@ impl DatabasePage {
                             Err(_) => (completion_for_objects(&objects, Vec::new()).0, Some(CompletionNote::Unavailable)),
                         };
                         session.replace_schema_catalog(objects, (!sql_server && note.is_none()).then_some(tables.as_slice()), cx);
-                        session.set_completion(Arc::new(completion_matcher(&session.endpoint, &tables)), cx);
+                        session.set_completion(Arc::new(completion_matcher(&session.endpoint, &tables, timescale)), cx);
                         page.postgres.completion_note = note;
                         page.postgres.notice = Some(Notice::SchemaRefreshed);
                         page.load_active_postgres_document(window, cx);

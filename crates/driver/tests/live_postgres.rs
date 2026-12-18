@@ -4583,6 +4583,27 @@ fn timescaledb_schema_snapshots_leave_out_chunks() {
         assert_eq!(tables(&snapshot), ["metrics table", "metrics_hourly view", "plain table"], "{user}");
         assert_eq!(snapshot["scope_complete"], true, "{user}");
         assert_eq!(snapshot["namespaces"], serde_json::json!(["dst", "public", "src"]), "{user}");
+        // Completion lists neither TimescaleDB's schemas nor chunks, and knows the extension is there.
+        let catalog = rust_only(&cluster, user, "app", "sql-catalog", serde_json::json!({}))["sql_catalog"].clone();
+        assert_eq!(catalog["timescale"], true, "{catalog}");
+        let mut listed: Vec<String> = catalog["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|table| format!("{}.{}", table["schema"].as_str().unwrap(), table["name"].as_str().unwrap()))
+            .collect();
+        listed.sort();
+        assert_eq!(listed, ["dst.metrics", "dst.metrics_hourly", "dst.plain", "src.metrics", "src.plain"], "{user}");
+        // A plan shows the chunks TimescaleDB leaves out when the query starts.
+        let plan = rust_only(
+            &cluster,
+            user,
+            "app",
+            "explain",
+            serde_json::json!({"sql": "SELECT * FROM dst.metrics WHERE ts > '2026-01-03 00:00+00'::timestamptz + (now() - now())"}),
+        );
+        let lines: Vec<&str> = plan["grid"]["rows"].as_array().unwrap_or_else(|| panic!("{plan}")).iter().map(|row| row[0]["text"].as_str().unwrap()).collect();
+        assert!(lines.iter().any(|line| line.contains("Chunks excluded during startup")), "{lines:#?}");
         // An internal schema can no longer be chosen.
         let internal = rust_only(&cluster, user, "app", "native-schema-snapshot", serde_json::json!({"schema_name": "_timescaledb_internal"}));
         assert!(internal.get("snapshot").is_none(), "{internal}");

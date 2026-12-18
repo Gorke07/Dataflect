@@ -251,7 +251,7 @@ impl Session {
         });
         let catalog_schemas = catalog_schemas(&catalog.relations);
         let catalog_rows = grouped_catalog_rows(&catalog_schemas);
-        let completion = Arc::new(completion_matcher(&endpoint, &[]));
+        let completion = Arc::new(completion_matcher(&endpoint, &[], false));
         Self {
             endpoint,
             ca,

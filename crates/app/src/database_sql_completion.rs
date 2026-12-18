@@ -1,6 +1,6 @@
 //! Dialect-aware catalog suggestions for the native Database Manager SQL field.
 
-use database::{CompletionRelation, SqlDialect, builtin_function_candidates};
+use database::{CompletionRelation, SqlDialect, builtin_function_candidates, timescale_function_candidates};
 use ext_ui::{CodeSuggestion, code_completion::CompletionState};
 
 #[path = "database_sqlserver_completion.rs"]
@@ -51,15 +51,15 @@ pub(crate) struct PostgresCompletion {
 }
 
 impl PostgresCompletion {
-    pub(crate) fn new(catalog: &[PostgresCompletionRelation]) -> Self {
+    /// With `timescale`, TimescaleDB's functions are offered too.
+    pub(crate) fn new(catalog: &[PostgresCompletionRelation], timescale: bool) -> Self {
         let mut state = CompletionState::for_document();
         state.use_postgres_catalog_resolution();
-        Self {
-            dialect: SqlDialect::Postgres,
-            state: scoped_state(state, postgres_candidates(catalog), SqlDialect::Postgres, '"'),
-            mysql_prefix: None,
-            sql_server: None,
+        let mut items = postgres_candidates(catalog);
+        if timescale {
+            items.extend(timescale_function_candidates().map(|(label, insert_text)| CodeSuggestion { label, insert_text }));
         }
+        Self { dialect: SqlDialect::Postgres, state: scoped_state(state, items, SqlDialect::Postgres, '"'), mysql_prefix: None, sql_server: None }
     }
 
     pub(crate) fn for_mysql(database: &str, catalog: &[PostgresCompletionRelation]) -> Self {
@@ -270,13 +270,19 @@ mod tests {
         assert_eq!(items[0].insertion, "STRFTIME(");
         assert_eq!(sqlite("SELECT strf|lime('format', '2026-01-01')")[0].insertion, "STRFTIME");
 
-        let postgres = PostgresCompletion::new(&[]);
+        let postgres = PostgresCompletion::new(&[], false);
         let mysql = PostgresCompletion::for_mysql("sales", &[]);
         assert_eq!(remote_completed("SELECT date_tr|", &postgres), ["SELECT DATE_TRUNC("]);
         assert_eq!(remote_completed("SELECT date_fo|", &mysql), ["SELECT DATE_FORMAT("]);
         assert!(remote_completed("SELECT date_fo|", &postgres).is_empty());
         assert!(remote_completed("SELECT date_tr|", &mysql).is_empty());
         assert!(sqlite("SELECT date_tr|").is_empty());
+
+        // TimescaleDB's functions only where the database has the extension.
+        let timescale = PostgresCompletion::new(&[], true);
+        assert_eq!(remote_completed("SELECT time_b|", &timescale), ["SELECT TIME_BUCKET(", "SELECT TIME_BUCKET_GAPFILL("]);
+        assert_eq!(remote_completed("SELECT date_tr|", &timescale), ["SELECT DATE_TRUNC("]);
+        assert!(remote_completed("SELECT time_b|", &postgres).is_empty());
     }
 
     #[test]
@@ -308,7 +314,7 @@ mod tests {
     }
 
     fn postgres_completed(sql: &str, catalog: &[PostgresCompletionRelation]) -> Vec<String> {
-        remote_completed(sql, &PostgresCompletion::new(catalog))
+        remote_completed(sql, &PostgresCompletion::new(catalog, false))
     }
 
     fn remote_completed(sql: &str, completion: &PostgresCompletion) -> Vec<String> {

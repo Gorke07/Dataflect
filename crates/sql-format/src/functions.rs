@@ -72,6 +72,38 @@ const MYSQL_FUNCTIONS: &[(&str, &str)] = &[
     ("TIMESTAMPDIFF", "unit, start, end"),
 ];
 
+/// TimescaleDB's own functions, offered for PostgreSQL only when the extension is in the database. Procedures, which
+/// are called with `CALL`, are left out.
+const TIMESCALE_FUNCTIONS: &[(&str, &str)] = &[
+    ("TIME_BUCKET", "bucket_width, ts"),
+    ("TIME_BUCKET_GAPFILL", "bucket_width, ts"),
+    ("LOCF", "value"),
+    ("INTERPOLATE", "value"),
+    ("FIRST", "value, time"),
+    ("LAST", "value, time"),
+    ("HISTOGRAM", "value, min, max, buckets"),
+    ("APPROXIMATE_ROW_COUNT", "relation"),
+    ("CREATE_HYPERTABLE", "relation, dimension"),
+    ("BY_RANGE", "column_name, partition_interval"),
+    ("BY_HASH", "column_name, number_partitions"),
+    ("SET_CHUNK_TIME_INTERVAL", "hypertable, chunk_time_interval"),
+    ("SHOW_CHUNKS", "relation"),
+    ("DROP_CHUNKS", "relation, older_than"),
+    ("COMPRESS_CHUNK", "chunk"),
+    ("DECOMPRESS_CHUNK", "chunk"),
+    ("HYPERTABLE_SIZE", "hypertable"),
+    ("HYPERTABLE_DETAILED_SIZE", "hypertable"),
+    ("CHUNKS_DETAILED_SIZE", "hypertable"),
+    ("ADD_RETENTION_POLICY", "relation, drop_after"),
+    ("ADD_COMPRESSION_POLICY", "hypertable, compress_after"),
+    ("ADD_CONTINUOUS_AGGREGATE_POLICY", "continuous_aggregate, start_offset, end_offset, schedule_interval"),
+];
+
+/// TimescaleDB's function candidates in editor order, for a PostgreSQL database with the extension.
+pub fn timescale_function_candidates() -> impl Iterator<Item = (String, String)> {
+    candidates(TIMESCALE_FUNCTIONS)
+}
+
 /// Return the common SQL function candidates in editor display order.
 /// Each pair contains the signature label followed by the inserted name.
 pub fn common_function_candidates() -> impl Iterator<Item = (String, String)> {

@@ -6,7 +6,7 @@ mod lexer;
 mod statement;
 
 pub use diagnostics::{NullComparisonFix, null_comparison_fix};
-pub use functions::{builtin_function_candidates, common_function_candidates};
+pub use functions::{builtin_function_candidates, common_function_candidates, timescale_function_candidates};
 pub use statement::{MAX_SCRIPT_STATEMENTS, statement_at, statement_spans};
 
 use std::ops::Range;

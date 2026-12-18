@@ -9,7 +9,7 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Batch, Connection, OpenFlags};
 pub use sql_format::{
-    Engine as SqlDialect, MAX_SCRIPT_STATEMENTS, builtin_function_candidates, common_function_candidates, null_comparison_fix,
+    Engine as SqlDialect, MAX_SCRIPT_STATEMENTS, builtin_function_candidates, common_function_candidates, null_comparison_fix, timescale_function_candidates,
     statement_at as sql_statement_at, statement_spans as sql_statement_spans,
 };
 

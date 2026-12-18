@@ -655,6 +655,14 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
     kaydırma yapabilir; imleç yalnız aynı zamanlı grubun içinde sayıyor.
 - **Sorgu editörü.** `time_bucket`, `first`/`last` ve hyperfunction'lar için tamamlama; plan görünümünde hariç tutulan
   chunk'ların gösterilmesi.
+  **Yapıldı:** `sql-catalog` yanıtına uzantı varsa `timescale: true` ekleniyor; uygulama o zaman PostgreSQL
+  tamamlamasına TimescaleDB fonksiyonlarını ekliyor (`time_bucket`, `time_bucket_gapfill`, `locf`, `interpolate`,
+  `first`, `last`, `histogram`, chunk, boyut ve politika fonksiyonları; `CALL` ile çağrılan prosedürler yok).
+  `timescaledb_toolkit` hyperfunction'ları ayrı bir uzantı ve listede değil. Aynı sorgu artık uzantının şemalarını,
+  chunk'ları ve sıkıştırılmış chunk'ları tamamlama tablolarına koymuyor (tamamlama şema listesi maddesi). Plan
+  görünümü düz `EXPLAIN` metnini gösterdiği için TimescaleDB'nin "Chunks excluded during startup" satırı zaten
+  görünüyor; canlı test bunu sınıyor. Planlama sırasında dışlanan chunk'lar planda hiç yer almıyor, sayıları
+  gösterilmiyor.
 - **Şema anlık görüntüsü ve migration.** Chunk'lar ve iç nesneler karşılaştırmanın dışında kalmalı; hypertable
   ayarları (chunk aralığı, sıkıştırma ayarları) şemanın parçası sayılmalı.
   **Yapıldı (chunk'lar):** uzantı veritabanında varsa şema adları (`native-schema-names`, anlık görüntünün

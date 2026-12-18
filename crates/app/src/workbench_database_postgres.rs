@@ -1345,7 +1345,7 @@ impl DatabasePage {
                 unqualified_visible: false,
             })
             .collect::<Vec<_>>();
-        let relation_matcher = Arc::new(completion_matcher(&session.endpoint, &tables));
+        let relation_matcher = Arc::new(completion_matcher(&session.endpoint, &tables, false));
         session.set_completion(relation_matcher, cx);
         let sql_server_objects = sql_server.then(|| session.catalog.relations.clone());
         let (endpoint, ca, password) = (session.endpoint.clone(), session.ca.clone(), session.password.clone());
@@ -1357,7 +1357,7 @@ impl DatabasePage {
             if let Some(objects) = sql_server_objects {
                 catalog.truncated |= schema_refresh::retain_sqlserver_completion_tables(&objects, &mut catalog.tables);
             }
-            let matcher = Arc::new(completion_matcher(&endpoint, &catalog.tables));
+            let matcher = Arc::new(completion_matcher(&endpoint, &catalog.tables, catalog.timescale));
             Ok((matcher, catalog.truncated))
         });
         let completion = cx.spawn(async move |this, cx| {
@@ -1413,9 +1413,9 @@ pub(super) fn pick_item(label: &str, detail: Option<String>) -> PickItem {
     PickItem { label: label.to_owned().into(), detail: detail.map(Into::into), keys: None }
 }
 
-fn completion_matcher(endpoint: &Endpoint, tables: &[PostgresCompletionRelation]) -> PostgresCompletion {
+fn completion_matcher(endpoint: &Endpoint, tables: &[PostgresCompletionRelation], timescale: bool) -> PostgresCompletion {
     match endpoint.engine {
-        Engine::Postgres => PostgresCompletion::new(tables),
+        Engine::Postgres => PostgresCompletion::new(tables, timescale),
         Engine::Mysql => PostgresCompletion::for_mysql(&endpoint.database, tables),
         Engine::SqlServer => PostgresCompletion::for_sql_server(tables),
     }

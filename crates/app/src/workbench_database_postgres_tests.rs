@@ -2038,7 +2038,7 @@ fn native_sql_completion_is_dismissed_on_blur_and_uses_the_new_connection(cx: &m
                 name: relation.name,
                 columns: vec![column.into()],
                 unqualified_visible: false,
-            }]);
+            }], false);
             session.set_completion(Arc::new(matcher), cx);
             let identity = session.connection_id();
             page.postgres.session = Some(session);
