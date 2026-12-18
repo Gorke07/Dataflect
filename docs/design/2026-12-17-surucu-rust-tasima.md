@@ -588,6 +588,15 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   `_timescaledb_config`, `_timescaledb_functions` ve `timescaledb_information` sıradan şemalar gibi görünüyor.
   Binlerce chunk, 1000 nesnelik listeyi hemen dolduruyor. Uzantı varsa iç şemalar ayrı tutulmalı, chunk'lar
   hypertable'ın altında gösterilmeli.
+  **Yapıldı (ilk adım):** uzantı veritabanında varsa nesne listesi ve arama (`objects`, `search-objects`) şunları
+  göstermiyor: uzantının sahip olduğu şemalardaki her şey (`pg_depend`, `deptype='e'`) ve bir hypertable'ın chunk
+  şemasında, onun tablo önekiyle başlayıp `_chunk` ya da `_chunk_compressed` ile biten tablolar. Chunk'lar kullanıcının
+  kendi şemasında da (`associated_schema_name`) olabiliyor; o şemadaki diğer tablolar görünmeye devam ediyor.
+  `_timescaledb_catalog` sütunları sürümden sürüme değişiyor (2.32'de `chunk` tablosunda `schema_name` yerine `relid`
+  var, sıkıştırılmış chunk'lar `chunk` tablosunda yok), bu yüzden katalog `to_jsonb` ile ve yalnız uzun süredir aynı
+  kalan `hypertable` sütunlarıyla okunuyor; sütun yoksa hiçbir şey gizlenmiyor. Uzantıyı anlamak için bağlantı başına
+  bir sorgu daha atılıyor. Ada göre arama (`lookup-object`) ve açma chunk'lar için çalışmaya devam ediyor.
+  Şema anlık görüntüsü, tamamlama şema listesi ve migration bu adımda değişmedi.
 - **Hypertable görünümü.** Zaman boyutu ve aralığı, chunk sayısı ve boyutları, sıkıştırma durumu ve oranı, retention
   ve sıkıştırma politikaları, arka plan işleri (`timescaledb_information.*`).
 - **Continuous aggregate'ler** görünüm gibi değil, kendi türüyle listelenmeli; yenileme politikası ve gerçek zamanlı
@@ -599,8 +608,11 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   chunk'ların gösterilmesi.
 - **Şema anlık görüntüsü ve migration.** Chunk'lar ve iç nesneler karşılaştırmanın dışında kalmalı; hypertable
   ayarları (chunk aralığı, sıkıştırma ayarları) şemanın parçası sayılmalı.
-- **Test.** `timescale/tap` Homebrew deposundaki `timescaledb` uzantısı geçici kümeye yüklenip canlı testler
-  bununla koşulacak.
+- **Test.** Canlı testler Homebrew'un `timescaledb` paketini (`DATAFLECT_TEST_TIMESCALEDB` ile başka bir dizin)
+  PostgreSQL'e kurmadan kullanıyor: geçici küme `extension_control_path` ve `dynamic_library_path` ile paketin kendi
+  dizinlerini görüyor (PostgreSQL 18 gerekiyor), `shared_preload_libraries = 'timescaledb'` ve
+  `timescaledb.telemetry_level = off` ile başlıyor. Paket yoksa test atlanıyor. Bu testler Go'da hiç olmayan davranışı
+  sınadığı için kayıtlı Go yanıtlarıyla değil, sabit beklentilerle karşılaştırılıyor.
 
 ## Kitaplıklar
 

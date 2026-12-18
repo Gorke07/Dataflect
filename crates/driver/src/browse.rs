@@ -26,6 +26,25 @@ fn object_list_source() -> &'static str {
     crate::catalog_sql::OBJECT_LIST_SOURCE
 }
 
+/// Relations TimescaleDB keeps for itself, left out of the object list and search when the extension is installed:
+/// everything in a schema the extension owns, and chunks and compressed chunks in a hypertable's chunk schema. The
+/// catalog is read through `to_jsonb` because its columns change between TimescaleDB releases; a missing column hides
+/// nothing rather than failing the list. Chunks can still be opened by name.
+const TIMESCALE_INTERNAL: &str = "NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+		JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid AND e.extname='timescaledb'
+		WHERE d.classid='pg_catalog.pg_namespace'::pg_catalog.regclass AND d.objid=n.oid
+		AND d.refclassid='pg_catalog.pg_extension'::pg_catalog.regclass AND d.deptype='e')
+	AND NOT EXISTS (SELECT 1 FROM _timescaledb_catalog.hypertable h
+		WHERE pg_catalog.to_jsonb(h)->>'associated_schema_name'=n.nspname
+		AND pg_catalog.starts_with(c.relname::text,(pg_catalog.to_jsonb(h)->>'associated_table_prefix')||'_')
+		AND c.relname::text ~ '_chunk(_compressed)?$')";
+
+/// The object list as a relation, without TimescaleDB's own relations when the extension is in the database.
+pub(crate) async fn listed_source(client: &tokio_postgres::Client) -> Result<std::borrow::Cow<'static, str>, Issue> {
+    let (rows, _) = text_rows(client, "SELECT 1 FROM pg_catalog.pg_extension WHERE extname='timescaledb'", &[], 1).await?;
+    Ok(if rows.is_empty() { object_list_source().into() } else { format!("{} AND {TIMESCALE_INTERNAL}", object_list_source()).into() })
+}
+
 /// A catalog object (`object`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -110,7 +129,8 @@ pub(crate) fn objects(rows: Vec<Vec<Option<String>>>) -> Result<Vec<Object>, Iss
 /// `objects`: the relations the user can read, by schema and name, and whether there are more than the list holds.
 pub async fn list_objects(source: &Source) -> Result<(Vec<Object>, bool), Issue> {
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
-        let sql = format!("{} ORDER BY object_schema, object_name LIMIT {}", object_list_source(), OBJECT_LIMIT + 1);
+        let source = listed_source(&session.client).await?;
+        let sql = format!("{source} ORDER BY object_schema, object_name LIMIT {}", OBJECT_LIMIT + 1);
         let (rows, more) = text_rows(&session.client, &sql, &[], OBJECT_LIMIT).await?;
         Ok((objects(rows)?, more))
     })
@@ -206,8 +226,10 @@ pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(V
     // The Go driver checks the connection settings when it opens its pool, then the request, then connects at its
     // first statement.
     postgres::settings(source)?;
-    let (sql, params) = search_sql(search, false)?;
+    search_sql(search, false)?;
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
+        let listed = listed_source(&session.client).await?;
+        let (sql, params) = search_sql_in(search, false, &listed)?;
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
         let (rows, more) = text_rows(&session.client, &sql, &params, SEARCH_PAGE).await?;
         Ok((objects(rows)?, more))
@@ -217,6 +239,11 @@ pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(V
 
 /// The search statement and its parameters (`searchObjects`), for PostgreSQL or MySQL.
 pub(crate) fn search_sql(search: &ObjectSearch, mysql: bool) -> Result<(String, Vec<String>), Issue> {
+    search_sql_in(search, mysql, if mysql { crate::mysql::OBJECT_LIST_SOURCE } else { object_list_source() })
+}
+
+/// The search statement over the given object list.
+fn search_sql_in(search: &ObjectSearch, mysql: bool, source: &str) -> Result<(String, Vec<String>), Issue> {
     let sort_key = if mysql { mysql_sort_key } else { sort_key };
     if search.query.len() > SEARCH_QUERY_LIMIT || search.query.contains('\0') || search.schema.as_deref().is_some_and(|schema| schema.contains('\0')) {
         return Err(Issue::Failed);
@@ -260,7 +287,6 @@ pub(crate) fn search_sql(search: &ObjectSearch, mysql: bool) -> Result<(String, 
         let (schema, name) = (bind(&mut params, &cursor.schema), bind(&mut params, &cursor.name));
         clauses.push(format!("({}, {}) > ({}, {})", sort_key("object_schema"), sort_key("object_name"), sort_key(&schema), sort_key(&name)));
     }
-    let source = if mysql { crate::mysql::OBJECT_LIST_SOURCE } else { object_list_source() };
     let mut sql = format!("SELECT object_schema, object_name, object_kind FROM ({source}) AS candidate");
     if !clauses.is_empty() {
         sql.push_str(&format!(" WHERE {}", clauses.join(" AND ")));

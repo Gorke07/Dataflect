@@ -30,6 +30,8 @@ struct Cluster {
     bin: PathBuf,
     dir: tempfile::TempDir,
     port: u16,
+    /// The extension directory of a TimescaleDB cluster.
+    _shelf: Option<tempfile::TempDir>,
 }
 
 impl Cluster {
@@ -44,7 +46,43 @@ impl Cluster {
     /// A cluster with TLS on, or one that refuses TLS (`ssl = off`, plain `host` rules). With `client_ca`, the
     /// server asks every client for a certificate from the test CA, and `certuser` must present one.
     fn start_with(ssl: bool, client_ca: bool) -> Option<Self> {
+        Self::start_in(postgres_bin()?, ssl, client_ca, "")
+    }
+
+    /// A cluster with the TimescaleDB extension loaded from its own directory (`DATAFLECT_TEST_TIMESCALEDB`, else
+    /// Homebrew's `timescaledb`) through `extension_control_path`, so nothing is installed into PostgreSQL. Needs
+    /// PostgreSQL 18 or later and a TimescaleDB build for that major version; without them the test skips.
+    fn start_timescale() -> Option<Self> {
         let bin = postgres_bin()?;
+        let version = Command::new(bin.join("pg_config")).arg("--version").output().ok()?;
+        let version = String::from_utf8_lossy(&version.stdout).into_owned();
+        let major: u32 = version.split_whitespace().nth(1)?.split('.').next()?.parse().ok()?;
+        let root = std::env::var_os("DATAFLECT_TEST_TIMESCALEDB").map_or_else(|| PathBuf::from("/opt/homebrew/opt/timescaledb"), PathBuf::from);
+        let libraries = root.join(format!("lib/timescaledb/postgresql@{major}"));
+        let scripts = root.join("share/timescaledb");
+        if major < 18
+            || !libraries.join("timescaledb.dylib").is_file() && !libraries.join("timescaledb.so").is_file()
+            || !scripts.join("timescaledb.control").is_file()
+        {
+            assert!(std::env::var_os("DATAFLECT_REQUIRE_TOOLS").is_none(), "TimescaleDB for PostgreSQL {major} is missing");
+            eprintln!("SKIPPED: TimescaleDB for PostgreSQL {major} (18 or later) is missing (set DATAFLECT_TEST_TIMESCALEDB)");
+            return None;
+        }
+        // `extension_control_path` looks in an `extension` directory under each entry.
+        let shelf = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&scripts, shelf.path().join("extension")).unwrap();
+        let conf = format!(
+            "extension_control_path = '{}:$system'\ndynamic_library_path = '{}:$libdir'\nshared_preload_libraries = 'timescaledb'\n\
+             timescaledb.telemetry_level = off\n",
+            shelf.path().display(),
+            libraries.display()
+        );
+        let mut cluster = Self::start_in(bin, true, false, &conf)?;
+        cluster._shelf = Some(shelf);
+        Some(cluster)
+    }
+
+    fn start_in(bin: PathBuf, ssl: bool, client_ca: bool, extra_conf: &str) -> Option<Self> {
         let dir = tempfile::tempdir().unwrap();
         certificates(dir.path());
         std::fs::write(dir.path().join("password"), "secret\n").unwrap();
@@ -65,6 +103,7 @@ impl Cluster {
         );
         let mut postgresql_conf = std::fs::read_to_string(data.join("postgresql.conf")).unwrap();
         postgresql_conf.push_str(&conf);
+        postgresql_conf.push_str(extra_conf);
         std::fs::write(data.join("postgresql.conf"), postgresql_conf).unwrap();
         let host_rule = if ssl { "hostssl" } else { "host" };
         let mut hba = String::from("local all all scram-sha-256\n");
@@ -78,7 +117,7 @@ impl Cluster {
         hba.push_str(&format!("{host_rule} all all 127.0.0.1/32 scram-sha-256\n"));
         std::fs::write(data.join("pg_hba.conf"), hba).unwrap();
         checked(Command::new(bin.join("pg_ctl")).env("TZ", common::ZONE).arg("-D").arg(&data).arg("-l").arg(dir.path().join("log")).args(["-w", "start"]));
-        let cluster = Self { bin, dir, port };
+        let cluster = Self { bin, dir, port, _shelf: None };
         cluster.psql("CREATE DATABASE app");
         Some(cluster)
     }
@@ -464,6 +503,75 @@ fn a_latin1_database_reads_correctly_where_the_go_driver_garbles() {
             "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"letter\",\"ascii\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"é\"},{\"kind\":\"text\",\"text\":\"plain\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
         )
     );
+}
+
+/// The Rust reply to `operation` as `user` in `database`, for behaviour the Go driver never had.
+fn rust_only(cluster: &Cluster, user: &str, database: &str, operation: &str, fields: serde_json::Value) -> serde_json::Value {
+    let mut request = serde_json::json!({"operation": operation, "source": {
+        "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": database,
+        "user": user, "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+    }});
+    for (key, value) in fields.as_object().unwrap() {
+        request[key] = value.clone();
+    }
+    let request = request.to_string();
+    let outcome = common::run(&common::rust_driver(), &["--native-protocol=32", operation], request.as_bytes(), true);
+    assert_eq!(outcome.code, Some(0), "{request}\n{}", outcome.stdout);
+    let reply = outcome.stdout.strip_prefix(common::BANNER).unwrap_or_else(|| panic!("{}", outcome.stdout));
+    serde_json::from_str(reply).unwrap()
+}
+
+fn names(reply: &serde_json::Value) -> Vec<String> {
+    reply["objects"].as_array().map_or_else(Vec::new, |objects| {
+        objects
+            .iter()
+            .map(|object| format!("{}.{} {}", object["schema"].as_str().unwrap(), object["name"].as_str().unwrap(), object["kind"].as_str().unwrap()))
+            .collect()
+    })
+}
+
+/// TimescaleDB's own schemas, chunks and compressed chunks stay out of the object list and search, also when chunks
+/// live in a schema of the user's; the hypertables and a continuous aggregate stay in. A chunk still opens by name.
+#[test]
+fn timescaledb_internals_stay_out_of_the_object_list() {
+    let _replies = common::replies();
+    let Some(cluster) = Cluster::start_timescale() else { return };
+    for sql in [
+        "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+        "CREATE EXTENSION timescaledb",
+        "CREATE SCHEMA chunks",
+        "CREATE TABLE public.metrics (ts timestamptz NOT NULL, device int, value float8)",
+        "SELECT create_hypertable('public.metrics', by_range('ts', interval '1 day'))",
+        "INSERT INTO public.metrics SELECT '2026-01-01 00:00+00'::timestamptz + x * interval '1 hour', x % 4, x FROM generate_series(0, 95) x",
+        "ALTER TABLE public.metrics SET (timescaledb.compress, timescaledb.compress_segmentby = 'device')",
+        "SELECT count(compress_chunk(c)) FROM show_chunks('public.metrics', older_than => '2026-01-03 00:00+00'::timestamptz) c",
+        "CREATE TABLE public.events (ts timestamptz NOT NULL, v int)",
+        "SELECT create_hypertable('public.events', 'ts', associated_schema_name => 'chunks', chunk_time_interval => interval '1 day')",
+        "INSERT INTO public.events SELECT '2026-01-01 00:00+00'::timestamptz + x * interval '1 hour', x FROM generate_series(0, 71) x",
+        "ALTER TABLE public.events SET (timescaledb.compress)",
+        "SELECT count(compress_chunk(c)) FROM show_chunks('public.events', older_than => '2026-01-02 00:00+00'::timestamptz) c",
+        "CREATE TABLE chunks._hyper_note (a int)",
+        "CREATE MATERIALIZED VIEW public.metrics_hourly WITH (timescaledb.continuous) AS \
+         SELECT time_bucket('1 hour', ts) AS bucket, device, avg(value) FROM public.metrics GROUP BY 1, 2 WITH NO DATA",
+        "CREATE TABLE public.plain (id int PRIMARY KEY)",
+        "GRANT USAGE ON SCHEMA chunks TO reader",
+        "GRANT SELECT ON ALL TABLES IN SCHEMA public, chunks TO reader",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let want = ["chunks._hyper_note table", "public.events table", "public.metrics table", "public.metrics_hourly view", "public.plain table"];
+    for user in ["postgres", "reader"] {
+        assert_eq!(names(&rust_only(&cluster, user, "app", "objects", serde_json::json!({}))), want, "{user}");
+        let found = rust_only(&cluster, user, "app", "search-objects", serde_json::json!({"object_search": {"query": "hyper"}}));
+        assert_eq!(names(&found), ["chunks._hyper_note table"], "{user}");
+        let found = rust_only(&cluster, user, "app", "search-objects", serde_json::json!({"object_search": {"query": "", "schema": "chunks"}}));
+        assert_eq!(names(&found), ["chunks._hyper_note table"], "{user}");
+    }
+    let chunk = rust_only(&cluster, "postgres", "app", "lookup-object", serde_json::json!({"object": {"schema": "chunks", "name": "_hyper_2_5_chunk"}}));
+    assert_eq!(names(&chunk), ["chunks._hyper_2_5_chunk table"]);
+    let opened =
+        rust_only(&cluster, "postgres", "app", "open-object", serde_json::json!({"object": {"schema": "chunks", "name": "_hyper_2_5_chunk", "kind": "table"}}));
+    assert_eq!(opened["grid"]["rows"].as_array().unwrap().len(), 24, "{opened}");
 }
 
 /// The Go reply to `operation` as `user` with `fields` added to the request, after checking the Rust driver answers
