@@ -35,7 +35,7 @@ pub(super) use edits::{ApplyError, ReviewedUpdate, UpdateDraft, WriteEnvironment
 
 #[path = "workbench_database_postgres_driver_structure.rs"]
 mod structure;
-pub(super) use structure::{RelationStructure, StructureText, structure};
+pub(super) use structure::{RelationStructure, StructureText, Timescale, structure};
 
 #[path = "workbench_database_postgres_driver_schema.rs"]
 pub(super) mod schema;

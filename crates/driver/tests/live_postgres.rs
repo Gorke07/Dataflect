@@ -574,6 +574,90 @@ fn timescaledb_internals_stay_out_of_the_object_list() {
     assert_eq!(opened["grid"]["rows"].as_array().unwrap().len(), 24, "{opened}");
 }
 
+/// The structure report of a hypertable and a continuous aggregate carries their TimescaleDB details; a plain table
+/// and a plain view carry none, and neither does a hypertable's structure for a user who may not read its jobs.
+#[test]
+fn timescaledb_structure_reports_hypertables_and_continuous_aggregates() {
+    let _replies = common::replies();
+    let Some(cluster) = Cluster::start_timescale() else { return };
+    for sql in [
+        "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+        "CREATE EXTENSION timescaledb",
+        "CREATE TABLE public.metrics (ts timestamptz NOT NULL, device int, value float8)",
+        "SELECT create_hypertable('public.metrics', by_range('ts', interval '1 day'))",
+        "SELECT add_dimension('public.metrics', by_hash('device', 4))",
+        "INSERT INTO public.metrics SELECT '2026-01-01 00:00+00'::timestamptz + x * interval '1 hour', x % 4, x FROM generate_series(0, 95) x",
+        "ALTER TABLE public.metrics SET (timescaledb.compress, timescaledb.compress_segmentby = 'device', timescaledb.compress_orderby = 'ts DESC')",
+        "SELECT count(compress_chunk(c)) FROM show_chunks('public.metrics', older_than => '2026-01-03 00:00+00'::timestamptz) c",
+        "SELECT add_retention_policy('public.metrics', interval '90 days')",
+        "CREATE MATERIALIZED VIEW public.metrics_hourly WITH (timescaledb.continuous) AS \
+         SELECT time_bucket('1 hour', ts) AS bucket, device, avg(value) FROM public.metrics GROUP BY 1, 2",
+        "SELECT add_continuous_aggregate_policy('public.metrics_hourly', start_offset => interval '3 days', end_offset => interval '1 hour', schedule_interval => interval '1 hour')",
+        "CREATE TABLE public.plain (id int PRIMARY KEY)",
+        "CREATE VIEW public.plain_view AS SELECT id FROM public.plain",
+        "GRANT SELECT ON ALL TABLES IN SCHEMA public TO reader",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let structure = |user: &str, schema: &str, name: &str, kind: &str| {
+        rust_only(&cluster, user, "app", "relation-structure", serde_json::json!({"object": {"schema": schema, "name": name, "kind": kind}}))["structure"]
+            .clone()
+    };
+    let hypertable = structure("postgres", "public", "metrics", "table");
+    let details = &hypertable["timescale"];
+    assert_eq!(details["kind"], "hypertable", "{hypertable}");
+    assert_eq!(
+        details["dimensions"],
+        serde_json::json!([
+            {"column": "ts", "data_type": "timestamp with time zone", "kind": "time", "interval": "1 day"},
+            {"column": "device", "data_type": "integer", "kind": "space", "partitions": 4},
+        ])
+    );
+    // Two of the four devices hash to the same partition: three chunks a day for four days.
+    assert_eq!(details["chunks"], 12, "{details}");
+    assert!(details["total_bytes"].as_i64().unwrap() > 0, "{details}");
+    assert_eq!(details["compression_enabled"], true);
+    assert_eq!(details["compression"]["segment_by"], "device");
+    assert_eq!(details["compression"]["order_by"], "ts DESC");
+    assert_eq!(details["compression"]["compressed_chunks"], 6, "{details}");
+    assert!(details["compression"]["before_bytes"].as_i64().unwrap() > 0, "{details}");
+    let jobs = details["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{details}");
+    assert_eq!(jobs[0]["procedure"], "_timescaledb_functions.policy_retention");
+    assert_eq!(jobs[0]["schedule_interval"], "1 day");
+    assert!(jobs[0]["config"]["text"].as_str().unwrap().contains("90 days"), "{details}");
+    // The rest of the report is the same as for a plain table.
+    assert!(hypertable["columns"].as_array().unwrap().len() == 3 && hypertable["indexes"].as_array().is_some(), "{hypertable}");
+
+    let aggregate = structure("postgres", "public", "metrics_hourly", "view");
+    let details = &aggregate["timescale"];
+    assert_eq!(details["kind"], "continuous aggregate", "{aggregate}");
+    assert_eq!(details["source"], serde_json::json!({"schema": "public", "name": "metrics", "kind": "table"}));
+    assert_eq!(details["materialized_only"], true);
+    assert_eq!(details["dimensions"][0]["column"], "bucket");
+    assert!(details["chunks"].as_i64().unwrap() > 0, "{details}");
+    let jobs = details["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{details}");
+    assert_eq!(jobs[0]["procedure"], "_timescaledb_functions.policy_refresh_continuous_aggregate");
+    let query = details["query"]["text"].as_str().unwrap();
+    // Names come qualified: the report reads with `search_path` set to `pg_catalog`.
+    assert!(query.starts_with("SELECT public.time_bucket(") && query.contains("FROM public.metrics"), "{query}");
+
+    for (schema, name, kind) in [("public", "plain", "table"), ("public", "plain_view", "view")] {
+        let plain = structure("postgres", schema, name, kind);
+        assert!(plain.get("timescale").is_none(), "{plain}");
+    }
+    let read = structure("reader", "public", "metrics", "table");
+    assert_eq!(read["timescale"]["kind"], "hypertable", "{read}");
+    assert!(read["timescale"]["total_bytes"].as_i64().is_some(), "{read}");
+    // A function the user may not call leaves its part out; the rest of the report stays.
+    cluster.psql_in("app", "REVOKE EXECUTE ON FUNCTION public.hypertable_size(regclass) FROM PUBLIC");
+    let read = structure("reader", "public", "metrics", "table");
+    assert!(read["timescale"].get("total_bytes").is_none() && read["timescale"]["chunks"] == 12, "{read}");
+    assert_eq!(read["timescale"]["dimensions"].as_array().unwrap().len(), 2, "{read}");
+    assert_eq!(read["timescale"]["jobs"].as_array().unwrap().len(), 1, "{read}");
+}
+
 /// The Go reply to `operation` as `user` with `fields` added to the request, after checking the Rust driver answers
 /// it the same without the Go build.
 fn compare(cluster: &Cluster, user: &str, database: &str, operation: &str, fields: serde_json::Value) -> Option<String> {

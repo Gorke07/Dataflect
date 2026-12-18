@@ -1,0 +1,138 @@
+//! The structure view of a TimescaleDB hypertable and continuous aggregate, against an isolated companion.
+
+#![cfg(unix)]
+
+use super::*;
+use std::{fs, os::unix::fs::PermissionsExt as _, process::Command};
+
+const FIXTURE: &str = "DATAFLECT_TEST_TIMESCALE_FIXTURE";
+const TEST: &str = "workbench::database_glue::postgres::timescale_tests::timescale_structure_view";
+const CA: &str = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n";
+
+const HYPERTABLE: &str = r#"{"structure":{"relation":{"schema":"public","name":"metrics","kind":"table"},
+"columns":[{"name":"ts","data_type":"timestamp with time zone","nullable":false,"primary_key":0,"identity":false,"generated":false},
+{"name":"device","data_type":"integer","nullable":true,"primary_key":0,"identity":false,"generated":false}],
+"constraints":[],"indexes":[],"columns_truncated":false,"constraints_truncated":false,"indexes_truncated":false,
+"timescale":{"kind":"hypertable","dimensions":[{"column":"ts","data_type":"timestamp with time zone","kind":"time","interval":"1 day"},
+{"column":"device","data_type":"integer","kind":"space","partitions":4}],"chunks":12,"total_bytes":450560,"compression_enabled":true,
+"compression":{"segment_by":"device","order_by":"ts DESC","compressed_chunks":6,"before_bytes":147456,"after_bytes":245760},
+"jobs":[{"id":1000,"procedure":"_timescaledb_functions.policy_retention","schedule_interval":"1 day","scheduled":true,
+"config":{"text":"{\"drop_after\": \"90 days\"}","truncated":false},"status":"Scheduled","last_run_status":"Success","failures":2}],
+"jobs_truncated":false}}}"#;
+
+const AGGREGATE: &str = r#"{"structure":{"relation":{"schema":"public","name":"metrics_hourly","kind":"view"},
+"columns":[{"name":"bucket","data_type":"timestamp with time zone","nullable":true,"primary_key":0,"identity":false,"generated":false}],
+"constraints":[],"indexes":[],"definition":{"text":" SELECT bucket FROM _timescaledb_internal._materialized_hypertable_2;","truncated":false},
+"columns_truncated":false,"constraints_truncated":false,"indexes_truncated":false,
+"timescale":{"kind":"continuous aggregate","source":{"schema":"public","name":"metrics","kind":"table"},"materialized_only":false,
+"query":{"text":"SELECT public.time_bucket('01:00:00'::interval, ts) AS bucket FROM public.metrics GROUP BY 1","truncated":false},
+"dimensions":[{"column":"bucket","data_type":"timestamp with time zone","kind":"time","interval":"10 days"}],"chunks":1,"compression_enabled":false,
+"jobs":[],"jobs_truncated":false}}}"#;
+
+#[test]
+fn timescale_structure_shows_hypertable_and_continuous_aggregate_details() {
+    let executable = std::env::current_exe().unwrap();
+    let fixture = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
+    let staged = fixture.path().join("app-tests");
+    fs::copy(executable, &staged).expect("stage the test beside its isolated companion");
+    fs::write(fixture.path().join("hypertable.json"), format!("{}\n", HYPERTABLE.replace('\n', ""))).unwrap();
+    fs::write(fixture.path().join("aggregate.json"), format!("{}\n", AGGREGATE.replace('\n', ""))).unwrap();
+    let companion = fixture.path().join("dataflect-database-driver");
+    fs::write(
+        &companion,
+        r#"#!/bin/sh
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = '--native-protocol=32' ] || exit 1
+printf 'dataflect-database-driver native-protocol=32\n'
+request=$(/bin/cat)
+directory=${0%/*}
+case "$request" in *'"engine":"postgres"'*'"read_only":true'*) ;; *) exit 1 ;; esac
+case "$2" in
+  verify-profile) printf '{"profile_verified":true}\n' ;;
+  objects) printf '{"objects":[{"schema":"public","name":"metrics","kind":"table"},{"schema":"public","name":"metrics_hourly","kind":"view"}],"more_objects":false}\n' ;;
+  sql-catalog) printf '{"sql_catalog":{"tables":[],"truncated":false}}\n' ;;
+  open-object) printf '{"grid":{"columns":["ts"],"rows":[],"more_rows":false,"hidden_columns":0}}\n' ;;
+  relation-structure)
+    case "$request" in
+      *'"name":"metrics","kind":"table"'*) /bin/cat "$directory/hypertable.json" ;;
+      *'"name":"metrics_hourly","kind":"view"'*) /bin/cat "$directory/aggregate.json" ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&companion, fs::Permissions::from_mode(0o700)).unwrap();
+    let scope = fixture.path().canonicalize().unwrap();
+    let output = Command::new(&staged)
+        .args(["--exact", TEST, "--ignored", "--test-threads=1"])
+        .env(FIXTURE, "1")
+        .env("DATAFLECT_STATE_DIR", scope.join("state"))
+        .env("DATAFLECT_CONFIG_DIR", scope.join("config"))
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && report.lines().any(|line| line == format!("test {TEST} ... ok")),
+        "TimescaleDB structure fixture failed\n{report}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[gpui::test]
+#[ignore = "run through the isolated TimescaleDB fixture"]
+fn timescale_structure_view(cx: &mut gpui::TestAppContext) {
+    std::env::var(FIXTURE).expect("isolated TimescaleDB fixture");
+    let _english = crate::i18n::LangGuard::set("en");
+    let endpoint = Endpoint::parse_for(Engine::Postgres, "reader@127.0.0.1:15432 metrics_fixture").unwrap();
+    let (workbench, cx) = crate::qa_workbench_tests::setup(cx);
+    // Tall enough that the whole section is painted without scrolling.
+    cx.simulate_resize(gpui::size(px(1280.), px(1600.)));
+    workbench.update_in(cx, |_, window, cx| window.dispatch_action(Box::new(OpenDatabaseManager), cx));
+    cx.run_until_parked();
+    let page = workbench.read_with(cx, |workbench, _| match &workbench.tabs.page {
+        Some(Page::Database(page)) => page.clone(),
+        _ => panic!("Database Manager did not open"),
+    });
+    page.update_in(cx, |page, window, cx| page.connect_postgres(endpoint, Some(CA.into()), None, "fixture".into(), window, cx));
+    cx.run_until_parked();
+    let label = |workbench: &Entity<Workbench>, cx: &mut gpui::VisualTestContext, needle: &str| -> Option<String> {
+        let tree = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx)).to_tree();
+        // Status notes carry their text as a value.
+        tree.nodes.iter().filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned)).find(|label| label.contains(needle))
+    };
+    let open = |cx: &mut gpui::VisualTestContext, name: &str, kind: &str| {
+        let relation = driver::RemoteRelation { schema: "public".into(), name: name.into(), kind: kind.into() };
+        page.update_in(cx, |page, window, cx| page.open_postgres_relation(relation, window, cx));
+        cx.run_until_parked();
+        // Each relation opens in its own tab, on its data view.
+        if !page.read_with(cx, |page, _| page.postgres.session.as_ref().unwrap().structure_active()) {
+            let bounds = cx.debug_bounds("postgres-structure-view").expect("structure toggle");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("postgres-structure").is_some(), "the structure of {name} is painted");
+    };
+
+    open(cx, "metrics", "table");
+    assert_eq!(label(&workbench, cx, "TimescaleDB").as_deref(), Some("TimescaleDB"));
+    let overview = label(&workbench, cx, "Hypertable").expect("hypertable overview");
+    assert_eq!(overview, "Hypertable · 12 chunks · 440.0 KB");
+    assert_eq!(label(&workbench, cx, "chunk interval").unwrap(), "ts · Time · timestamp with time zone · chunk interval 1 day");
+    assert_eq!(label(&workbench, cx, "partitions").unwrap(), "device · Space · integer · 4 partitions");
+    assert_eq!(
+        label(&workbench, cx, "Compression ·").unwrap(),
+        "Compression · Enabled · 6 of 12 chunks compressed · 144.0 KB → 240.0 KB · Segment by: device\nOrder by: ts DESC"
+    );
+    assert_eq!(
+        label(&workbench, cx, "Retention policy").unwrap(),
+        "Retention policy · #1000 · Every 1 day · Scheduled · Last run Success · 2 failures · {\"drop_after\": \"90 days\"}"
+    );
+
+    open(cx, "metrics_hourly", "view");
+    assert_eq!(label(&workbench, cx, "Continuous aggregate").unwrap(), "Continuous aggregate · 1 chunk · Real-time aggregation on · Reads public.metrics");
+    assert!(label(&workbench, cx, "Query · As written").unwrap().contains("public.time_bucket"));
+    assert!(label(&workbench, cx, "No policies or jobs.").is_some());
+    assert!(label(&workbench, cx, "Compression · Not enabled").is_some());
+}

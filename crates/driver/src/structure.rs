@@ -27,6 +27,9 @@ pub struct Structure {
     pub(crate) columns_truncated: bool,
     pub(crate) constraints_truncated: bool,
     pub(crate) indexes_truncated: bool,
+    /// TimescaleDB details of a hypertable or continuous aggregate; never sent for other relations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) timescale: Option<crate::timescale::Timescale>,
 }
 
 /// `structureText`.
@@ -145,6 +148,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             columns_truncated,
             constraints_truncated: false,
             indexes_truncated: false,
+            timescale: None,
         };
         if object.kind == "table" || object.kind == "foreign table" {
             let statement = format!("{} LIMIT {}", sql::CONSTRAINTS, ROW_LIMIT + 1);
@@ -188,6 +192,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             }
             structure.definition = Some(clip(body, VIEW_BYTES));
         }
+        structure.timescale = crate::timescale::details(client, object).await?;
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = client.batch_execute("rollback").await;
         Ok(structure)
@@ -285,6 +290,7 @@ pub async fn relation_structure_mysql(source: &Source, object: &Object) -> Resul
             columns_truncated: columns_truncated || types_clipped.get(),
             constraints_truncated: false,
             indexes_truncated: false,
+            timescale: None,
         };
         verify_mysql_columns(conn, object, &structure.columns).await?;
         if object.kind == "view" {

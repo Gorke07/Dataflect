@@ -121,6 +121,7 @@ pub(super) fn render(
                     |panel| {
                         panel
                             .child(columns(engine, snapshot, p))
+                            .children(snapshot.timescale.as_ref().map(|details| timescale(details, p)))
                             .when(has_constraint_section, |panel| panel.child(constraints(snapshot, p)))
                             .when(has_index_section, |panel| panel.child(indexes(snapshot, p)))
                             .children(definition.map(|definition| render_definition(definition, p)))
@@ -166,6 +167,92 @@ fn columns(engine: Engine, snapshot: &driver::RelationStructure, p: &Palette) ->
         }))
         .children(snapshot.columns.is_empty().then(|| section_note("postgres-structure-columns-empty", t("No columns reported."), p)))
         .children(snapshot.columns_truncated.then(|| section_note("postgres-structure-columns-incomplete", t("Column list is incomplete."), p)))
+}
+
+/// A job's procedure as a reader knows it.
+fn timescale_job_name(procedure: &str) -> String {
+    match procedure.rsplit('.').next().unwrap_or(procedure) {
+        "policy_retention" => t("Retention policy").into(),
+        "policy_compression" => t("Compression policy").into(),
+        "policy_refresh_continuous_aggregate" => t("Refresh policy").into(),
+        "policy_reorder" => t("Reorder policy").into(),
+        _ => display_text(procedure),
+    }
+}
+
+fn timescale(details: &driver::Timescale, p: &Palette) -> gpui::Div {
+    let size = |bytes: u64| crate::compare_logic::human_size(bytes);
+    let mut overview = Vec::new();
+    if let Some(chunks) = details.chunks {
+        overview.push(tn("{} chunk", "{} chunks", chunks as usize, &[]));
+    }
+    if let Some(bytes) = details.total_bytes {
+        overview.push(size(bytes));
+    }
+    if let Some(materialized_only) = details.materialized_only {
+        overview.push(if materialized_only { t("Real-time aggregation off").into() } else { t("Real-time aggregation on").into() });
+    }
+    let (title, reads) = if details.kind == "hypertable" {
+        (t("Hypertable"), None)
+    } else {
+        let reads = details.source.as_ref().map(|source| tf("Reads {}", &[&format!("{}.{}", display_text(&source.schema), display_text(&source.name))]));
+        (t("Continuous aggregate"), reads)
+    };
+    let mut section = section("postgres-structure-timescale", "TimescaleDB").child(record(
+        "postgres-structure-timescale-overview".into(),
+        title.into(),
+        overview.join(" · "),
+        reads,
+        p,
+    ));
+    for (index, dimension) in details.dimensions.iter().enumerate() {
+        let detail = match (dimension.interval.as_deref(), dimension.partitions) {
+            (Some(interval), _) => tf("Time · {} · chunk interval {}", &[&display_text(&dimension.data_type), &display_text(interval)]),
+            (None, Some(partitions)) => tf("Space · {} · {} partitions", &[&display_text(&dimension.data_type), &partitions]),
+            (None, None) => display_text(&dimension.data_type),
+        };
+        section = section.child(record(format!("postgres-structure-timescale-dimension-{index}"), display_text(&dimension.column), detail, None, p));
+    }
+    let compression = match &details.compression {
+        None => (t("Not enabled").to_owned(), None),
+        Some(compression) => {
+            let mut detail = vec![t("Enabled").to_owned()];
+            if let (Some(compressed), Some(chunks)) = (compression.compressed_chunks, details.chunks) {
+                detail.push(tf("{} of {} chunks compressed", &[&compressed, &chunks]));
+            }
+            if let (Some(before), Some(after)) = (compression.before_bytes, compression.after_bytes) {
+                detail.push(format!("{} → {}", size(before), size(after)));
+            }
+            let settings = [(t("Segment by"), &compression.segment_by), (t("Order by"), &compression.order_by)]
+                .into_iter()
+                .filter_map(|(label, value)| value.as_deref().map(|value| format!("{label}: {}", display_text(value))))
+                .collect::<Vec<_>>();
+            (detail.join(" · "), (!settings.is_empty()).then(|| settings.join("\n")))
+        }
+    };
+    section = section.child(record("postgres-structure-timescale-compression".into(), t("Compression").into(), compression.0, compression.1, p));
+    for (index, job) in details.jobs.iter().enumerate() {
+        let mut detail = vec![tf("Every {}", &[&display_text(&job.schedule_interval)])];
+        detail.push(if job.scheduled { job.status.as_deref().map_or_else(|| t("Scheduled").into(), display_text) } else { t("Paused").into() });
+        if let Some(status) = &job.last_run_status {
+            detail.push(tf("Last run {}", &[&display_text(status)]));
+        }
+        if let Some(failures) = job.failures.filter(|failures| *failures > 0) {
+            detail.push(tn("{} failure", "{} failures", failures as usize, &[]));
+        }
+        if let Some(next) = &job.next_start {
+            detail.push(tf("Next {}", &[&display_text(next)]));
+        }
+        let name = format!("{} · #{}", timescale_job_name(&job.procedure), job.id);
+        section =
+            section.child(record(format!("postgres-structure-timescale-job-{index}"), name, detail.join(" · "), job.config.as_ref().map(metadata_sql), p));
+    }
+    if let Some(query) = &details.query {
+        section = section.child(record("postgres-structure-timescale-query".into(), t("Query").into(), t("As written").into(), Some(metadata_sql(query)), p));
+    }
+    section
+        .children(details.jobs.is_empty().then(|| section_note("postgres-structure-timescale-jobs-empty", t("No policies or jobs."), p)))
+        .children(details.jobs_truncated.then(|| section_note("postgres-structure-timescale-jobs-incomplete", t("Job list is incomplete."), p)))
 }
 
 fn constraints(snapshot: &driver::RelationStructure, p: &Palette) -> gpui::Div {

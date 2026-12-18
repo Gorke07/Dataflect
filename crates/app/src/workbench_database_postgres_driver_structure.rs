@@ -23,6 +23,126 @@ pub(crate) struct RelationStructure {
     pub(crate) columns_truncated: bool,
     pub(crate) constraints_truncated: bool,
     pub(crate) indexes_truncated: bool,
+    /// TimescaleDB details of a hypertable or a continuous aggregate (PostgreSQL only).
+    #[serde(default)]
+    pub(crate) timescale: Option<Timescale>,
+}
+
+/// The rows of a TimescaleDB section a report may list.
+const TIMESCALE_ROWS: usize = 50;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Timescale {
+    pub(crate) kind: String,
+    #[serde(default)]
+    pub(crate) source: Option<RemoteRelation>,
+    #[serde(default)]
+    pub(crate) materialized_only: Option<bool>,
+    #[serde(default)]
+    pub(crate) query: Option<StructureText>,
+    pub(crate) dimensions: Vec<TimescaleDimension>,
+    #[serde(default)]
+    pub(crate) chunks: Option<u64>,
+    #[serde(default)]
+    pub(crate) total_bytes: Option<u64>,
+    pub(crate) compression_enabled: bool,
+    #[serde(default)]
+    pub(crate) compression: Option<TimescaleCompression>,
+    pub(crate) jobs: Vec<TimescaleJob>,
+    pub(crate) jobs_truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TimescaleDimension {
+    pub(crate) column: String,
+    pub(crate) data_type: String,
+    pub(crate) kind: String,
+    #[serde(default)]
+    pub(crate) interval: Option<String>,
+    #[serde(default)]
+    pub(crate) partitions: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TimescaleCompression {
+    #[serde(default)]
+    pub(crate) segment_by: Option<String>,
+    #[serde(default)]
+    pub(crate) order_by: Option<String>,
+    #[serde(default)]
+    pub(crate) compressed_chunks: Option<u64>,
+    #[serde(default)]
+    pub(crate) before_bytes: Option<u64>,
+    #[serde(default)]
+    pub(crate) after_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TimescaleJob {
+    pub(crate) id: u64,
+    pub(crate) procedure: String,
+    pub(crate) schedule_interval: String,
+    pub(crate) scheduled: bool,
+    #[serde(default)]
+    pub(crate) config: Option<StructureText>,
+    #[serde(default)]
+    pub(crate) status: Option<String>,
+    #[serde(default)]
+    pub(crate) last_run_status: Option<String>,
+    #[serde(default)]
+    pub(crate) last_success: Option<String>,
+    #[serde(default)]
+    pub(crate) next_start: Option<String>,
+    #[serde(default)]
+    pub(crate) failures: Option<u64>,
+}
+
+/// Short server text, such as an interval or a status: present, bounded and without NUL.
+fn short_text(text: &str) -> bool {
+    !text.is_empty() && text.len() <= TEXT_BYTES && !text.contains('\0')
+}
+
+impl Timescale {
+    fn valid_for(&self, engine: Engine, relation: &RemoteRelation) -> bool {
+        let aggregate = match (relation.kind.as_str(), self.kind.as_str()) {
+            ("table", "hypertable") => false,
+            ("view", "continuous aggregate") => true,
+            _ => return false,
+        };
+        engine == Engine::Postgres
+            && self.source.as_ref().is_some_and(|source| source.kind == "table" && valid_relation(engine, source)) == aggregate
+            && self.source.is_some() == aggregate
+            && self.materialized_only.is_some() == aggregate
+            && (aggregate || self.query.is_none())
+            && self.query.as_ref().is_none_or(|query| query.fits(VIEW_BYTES) && !query.text.is_empty())
+            && self.dimensions.len() <= TIMESCALE_ROWS
+            && self.jobs.len() <= TIMESCALE_ROWS
+            && self.compression.is_none() != self.compression_enabled
+            && self.dimensions.iter().all(|dimension| {
+                valid_identifier(&dimension.column)
+                    && short_text(&dimension.data_type)
+                    && match dimension.kind.as_str() {
+                        "time" => dimension.interval.as_deref().is_some_and(short_text) && dimension.partitions.is_none(),
+                        "space" => dimension.partitions.is_some_and(|partitions| partitions > 0) && dimension.interval.is_none(),
+                        _ => false,
+                    }
+            })
+            && self.compression.as_ref().is_none_or(|compression| {
+                compression.segment_by.as_deref().is_none_or(short_text)
+                    && compression.order_by.as_deref().is_none_or(short_text)
+                    && compression.compressed_chunks.is_none_or(|compressed| self.chunks.is_none_or(|chunks| compressed <= chunks))
+            })
+            && self.jobs.iter().all(|job| {
+                short_text(&job.procedure)
+                    && short_text(&job.schedule_interval)
+                    && job.config.as_ref().is_none_or(|config| config.fits(TEXT_BYTES))
+                    && [&job.status, &job.last_run_status, &job.last_success, &job.next_start].into_iter().all(|text| text.as_deref().is_none_or(short_text))
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -126,6 +246,7 @@ impl RelationStructure {
             || (self.definition.is_some() && !view)
             || (engine == Engine::Postgres && view && self.definition.is_none())
             || self.definition.as_ref().is_some_and(|value| !value.fits(VIEW_BYTES) || value.text.is_empty())
+            || self.timescale.as_ref().is_some_and(|timescale| !timescale.valid_for(engine, relation))
         {
             return false;
         }
@@ -275,6 +396,84 @@ mod tests {
         assert!(!structure.valid_for(Engine::SqlServer, &relation));
     }
 
+    fn timescale_report(relation: &RemoteRelation, timescale: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "relation": relation,
+            "columns": [{"name":"ts","data_type":"timestamp with time zone","nullable":false,"primary_key":0,"identity":false,"generated":false}],
+            "constraints": [], "indexes": [],
+            "definition": (relation.kind == "view").then(|| serde_json::json!({"text": " SELECT ts FROM x;", "truncated": false})),
+            "columns_truncated": false, "constraints_truncated": false, "indexes_truncated": false,
+            "timescale": timescale,
+        })
+    }
+
+    #[test]
+    fn timescale_details_must_match_the_relation() {
+        let table = RemoteRelation { schema: "public".into(), name: "metrics".into(), kind: "table".into() };
+        let view = RemoteRelation { schema: "public".into(), name: "metrics_hourly".into(), kind: "view".into() };
+        let hypertable = serde_json::json!({
+            "kind": "hypertable",
+            "dimensions": [
+                {"column":"ts","data_type":"timestamp with time zone","kind":"time","interval":"1 day"},
+                {"column":"device","data_type":"integer","kind":"space","partitions":4}
+            ],
+            "chunks": 12, "total_bytes": 450560, "compression_enabled": true,
+            "compression": {"segment_by":"device","order_by":"ts DESC","compressed_chunks":6,"before_bytes":147456,"after_bytes":245760},
+            "jobs": [{"id":1000,"procedure":"_timescaledb_functions.policy_retention","schedule_interval":"1 day","scheduled":true,
+                "config":{"text":"{\"drop_after\": \"90 days\"}","truncated":false},"status":"Scheduled"}],
+            "jobs_truncated": false
+        });
+        let parse = |relation: &RemoteRelation, timescale: &serde_json::Value| -> Option<RelationStructure> {
+            let report: RelationStructure = serde_json::from_value(timescale_report(relation, timescale.clone())).ok()?;
+            report.valid_for(Engine::Postgres, relation).then_some(report)
+        };
+        let report = parse(&table, &hypertable).unwrap();
+        assert_eq!(report.timescale.as_ref().unwrap().compression.as_ref().unwrap().compressed_chunks, Some(6));
+        let report: RelationStructure = serde_json::from_value(timescale_report(&table, hypertable.clone())).unwrap();
+        assert!(!report.valid_for(Engine::SqlServer, &table));
+        assert!(parse(&view, &hypertable).is_none());
+        let aggregate = serde_json::json!({
+            "kind": "continuous aggregate", "source": {"schema":"public","name":"metrics","kind":"table"}, "materialized_only": true,
+            "query": {"text":"SELECT public.time_bucket('01:00:00'::interval, ts) FROM public.metrics","truncated":false},
+            "dimensions": [{"column":"bucket","data_type":"timestamp with time zone","kind":"time","interval":"10 days"}],
+            "chunks": 1, "compression_enabled": false, "jobs": [], "jobs_truncated": false
+        });
+        assert!(parse(&view, &aggregate).is_some());
+        assert!(parse(&table, &aggregate).is_none());
+        let broken = |path: &[&str], value: serde_json::Value, base: &serde_json::Value| {
+            let mut changed = base.clone();
+            let mut target = &mut changed;
+            for key in &path[..path.len() - 1] {
+                target = match key.parse::<usize>() {
+                    Ok(index) => &mut target[index],
+                    Err(_) => &mut target[*key],
+                };
+            }
+            target[*path.last().unwrap()] = value;
+            changed
+        };
+        for changed in [
+            broken(&["kind"], "chunk".into(), &hypertable),
+            broken(&["compression_enabled"], false.into(), &hypertable),
+            broken(&["dimensions", "0", "kind"], "range".into(), &hypertable),
+            broken(&["dimensions", "1", "partitions"], 0.into(), &hypertable),
+            broken(&["dimensions", "0", "column"], "".into(), &hypertable),
+            broken(&["compression", "compressed_chunks"], 13.into(), &hypertable),
+            broken(&["jobs", "0", "status"], "a\u{0}b".into(), &hypertable),
+            broken(&["jobs", "0", "extra"], true.into(), &hypertable),
+            broken(&["source"], serde_json::json!({"schema":"public","name":"metrics","kind":"table"}), &hypertable),
+        ] {
+            assert!(parse(&table, &changed).is_none(), "{changed}");
+        }
+        for changed in [
+            broken(&["materialized_only"], serde_json::Value::Null, &aggregate),
+            broken(&["source", "kind"], "view".into(), &aggregate),
+            broken(&["query", "text"], "".into(), &aggregate),
+        ] {
+            assert!(parse(&view, &changed).is_none(), "{changed}");
+        }
+    }
+
     #[test]
     fn sql_server_view_definition_can_be_unavailable() {
         let relation = RemoteRelation { schema: "Sales".into(), name: "OpenOrders".into(), kind: "view".into() };
@@ -295,6 +494,7 @@ mod tests {
             columns_truncated: false,
             constraints_truncated: false,
             indexes_truncated: false,
+            timescale: None,
         };
         assert!(structure.valid_for(Engine::SqlServer, &relation));
         assert!(!structure.is_complete());

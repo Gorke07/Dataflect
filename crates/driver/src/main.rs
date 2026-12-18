@@ -50,6 +50,7 @@ mod sqlserver_select;
 mod ssh;
 mod structure;
 mod tds;
+mod timescale;
 mod tls;
 mod transfer;
 mod values;

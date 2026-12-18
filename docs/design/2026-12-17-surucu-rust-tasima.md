@@ -599,6 +599,17 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   Şema anlık görüntüsü, tamamlama şema listesi ve migration bu adımda değişmedi.
 - **Hypertable görünümü.** Zaman boyutu ve aralığı, chunk sayısı ve boyutları, sıkıştırma durumu ve oranı, retention
   ve sıkıştırma politikaları, arka plan işleri (`timescaledb_information.*`).
+  **Yapıldı:** `relation-structure` yanıtına, yalnız hypertable'lar (tür `table`) ve continuous aggregate'ler
+  (tür `view`) için isteğe bağlı bir `timescale` bölümü eklendi: boyutlar (zaman boyutu ve chunk aralığı, alan boyutu ve
+  bölüm sayısı), chunk sayısı, toplam boyut, sıkıştırma ayarları (`segment_by`, `order_by`), sıkıştırılmış chunk sayısı
+  ve önce/sonra baytları, işler (prosedür, aralık, durum, son çalışma, sonraki başlangıç, hata sayısı, ayarlar).
+  Continuous aggregate için okuduğu hypertable, `materialized_only` ve yazıldığı haliyle sorgusu (`query`; görünümün
+  kendi tanımı yalnız materialization'dan seçiyor) da geliyor. Nesne türleri değişmedi: düzenleme, içe aktarma, veri
+  karşılaştırma ve taşıma yolları `kind == "table"` istiyor ve hypertable onlar için sıradan bir tablo.
+  Her parça kendi savepoint'inde okunuyor; sunucuda olmayan bir görünüm ya da kullanıcının çağıramadığı bir fonksiyon
+  yalnız o parçayı eksik bırakıyor. Uygulamanın bilmediği boyut türleri gönderilmiyor, çünkü uygulama yanıtı katı
+  denetliyor ve geçersiz bir bölüm tüm yapı raporunu reddettirir. Uygulama bu bölümü yapı görünümünde sütunların
+  altında "TimescaleDB" başlığıyla gösteriyor. Uzantı olmayan veritabanlarında yanıt aynı; Go kayıtları değişmedi.
 - **Continuous aggregate'ler** görünüm gibi değil, kendi türüyle listelenmeli; yenileme politikası ve gerçek zamanlı
   toplama durumu gösterilmeli.
 - **Tablo açma.** Hypertable açılırken varsayılan sıralama zaman sütununa göre azalan olmalı (en yeni veri önce),

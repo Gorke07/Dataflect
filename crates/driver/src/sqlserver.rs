@@ -1069,6 +1069,7 @@ pub(crate) async fn relation_structure(source: &Source, object: &crate::browse::
             columns_truncated: columns.truncated,
             constraints_truncated: false,
             indexes_truncated: false,
+            timescale: None,
         };
         arguments.push(("object_id", tds::Param::Int(object_id)));
         if object.kind == "view" {

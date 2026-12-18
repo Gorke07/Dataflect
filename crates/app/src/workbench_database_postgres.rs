@@ -98,6 +98,9 @@ mod status;
 mod structure;
 #[path = "workbench_database_postgres_time_zone.rs"]
 mod time_zone;
+#[cfg(all(test, unix))]
+#[path = "workbench_database_postgres_timescale_tests.rs"]
+mod timescale_tests;
 #[path = "workbench_database_postgres_transfer_jobs_list.rs"]
 mod transfer_jobs_list;
 #[path = "workbench_database_postgres_workspace.rs"]
