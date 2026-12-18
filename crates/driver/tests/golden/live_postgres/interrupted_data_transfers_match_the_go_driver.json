@@ -1,0 +1,18 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"cancelled\"}}\n"
+  },
+  {
+    "code": null,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  }
+]

@@ -1535,4 +1535,35 @@ mod tests {
         assert!(canonical_utc("2024-01-02T03:04:05Z") && canonical_utc("2024-01-02T03:04:05.123456789Z"));
         assert!(!canonical_utc("2024-01-02T03:04:05.10Z") && !canonical_utc("2024-01-02T3:04:05Z") && !canonical_utc("2024-01-02T03:04:05.1234567891Z"));
     }
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "engine": "postgres", "host": "db.example.com", "port": 5433, "database": "app", "user": "reviewer",
+            "password": "secret", "read_only": true,
+            "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        }))
+        .unwrap();
+        let object: Object = serde_json::from_value(serde_json::json!({"schema": "şema", "name": "tablö", "kind": "table"})).unwrap();
+        let input: Input = serde_json::from_value(serde_json::json!({
+            "format": "csv", "contents": "aWQsbmFtZQo=", "environment": "production",
+            "source_types": {"name": "text"}, "mapping": [{"source": "name", "target": "isim"}],
+        }))
+        .unwrap();
+        let columns = [Column {
+            Name: "isim".into(),
+            Type: "text".into(),
+            Nullable: "YES".into(),
+            Default: crate::changes::NullString { String: String::new(), Valid: false },
+            Primary: 0,
+            Generated: false,
+            Identity: false,
+            ComparisonType: "text".into(),
+        }];
+        assert_eq!(
+            digest(&source, &object, &input, "name\nZoë\n".as_bytes(), "identity-1", &columns),
+            "7ad9725c063404bec59e212c7a9112c166ea2164bdade1ef0f8cf5cc6f358729"
+        );
+    }
 }

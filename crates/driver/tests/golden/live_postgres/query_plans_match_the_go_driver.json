@@ -1,0 +1,106 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Index Scan using items_pkey on items  (cost=0.27..8.29 rows=1 width=8)\"}],[{\"kind\":\"text\",\"text\":\"  Index Cond: (id = 7)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=4)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Append  (cost=0.00..1.80 rows=120 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Result  (cost=0.00..0.01 rows=1 width=4)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Sort  (cost=30.41..31.66 rows=500 width=4)\"}],[{\"kind\":\"text\",\"text\":\"  Sort Key: name\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Seq Scan on items  (cost=0.00..8.00 rows=500 width=4)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=4)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=4)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=4)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"LockRows  (cost=0.00..13.00 rows=500 width=14)\"}],[{\"kind\":\"text\",\"text\":\"  -\\u003e  Seq Scan on items  (cost=0.00..8.00 rows=500 width=14)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=64)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  }
+]

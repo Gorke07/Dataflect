@@ -1,0 +1,343 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,small,big,num,f4,f8,flag,note,day,at,zoned,doc,raw,x,u,span,list,addr,cash\n1,-3,<h0>,-12.50,0.<h1>,1e+20,true,'=SUM(A1),2024-02-29,2024-02-29T13:14:15.123456,2024-02-29T13:14:15.5+03:00,\"{\"\"a\"\": \"\"<b>&\"\"}\",\"[1, 2]\",<a>x</a>,a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,1 day 02:00:00,\"{1,NULL,3}\",10.0.0.1/8,\"₺12,50\"\n2,\\N,\\N,NaN,+Inf,-1e-07,false,\"\\Q\"\"line\\r\\nnext\"\"\",infinity,'-infinity,infinity,null,\"\"\"s\"\"\",\\N,\\N,\\N,{},\\N,\"'-₺3,00\"\n3,0,0,100000,-0,1e+21,\\N,\\\\back,-0043-03-15T00:00:00Z,0001-01-01T00:00:00,0001-01-01T01:55:52+01:55,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n4,1,1,-7,\\N,\\N,\\N,\\E,10000-01-01T00:00:00Z,1999-12-31T23:59:59,2000-01-01T02:00:00+02:00,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n5,2,2,0.000,\\N,\\N,\\N,\"' ​-lead, \"\"q\"\"\",1999-01-01,-0043-03-15T12:00:00Z,1900-06-01T13:56:56+01:56,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 5>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,small,big,num,f4,f8,flag,note,day,at,zoned,doc,raw,x,u,span,list,addr,cash\n1,-3,<h0>,-12.50,0.<h1>,1e+20,true,'=SUM(A1),2024-02-29,2024-02-29T13:14:15.123456,2024-02-29T13:14:15.5+03:00,\"{\"\"a\"\": \"\"<b>&\"\"}\",\"[1, 2]\",<a>x</a>,a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,1 day 02:00:00,\"{1,NULL,3}\",10.0.0.1/8,\"₺12,50\"\n3,0,0,100000,-0,1e+21,\\N,\\\\back,-0043-03-15T00:00:00Z,0001-01-01T00:00:00,0001-01-01T01:55:52+01:55,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n4,1,1,-7,\\N,\\N,\\N,\\E,10000-01-01T00:00:00Z,1999-12-31T23:59:59,2000-01-01T02:00:00+02:00,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n5,2,2,0.000,\\N,\\N,\\N,\"' ​-lead, \"\"q\"\"\",1999-01-01,-0043-03-15T12:00:00Z,1900-06-01T13:56:56+01:56,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 4>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,small,big,num,f4,f8,flag,note,day,at,zoned,doc,raw,x,u,span,list,addr,cash\n1,-3,<h0>,-12.50,0.<h1>,1e+20,true,'=SUM(A1),2024-02-29,2024-02-29T13:14:15.123456,2024-02-29T13:14:15.5+03:00,\"{\"\"a\"\": \"\"<b>&\"\"}\",\"[1, 2]\",<a>x</a>,a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,1 day 02:00:00,\"{1,NULL,3}\",10.0.0.1/8,\"₺12,50\"\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"small\":-3,\"big\":<h0>,\"num\":-12.50,\"f4\":0.<h1>,\"f8\":<h2>,\"flag\":true,\"note\":\"=SUM(A1)\",\"day\":\"2024-02-29\",\"at\":\"2024-02-29T13:14:15.123456\",\"zoned\":\"2024-02-29T13:14:15.5+03:00\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"raw\":\"[1, 2]\",\"x\":\"\\u003ca\\u003ex\\u003c/a\\u003e\",\"u\":\"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11\",\"span\":\"1 day 02:00:00\",\"list\":\"{1,NULL,3}\",\"addr\":\"10.0.0.1/8\",\"cash\":\"₺12,50\"}\n\n<end 1>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"b\":{\"$binary\":\"AP8Q\"}}\n{\"id\":2,\"b\":{\"$binary\":\"\"}}\n{\"id\":3,\"b\":null}\n\n<end 3>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1zoned\n2024-02-29T15:44:15.5+05:30\n0001-01-01T05:53:28+05:53\n2000-01-01T05:30:00+05:30\n1900-06-01T17:21:10+05:21\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"zoned\":\"2024-02-29T15:44:15.5+05:30\"}\n{\"zoned\":\"0001-01-01T05:53:28+05:53\"}\n{\"zoned\":\"2000-01-01T05:30:00+05:30\"}\n{\"zoned\":\"1900-06-01T17:21:10+05:21\"}\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1zoned\n2024-02-29T06:44:15.5-03:30\n0000-12-31T20:29:08-03:30\n1999-12-31T20:30:00-03:30\n1900-06-01T08:29:08-03:30\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"zoned\":\"2024-02-29T06:44:15.5-03:30\"}\n{\"zoned\":\"0000-12-31T20:29:08-03:30\"}\n{\"zoned\":\"1999-12-31T20:30:00-03:30\"}\n{\"zoned\":\"1900-06-01T08:29:08-03:30\"}\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1zoned\n2024-02-29T10:14:15.5Z\n0001-01-01T00:00:00Z\n2000-01-01T00:00:00Z\n1900-06-01T12:00:00Z\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"zoned\":\"2024-02-29T10:14:15.5Z\"}\n{\"zoned\":\"0001-01-01T00:00:00Z\"}\n{\"zoned\":\"2000-01-01T00:00:00Z\"}\n{\"zoned\":\"1900-06-01T12:00:00Z\"}\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,small,big,num,f4,f8,flag,note,day,at,zoned,doc,raw,x,u,span,list,addr,cash\n2,\\N,\\N,NaN,+Inf,-1e-07,false,\"\\Q\"\"line\\r\\nnext\"\"\",infinity,'-infinity,infinity,null,\"\"\"s\"\"\",\\N,\\N,\\N,{},\\N,\"'-₺3,00\"\n5,2,2,0.000,\\N,\\N,\\N,\"' ​-lead, \"\"q\"\"\",1999-01-01,-0043-03-15T12:00:00Z,1900-06-01T13:56:56+01:56,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 2>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,small,big,num,f4,f8,flag,note,day,at,zoned,doc,raw,x,u,span,list,addr,cash\n1,-3,<h0>,-12.50,0.<h1>,1e+20,true,'=SUM(A1),2024-02-29,2024-02-29T13:14:15.123456,2024-02-29T13:14:15.5+03:00,\"{\"\"a\"\": \"\"<b>&\"\"}\",\"[1, 2]\",<a>x</a>,a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,1 day 02:00:00,\"{1,NULL,3}\",10.0.0.1/8,\"₺12,50\"\n2,\\N,\\N,NaN,+Inf,-1e-07,false,\"\\Q\"\"line\\r\\nnext\"\"\",infinity,'-infinity,infinity,null,\"\"\"s\"\"\",\\N,\\N,\\N,{},\\N,\"'-₺3,00\"\n3,0,0,100000,-0,1e+21,\\N,\\\\back,-0043-03-15T00:00:00Z,0001-01-01T00:00:00,0001-01-01T01:55:52+01:55,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n4,1,1,-7,\\N,\\N,\\N,\\E,10000-01-01T00:00:00Z,1999-12-31T23:59:59,2000-01-01T02:00:00+02:00,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n5,2,2,0.000,\\N,\\N,\\N,\"' ​-lead, \"\"q\"\"\",1999-01-01,-0043-03-15T12:00:00Z,1900-06-01T13:56:56+01:56,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 5>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,note\n1,'=SUM(A1)\n2,\"\\Q\"\"line\\r\\nnext\"\"\"\n3,\\\\back\n4,\\E\n5,\"' ​-lead, \"\"q\"\"\"\n\n<end 5>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"note\":\"=SUM(A1)\"}\n{\"id\":2,\"note\":\"line\\r\\nnext\"}\n{\"id\":3,\"note\":\"\\\\back\"}\n{\"id\":4,\"note\":\"\"}\n{\"id\":5,\"note\":\" ​-lead, \\\"q\\\"\"}\n\n<end 5>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,num\n1,-12.50\n2,NaN\n3,100000\n4,-7\n5,0.000\n\n<end 5>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1'=name,\" spaced\",dup\n'@a,1,2\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"=name\":\"@a\",\" spaced\":1,\"dup\":2}\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1a,a\n1,2\n\n<end 1>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "sha256": "a6165e4bde6cf0926ddf88d998de5fde8cd50f5225d455a00a445b4186030e90",
+    "len": 588963
+  },
+  {
+    "code": 0,
+    "sha256": "980baa5e5b52e2767faee4b55834dfd91204c1e531b771c3408e8ea1813ee10e",
+    "len": 1188961
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1long,t\n<h3>,tail\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"long\":\"<h3>\",\"t\":\"tail\"}\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1?column?\n\n<end 0>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1\n<end 0>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1n\n42\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"n\":42}\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1t\n'=hi\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"t\":\"=hi\"}\n\n<end 1>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "sha256": "a6165e4bde6cf0926ddf88d998de5fde8cd50f5225d455a00a445b4186030e90",
+    "len": 588963
+  },
+  {
+    "code": 0,
+    "sha256": "980baa5e5b52e2767faee4b55834dfd91204c1e531b771c3408e8ea1813ee10e",
+    "len": 1188961
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,small,big,num,f4,f8,flag,note,day,at,zoned,doc,raw,x,u,span,list,addr,cash\n1,-3,<h0>,-12.50,0.<h1>,1e+20,true,'=SUM(A1),2024-02-29,2024-02-29T13:14:15.123456,2024-02-29T13:14:15.5+03:00,\"{\"\"a\"\": \"\"<b>&\"\"}\",\"[1, 2]\",<a>x</a>,a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,1 day 02:00:00,\"{1,NULL,3}\",10.0.0.1/8,\"₺12,50\"\n2,\\N,\\N,NaN,+Inf,-1e-07,false,\"\\Q\"\"line\\r\\nnext\"\"\",infinity,'-infinity,infinity,null,\"\"\"s\"\"\",\\N,\\N,\\N,{},\\N,\"'-₺3,00\"\n3,0,0,100000,-0,1e+21,\\N,\\\\back,-0043-03-15T00:00:00Z,0001-01-01T00:00:00,0001-01-01T01:55:52+01:55,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n4,1,1,-7,\\N,\\N,\\N,\\E,10000-01-01T00:00:00Z,1999-12-31T23:59:59,2000-01-01T02:00:00+02:00,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n5,2,2,0.000,\\N,\\N,\\N,\"' ​-lead, \"\"q\"\"\",1999-01-01,-0043-03-15T12:00:00Z,1900-06-01T13:56:56+01:56,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 5>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,small,big,num,f4,f8,flag,note,day,at,zoned,doc,raw,x,u,span,list,addr,cash\n1,-3,<h0>,-12.50,0.<h1>,1e+20,true,'=SUM(A1),2024-02-29,2024-02-29T13:14:15.123456,2024-02-29T13:14:15.5+03:00,\"{\"\"a\"\": \"\"<b>&\"\"}\",\"[1, 2]\",<a>x</a>,a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,1 day 02:00:00,\"{1,NULL,3}\",10.0.0.1/8,\"₺12,50\"\n2,\\N,\\N,NaN,+Inf,-1e-07,false,\"\\Q\"\"line\\r\\nnext\"\"\",infinity,'-infinity,infinity,null,\"\"\"s\"\"\",\\N,\\N,\\N,{},\\N,\"'-₺3,00\"\n3,0,0,100000,-0,1e+21,\\N,\\\\back,-0043-03-15T00:00:00Z,0001-01-01T00:00:00,0001-01-01T01:55:52+01:55,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n4,1,1,-7,\\N,\\N,\\N,\\E,10000-01-01T00:00:00Z,1999-12-31T23:59:59,2000-01-01T02:00:00+02:00,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n5,2,2,0.000,\\N,\\N,\\N,\"' ​-lead, \"\"q\"\"\",1999-01-01,-0043-03-15T12:00:00Z,1900-06-01T13:56:56+01:56,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 5>",
+    "rust": {
+      "code": 1,
+      "text": "dataflect-database-driver native-protocol=32\n"
+    },
+    "numbered": 4
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  }
+]

@@ -1707,6 +1707,7 @@ dependencies = [
  "curve25519-dalek",
  "futures-util",
  "libc",
+ "regex",
  "rustls",
  "rustls-native-certs",
  "serde",

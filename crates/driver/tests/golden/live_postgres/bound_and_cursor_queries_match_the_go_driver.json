@@ -1,0 +1,363 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"id\",\"label\",\"price\",\"paid\",\"made\",\"blob\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"},{\"kind\":\"text\",\"text\":\"O'Brien\"},{\"kind\":\"text\",\"text\":\"9.5\"},{\"kind\":\"text\",\"text\":\"true\"},{\"kind\":\"text\",\"text\":\"2024-01-01T03:00:00+03:00\"},{\"kind\":\"blob\",\"text\":\"00\"}],[{\"kind\":\"text\",\"text\":\"2\"},{\"kind\":\"text\",\"text\":\"Ünlü\"},{\"kind\":\"null\",\"text\":\"\"},{\"kind\":\"text\",\"text\":\"false\"},{\"kind\":\"null\",\"text\":\"\"},{\"kind\":\"null\",\"text\":\"\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"int8\",\"float8\",\"bool\",\"?column?\",\"?column?\",\"?column?\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"-<h0>\"},{\"kind\":\"text\",\"text\":\"0.1\"},{\"kind\":\"text\",\"text\":\"true\"},{\"kind\":\"text\",\"text\":\"é\"},{\"kind\":\"null\",\"text\":\"\"},{\"kind\":\"text\",\"text\":\"-<h1>\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"required_parameters\":[\"b\",\"a\"]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"required_parameters\":[\"b\",\"a\"]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"int4\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"12\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=4)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"int8\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"7\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=8)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"float8\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"-0\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=8)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"float8\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1e-320\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=8)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"float8\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1.<h2>+29\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=8)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"?column?\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=32)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"?column?\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=32)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"?column?\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Result  (cost=0.00..0.01 rows=1 width=4)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"search_path\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"\\\"$user\\\", public\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"?column?\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"\\\\x00\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Seq Scan on orders  (cost=0.00..17.38 rows=3 width=32)\"}],[{\"kind\":\"text\",\"text\":\"  Filter: (blob = '\\\\x00'::bytea)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"id\",\"label\",\"price\",\"paid\",\"made\",\"blob\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"},{\"kind\":\"text\",\"text\":\"O'Brien\"},{\"kind\":\"text\",\"text\":\"9.5\"},{\"kind\":\"text\",\"text\":\"true\"},{\"kind\":\"text\",\"text\":\"2024-01-01T03:00:00+03:00\"},{\"kind\":\"blob\",\"text\":\"00\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"QUERY PLAN\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"Seq Scan on orders  (cost=0.00..17.38 rows=3 width=109)\"}],[{\"kind\":\"text\",\"text\":\"  Filter: (id = 1)\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"third\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"é\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":71,\"end\":91}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"first\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":0,\"end\":18}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"first\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":0,\"end\":18}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"required_parameters\":[\"id\"],\"sql_span\":{\"start\":19,\"end\":62}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"label\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"O'Brien\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":19,\"end\":62}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"label\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"O'Brien\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":19,\"end\":62}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"third\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"é\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":71,\"end\":91}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"id\",\"label\",\"price\",\"paid\",\"made\",\"blob\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"},{\"kind\":\"text\",\"text\":\"O'Brien\"},{\"kind\":\"text\",\"text\":\"9.5\"},{\"kind\":\"text\",\"text\":\"true\"},{\"kind\":\"text\",\"text\":\"2024-01-01T03:00:00+03:00\"},{\"kind\":\"blob\",\"text\":\"00\"}],[{\"kind\":\"text\",\"text\":\"2\"},{\"kind\":\"text\",\"text\":\"Ünlü\"},{\"kind\":\"null\",\"text\":\"\"},{\"kind\":\"text\",\"text\":\"false\"},{\"kind\":\"null\",\"text\":\"\"},{\"kind\":\"null\",\"text\":\"\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":10,\"end\":22}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"column1\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":10,\"end\":20}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"search_path\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"\\\"$user\\\", public\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0,\"sql_span\":{\"start\":10,\"end\":26}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n",
+    "rust": {
+      "code": 0,
+      "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Invalid database request.\"}\n"
+    },
+    "numbered": 3
+  }
+]

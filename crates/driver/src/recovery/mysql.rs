@@ -2323,4 +2323,30 @@ mod tests {
         assert!(grants_allowed(&mariadb, account, "maint", "dest"));
         assert!(!grants_allowed(&exact[..2], account, "maint", "dest"));
     }
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let maintenance: Source = serde_json::from_value(serde_json::json!({
+            "engine": "mysql", "host": "db.example.com", "port": 3307, "database": "mysql", "user": "maintainer",
+            "password": "secret", "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+            "client_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIID\n-----END CERTIFICATE-----\n",
+            "mysql_session_time_zone": "+03:00",
+        }))
+        .unwrap();
+        let target = Target {
+            Flavor: "mysql".into(),
+            Version: "8.4.3".into(),
+            Account: "maintainer@%".into(),
+            CaseMode: 0,
+            Hostname: "db-ö1".into(),
+            ServerID: 7,
+            InstanceID: "3e11fa47-71ca-11e1-9e33-c80aa9429562".into(),
+        };
+        let review: Review = serde_json::from_value(serde_json::json!({
+            "destination": "restored", "environment": "production", "bytes": 4096, "objects": 12,
+        }))
+        .unwrap();
+        assert_eq!(restore_digest(&maintenance, &target, &[7; 32], &review), "eb124fd86ceb78d29e20e0c4ff8b9bc849dc72a6aefe3e8893cba733a746d2a0");
+    }
 }

@@ -1,0 +1,74 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`parents` SET `label` = ? WHERE `id` = ? AND `label` \\u003c=\\u003e ?\",\"args\":[\"z\",1,\"a\"],\"guard\":{\"sql\":\"SELECT `id`, `label` FROM `app`.`parents` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"label\":{\"kind\":\"text\",\"text\":\"a\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`parents` SET `code` = ? WHERE `id` = ? AND `code` \\u003c=\\u003e ?\",\"args\":[\"11\",1,\"10\"],\"guard\":{\"sql\":\"SELECT `id`, `code` FROM `app`.`parents` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"code\":{\"kind\":\"text\",\"text\":\"10\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h1>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM `app`.`parents` WHERE `id` = ?\",\"args\":[2],\"guard\":{\"sql\":\"SELECT * FROM `app`.`parents` WHERE `id` = ? FOR UPDATE\",\"args\":[2],\"original\":{\"code\":{\"kind\":\"text\",\"text\":\"20\"},\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"label\":{\"kind\":\"text\",\"text\":\"b\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h2>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM `app`.`kids` WHERE `id` = ?\",\"args\":[2],\"guard\":{\"sql\":\"SELECT * FROM `app`.`kids` WHERE `id` = ? FOR UPDATE\",\"args\":[2],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"parent_code\":{\"kind\":\"null\",\"text\":\"\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h3>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `name` = ? WHERE `id` = ? AND `name` \\u003c=\\u003e ?\",\"args\":[\"z\",1,\"a\"],\"guard\":{\"sql\":\"SELECT `id`, `name` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"a\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h4>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"app\",\"name\":\"parents\",\"kind\":\"table\"},\"digest\":\"<h5>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"app\",\"name\":\"parents\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"app\",\"name\":\"parents\",\"kind\":\"table\"},\"digest\":\"<h6>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"app\",\"name\":\"kids\",\"kind\":\"table\"},\"digest\":\"<h7>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"app\",\"name\":\"kids\",\"kind\":\"table\"},\"digest\":\"<h8>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"app\",\"name\":\"kids\",\"kind\":\"table\"},\"rows\":1}}\n"
+  }
+]

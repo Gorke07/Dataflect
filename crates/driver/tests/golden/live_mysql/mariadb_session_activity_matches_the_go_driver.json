@@ -1,0 +1,14 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"Session ID\",\"State\",\"State age (s)\",\"Wait / stage\"],\"hidden_columns\":0,\"more_rows\":false,\"rows\":[]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"Session ID\",\"State\",\"State age (s)\",\"Wait / stage\"],\"hidden_columns\":0,\"more_rows\":false,\"rows\":[[{\"kind\":\"text\",\"text\":\"<n>\"},{\"kind\":\"text\",\"text\":\"Query\"},{\"kind\":\"text\",\"text\":\"<n>\"},{\"kind\":\"text\",\"text\":\"User sleep\"}]]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"Session ID\",\"State\",\"State age (s)\",\"Wait / stage\"],\"hidden_columns\":0,\"more_rows\":false,\"rows\":[[{\"kind\":\"text\",\"text\":\"<n>\"},{\"kind\":\"text\",\"text\":\"Query\"},{\"kind\":\"text\",\"text\":\"<n>\"},{\"kind\":\"text\",\"text\":\"User sleep\"}]]}}\n"
+  }
+]

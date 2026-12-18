@@ -1,0 +1,536 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Column \\\"name\\\" requires a value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"note\\\" = CAST($1::text AS character varying) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"note\\\" IS NOT DISTINCT FROM CAST($3::text AS character varying)\",\"args\":[\"x\",\"2\",null],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"note\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"2\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"note\":{\"kind\":\"null\",\"text\":\"\"}}}}],\"change_digest\":\"<h1>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"items\\\" (\\\"id\\\", \\\"name\\\", \\\"note\\\", \\\"doc\\\") VALUES (CAST($1::text AS integer), CAST($2::text AS text), CAST($3::text AS character varying), CAST($4::text AS jsonb))\",\"args\":[\"9\",\"nine\",null,\"{}\"]}],\"change_digest\":\"<h2>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Omit generated column \\\"doubled\\\" to use its database value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"An insert contains an unknown column.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Column \\\"id\\\": A primary key value is missing or NULL.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Column \\\"name\\\" requires a value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"counters\\\" DEFAULT VALUES\",\"args\":[]}],\"change_digest\":\"<h3>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer)\",\"args\":[\"1\"],\"guard\":{\"sql\":\"SELECT * FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"amount\":{\"kind\":\"text\",\"text\":\"1.50\"},\"at\":{\"kind\":\"text\",\"text\":\"2024-01-02T03:04:05Z\"},\"code\":{\"kind\":\"text\",\"text\":\"10\"},\"day\":{\"kind\":\"text\",\"text\":\"2024-01-02T00:00:00Z\"},\"doc\":{\"kind\":\"text\",\"text\":\"{\\\"a\\\": 1}\"},\"doubled\":{\"kind\":\"text\",\"text\":\"2\"},\"flag\":{\"kind\":\"text\",\"text\":\"true\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"},\"note\":{\"kind\":\"text\",\"text\":\"a\"},\"ratio\":{\"kind\":\"text\",\"text\":\"1.5\"},\"raw\":{\"kind\":\"null\",\"text\":\"\"}}}}],\"change_digest\":\"<h4>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Deleting a row requires every column from the loaded row.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A staged delete overlaps another staged edit for the same primary key. Remove the conflicting edit and review again.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A cell is updated more than once in this batch. Keep one update for that cell and review again.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Select a writable non-key column.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Select a writable non-key column.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Select a writable non-key column.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Column \\\"name\\\" requires a value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The edit value is over 1,024 bytes.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Use UTF-8 values without NUL bytes.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Binary and truncated values cannot be edited.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Column \\\"name\\\" requires a value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Binary and truncated values cannot be edited.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose insert, delete or update for each staged row.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose a table and stage between one and 50 edits.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose a table and stage between one and 50 edits.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"pairs\\\" SET \\\"value\\\" = CAST($1::text AS text) WHERE \\\"left_id\\\" = CAST($2::text AS integer) AND \\\"right_id\\\" = CAST($3::text AS text) AND \\\"value\\\" IS NOT DISTINCT FROM CAST($4::text AS text)\",\"args\":[\"changed\",\"1\",\"x\",\"first\"],\"guard\":{\"sql\":\"SELECT \\\"left_id\\\", \\\"right_id\\\", \\\"value\\\" FROM \\\"public\\\".\\\"pairs\\\" WHERE \\\"left_id\\\" = CAST($1::text AS integer) AND \\\"right_id\\\" = CAST($2::text AS text) FOR UPDATE\",\"args\":[\"1\",\"x\"],\"original\":{\"left_id\":{\"kind\":\"text\",\"text\":\"1\"},\"right_id\":{\"kind\":\"text\",\"text\":\"x\"},\"value\":{\"kind\":\"text\",\"text\":\"first\"}}}}],\"change_digest\":\"<h5>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"This table needs a primary key before cells can be edited.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"This table needs a primary key before a row can be deleted.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose a writable database table for staged changes.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose a writable database table for staged changes.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose a table and stage between one and 50 edits.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose a writable database table for staged changes.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"note\\\" = CAST($1::text AS character varying) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"note\\\" IS NOT DISTINCT FROM CAST($3::text AS character varying)\",\"args\":[\"b\",\"2\",null],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"note\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"2\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"note\":{\"kind\":\"null\",\"text\":\"\"}}}},{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"uno\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h6>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"x\",\"1\",\"uno\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"uno\"}}}}],\"change_digest\":\"<h7>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A row changed since it was loaded. The transaction was rolled back.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"note\\\" = CAST($1::text AS character varying) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"note\\\" IS NOT DISTINCT FROM CAST($3::text AS character varying)\",\"args\":[\"toolong\",\"1\",\"a\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"note\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"note\":{\"kind\":\"text\",\"text\":\"a\"}}}}],\"change_digest\":\"<h8>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"ERROR: value too long for type character varying(5) (SQLSTATE 22001)\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"amount\\\" = CAST($1::text AS numeric) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"amount\\\" IS NOT DISTINCT FROM CAST($3::text AS numeric)\",\"args\":[\"abc\",\"1\",\"1.50\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"amount\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"amount\":{\"kind\":\"text\",\"text\":\"1.50\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h9>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"ERROR: invalid input syntax for type numeric: \\\"abc\\\" (SQLSTATE 22P02)\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"code\\\" = CAST($1::text AS integer) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"code\\\" IS NOT DISTINCT FROM CAST($3::text AS integer)\",\"args\":[\"20\",\"1\",\"10\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"code\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"code\":{\"kind\":\"text\",\"text\":\"10\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h10>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"change_outcome_unknown\":true,\"error\":\"The database did not confirm commit: ERROR: duplicate key value violates unique constraint \\\"items_code_key\\\" (SQLSTATE 23505)\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"at\\\" = CAST($1::text AS timestamp with time zone) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"at\\\" IS NOT DISTINCT FROM CAST($3::text AS timestamp with time zone)\",\"args\":[\"2030-01-01 00:00:00+00\",\"1\",\"2024-01-02T03:04:05Z\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"at\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"at\":{\"kind\":\"text\",\"text\":\"2024-01-02T03:04:05Z\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h11>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"day\\\" = CAST($1::text AS date) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"day\\\" IS NOT DISTINCT FROM CAST($3::text AS date)\",\"args\":[\"2001-02-03\",\"3\",\"1999-12-31T00:00:00Z\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"day\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"3\"],\"original\":{\"day\":{\"kind\":\"text\",\"text\":\"1999-12-31T00:00:00Z\"},\"id\":{\"kind\":\"text\",\"text\":\"3\"}}}}],\"change_digest\":\"<h12>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"ratio\\\" = CAST($1::text AS double precision) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"ratio\\\" IS NOT DISTINCT FROM CAST($3::text AS double precision)\",\"args\":[\"2.75\",\"3\",\"0.25\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"ratio\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"3\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"3\"},\"ratio\":{\"kind\":\"text\",\"text\":\"0.25\"}}}}],\"change_digest\":\"<h13>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"doc\\\" = CAST($1::text AS jsonb) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"doc\\\" IS NOT DISTINCT FROM CAST($3::text AS jsonb)\",\"args\":[\"{\\\"b\\\": [true]}\",\"1\",\"{\\\"a\\\": 1}\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"doc\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"doc\":{\"kind\":\"text\",\"text\":\"{\\\"a\\\": 1}\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h14>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"items\\\" (\\\"id\\\", \\\"name\\\", \\\"note\\\", \\\"doc\\\") VALUES (CAST($1::text AS integer), CAST($2::text AS text), CAST($3::text AS character varying), CAST($4::text AS jsonb))\",\"args\":[\"9\",\"nine\",null,\"{}\"]}],\"change_digest\":\"<h2>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"items\\\" (\\\"id\\\", \\\"name\\\") VALUES (CAST($1::text AS integer), CAST($2::text AS text))\",\"args\":[\"1\",\"dup\"]}],\"change_digest\":\"<h15>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"ERROR: duplicate key value violates unique constraint \\\"items_pkey\\\" (SQLSTATE 23505)\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer)\",\"args\":[\"1\"],\"guard\":{\"sql\":\"SELECT * FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"amount\":{\"kind\":\"text\",\"text\":\"1.50\"},\"at\":{\"kind\":\"text\",\"text\":\"2024-01-02T03:04:05Z\"},\"code\":{\"kind\":\"text\",\"text\":\"10\"},\"day\":{\"kind\":\"text\",\"text\":\"2024-01-02T00:00:00Z\"},\"doc\":{\"kind\":\"text\",\"text\":\"{\\\"a\\\": 1}\"},\"doubled\":{\"kind\":\"text\",\"text\":\"2\"},\"flag\":{\"kind\":\"text\",\"text\":\"true\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"},\"note\":{\"kind\":\"text\",\"text\":\"a\"},\"ratio\":{\"kind\":\"text\",\"text\":\"1.5\"},\"raw\":{\"kind\":\"null\",\"text\":\"\"}}}}],\"change_digest\":\"<h4>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"counters\\\" DEFAULT VALUES\",\"args\":[]}],\"change_digest\":\"<h3>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"pairs\\\" SET \\\"value\\\" = CAST($1::text AS text) WHERE \\\"left_id\\\" = CAST($2::text AS integer) AND \\\"right_id\\\" = CAST($3::text AS text) AND \\\"value\\\" IS NOT DISTINCT FROM CAST($4::text AS text)\",\"args\":[\"changed\",\"1\",\"x\",\"first\"],\"guard\":{\"sql\":\"SELECT \\\"left_id\\\", \\\"right_id\\\", \\\"value\\\" FROM \\\"public\\\".\\\"pairs\\\" WHERE \\\"left_id\\\" = CAST($1::text AS integer) AND \\\"right_id\\\" = CAST($2::text AS text) FOR UPDATE\",\"args\":[\"1\",\"x\"],\"original\":{\"left_id\":{\"kind\":\"text\",\"text\":\"1\"},\"right_id\":{\"kind\":\"text\",\"text\":\"x\"},\"value\":{\"kind\":\"text\",\"text\":\"first\"}}}}],\"change_digest\":\"<h5>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"pairs\\\" SET \\\"value\\\" = CAST($1::text AS text) WHERE \\\"left_id\\\" = CAST($2::text AS integer) AND \\\"right_id\\\" = CAST($3::text AS text) AND \\\"value\\\" IS NOT DISTINCT FROM CAST($4::text AS text)\",\"args\":[\"changed\",\"1\",\"y\",\"first\"],\"guard\":{\"sql\":\"SELECT \\\"left_id\\\", \\\"right_id\\\", \\\"value\\\" FROM \\\"public\\\".\\\"pairs\\\" WHERE \\\"left_id\\\" = CAST($1::text AS integer) AND \\\"right_id\\\" = CAST($2::text AS text) FOR UPDATE\",\"args\":[\"1\",\"y\"],\"original\":{\"left_id\":{\"kind\":\"text\",\"text\":\"1\"},\"right_id\":{\"kind\":\"text\",\"text\":\"y\"},\"value\":{\"kind\":\"text\",\"text\":\"first\"}}}}],\"change_digest\":\"<h16>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A row changed since it was loaded. The transaction was rolled back.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The staged plan changed after review. Review it again before applying.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The staged plan changed after review. Review it again before applying.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h17>\"}\n",
+    "rust": {
+      "code": 0,
+      "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Invalid database request.\"}\n"
+    },
+    "numbered": 18
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n",
+    "rust": {
+      "code": 0,
+      "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Invalid database request.\"}\n"
+    },
+    "numbered": 18
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"parents\\\" SET \\\"label\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"label\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"changed\",\"1\",\"a\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"label\\\" FROM \\\"public\\\".\\\"parents\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"label\":{\"kind\":\"text\",\"text\":\"a\"}}}}],\"change_digest\":\"<h18>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"parents\\\" SET \\\"code\\\" = CAST($1::text AS integer) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"code\\\" IS NOT DISTINCT FROM CAST($3::text AS integer)\",\"args\":[\"11\",\"1\",\"10\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"code\\\" FROM \\\"public\\\".\\\"parents\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"code\":{\"kind\":\"text\",\"text\":\"10\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h19>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM \\\"public\\\".\\\"parents\\\" WHERE \\\"id\\\" = CAST($1::text AS integer)\",\"args\":[\"2\"],\"guard\":{\"sql\":\"SELECT * FROM \\\"public\\\".\\\"parents\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"2\"],\"original\":{\"code\":{\"kind\":\"text\",\"text\":\"20\"},\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"label\":{\"kind\":\"text\",\"text\":\"b\"}}}}],\"change_digest\":\"<h20>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"parents\\\" (\\\"id\\\", \\\"code\\\") VALUES (CAST($1::text AS integer), CAST($2::text AS integer))\",\"args\":[\"3\",\"30\"]}],\"change_digest\":\"<h21>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"ONE\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"note\\\" = CAST($1::text AS character varying) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"note\\\" IS NOT DISTINCT FROM CAST($3::text AS character varying)\",\"args\":[\"b\",\"2\",null],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"note\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"2\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"note\":{\"kind\":\"null\",\"text\":\"\"}}}},{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"uno\",\"1\",\"one\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"}}}}],\"change_digest\":\"<h6>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"name\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"name\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"x\",\"1\",\"uno\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"name\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"uno\"}}}}],\"change_digest\":\"<h7>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"note\\\" = CAST($1::text AS character varying) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"note\\\" IS NOT DISTINCT FROM CAST($3::text AS character varying)\",\"args\":[\"toolong\",\"1\",\"a\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"note\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"note\":{\"kind\":\"text\",\"text\":\"a\"}}}}],\"change_digest\":\"<h8>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"amount\\\" = CAST($1::text AS numeric) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"amount\\\" IS NOT DISTINCT FROM CAST($3::text AS numeric)\",\"args\":[\"abc\",\"1\",\"1.50\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"amount\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"amount\":{\"kind\":\"text\",\"text\":\"1.50\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h9>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"code\\\" = CAST($1::text AS integer) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"code\\\" IS NOT DISTINCT FROM CAST($3::text AS integer)\",\"args\":[\"20\",\"1\",\"10\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"code\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"code\":{\"kind\":\"text\",\"text\":\"10\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h10>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"at\\\" = CAST($1::text AS timestamp with time zone) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"at\\\" IS NOT DISTINCT FROM CAST($3::text AS timestamp with time zone)\",\"args\":[\"2030-01-01 00:00:00+00\",\"1\",\"2024-01-02T03:04:05Z\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"at\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"at\":{\"kind\":\"text\",\"text\":\"2024-01-02T03:04:05Z\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h11>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"day\\\" = CAST($1::text AS date) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"day\\\" IS NOT DISTINCT FROM CAST($3::text AS date)\",\"args\":[\"2001-02-03\",\"3\",\"1999-12-31T00:00:00Z\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"day\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"3\"],\"original\":{\"day\":{\"kind\":\"text\",\"text\":\"1999-12-31T00:00:00Z\"},\"id\":{\"kind\":\"text\",\"text\":\"3\"}}}}],\"change_digest\":\"<h12>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"ratio\\\" = CAST($1::text AS double precision) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"ratio\\\" IS NOT DISTINCT FROM CAST($3::text AS double precision)\",\"args\":[\"2.75\",\"3\",\"0.25\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"ratio\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"3\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"3\"},\"ratio\":{\"kind\":\"text\",\"text\":\"0.25\"}}}}],\"change_digest\":\"<h13>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"items\\\" SET \\\"doc\\\" = CAST($1::text AS jsonb) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"doc\\\" IS NOT DISTINCT FROM CAST($3::text AS jsonb)\",\"args\":[\"{\\\"b\\\": [true]}\",\"1\",\"{\\\"a\\\": 1}\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"doc\\\" FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"doc\":{\"kind\":\"text\",\"text\":\"{\\\"a\\\": 1}\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h14>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"items\\\" (\\\"id\\\", \\\"name\\\", \\\"note\\\", \\\"doc\\\") VALUES (CAST($1::text AS integer), CAST($2::text AS text), CAST($3::text AS character varying), CAST($4::text AS jsonb))\",\"args\":[\"9\",\"nine\",null,\"{}\"]}],\"change_digest\":\"<h2>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"items\\\" (\\\"id\\\", \\\"name\\\") VALUES (CAST($1::text AS integer), CAST($2::text AS text))\",\"args\":[\"1\",\"dup\"]}],\"change_digest\":\"<h15>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"ERROR: duplicate key value violates unique constraint \\\"items_pkey\\\" (SQLSTATE 23505)\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer)\",\"args\":[\"1\"],\"guard\":{\"sql\":\"SELECT * FROM \\\"public\\\".\\\"items\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"amount\":{\"kind\":\"text\",\"text\":\"1.50\"},\"at\":{\"kind\":\"text\",\"text\":\"2024-01-02T03:04:05Z\"},\"code\":{\"kind\":\"text\",\"text\":\"10\"},\"day\":{\"kind\":\"text\",\"text\":\"2024-01-02T00:00:00Z\"},\"doc\":{\"kind\":\"text\",\"text\":\"{\\\"a\\\": 1}\"},\"doubled\":{\"kind\":\"text\",\"text\":\"2\"},\"flag\":{\"kind\":\"text\",\"text\":\"true\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"one\"},\"note\":{\"kind\":\"text\",\"text\":\"a\"},\"ratio\":{\"kind\":\"text\",\"text\":\"1.5\"},\"raw\":{\"kind\":\"null\",\"text\":\"\"}}}}],\"change_digest\":\"<h4>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"counters\\\" DEFAULT VALUES\",\"args\":[]}],\"change_digest\":\"<h3>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"pairs\\\" SET \\\"value\\\" = CAST($1::text AS text) WHERE \\\"left_id\\\" = CAST($2::text AS integer) AND \\\"right_id\\\" = CAST($3::text AS text) AND \\\"value\\\" IS NOT DISTINCT FROM CAST($4::text AS text)\",\"args\":[\"changed\",\"1\",\"x\",\"first\"],\"guard\":{\"sql\":\"SELECT \\\"left_id\\\", \\\"right_id\\\", \\\"value\\\" FROM \\\"public\\\".\\\"pairs\\\" WHERE \\\"left_id\\\" = CAST($1::text AS integer) AND \\\"right_id\\\" = CAST($2::text AS text) FOR UPDATE\",\"args\":[\"1\",\"x\"],\"original\":{\"left_id\":{\"kind\":\"text\",\"text\":\"1\"},\"right_id\":{\"kind\":\"text\",\"text\":\"x\"},\"value\":{\"kind\":\"text\",\"text\":\"first\"}}}}],\"change_digest\":\"<h5>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"pairs\\\" SET \\\"value\\\" = CAST($1::text AS text) WHERE \\\"left_id\\\" = CAST($2::text AS integer) AND \\\"right_id\\\" = CAST($3::text AS text) AND \\\"value\\\" IS NOT DISTINCT FROM CAST($4::text AS text)\",\"args\":[\"changed\",\"1\",\"y\",\"first\"],\"guard\":{\"sql\":\"SELECT \\\"left_id\\\", \\\"right_id\\\", \\\"value\\\" FROM \\\"public\\\".\\\"pairs\\\" WHERE \\\"left_id\\\" = CAST($1::text AS integer) AND \\\"right_id\\\" = CAST($2::text AS text) FOR UPDATE\",\"args\":[\"1\",\"y\"],\"original\":{\"left_id\":{\"kind\":\"text\",\"text\":\"1\"},\"right_id\":{\"kind\":\"text\",\"text\":\"y\"},\"value\":{\"kind\":\"text\",\"text\":\"first\"}}}}],\"change_digest\":\"<h16>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A row changed since it was loaded. The transaction was rolled back.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"parents\\\" SET \\\"label\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"label\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"changed\",\"1\",\"a\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"label\\\" FROM \\\"public\\\".\\\"parents\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"label\":{\"kind\":\"text\",\"text\":\"a\"}}}}],\"change_digest\":\"<h18>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"parents\\\" SET \\\"code\\\" = CAST($1::text AS integer) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"code\\\" IS NOT DISTINCT FROM CAST($3::text AS integer)\",\"args\":[\"11\",\"1\",\"10\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"code\\\" FROM \\\"public\\\".\\\"parents\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"code\":{\"kind\":\"text\",\"text\":\"10\"},\"id\":{\"kind\":\"text\",\"text\":\"1\"}}}}],\"change_digest\":\"<h19>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM \\\"public\\\".\\\"parents\\\" WHERE \\\"id\\\" = CAST($1::text AS integer)\",\"args\":[\"2\"],\"guard\":{\"sql\":\"SELECT * FROM \\\"public\\\".\\\"parents\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"2\"],\"original\":{\"code\":{\"kind\":\"text\",\"text\":\"20\"},\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"label\":{\"kind\":\"text\",\"text\":\"b\"}}}}],\"change_digest\":\"<h20>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"parents\\\" (\\\"id\\\", \\\"code\\\") VALUES (CAST($1::text AS integer), CAST($2::text AS integer))\",\"args\":[\"3\",\"30\"]}],\"change_digest\":\"<h21>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  }
+]

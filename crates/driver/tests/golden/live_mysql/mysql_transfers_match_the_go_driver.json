@@ -1,0 +1,134 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":3,\"statements\":[\"UPDATE `app`.`dst` SET `name`=?,`price`=?,`f`=?,`d`=?,`b`=?,`u`=?,`bin`=?,`at`=?,`doc`=? WHERE `id`=?\",\"INSERT INTO `app`.`dst` (`id`,`name`,`price`,`f`,`d`,`b`,`u`,`bin`,`at`,`doc`) VALUES (?,?,?,?,?,?,?,?,?,?)\",\"DELETE FROM `app`.`dst` WHERE `id`=?\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":2,\"statements\":[\"UPDATE `app`.`dst` SET `name`=?,`price`=?,`f`=?,`d`=?,`b`=?,`u`=?,`bin`=?,`at`=?,`doc`=? WHERE `id`=?\",\"INSERT INTO `app`.`dst` (`id`,`name`,`price`,`f`,`d`,`b`,`u`,`bin`,`at`,`doc`) VALUES (?,?,?,?,?,?,?,?,?,?)\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":2,\"statements\":[\"UPDATE `app`.`udst` SET `v`=? WHERE `id`=?\",\"INSERT INTO `app`.`udst` (`id`,`v`) VALUES (?,?)\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"incompatible\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":1,\"statements\":[\"INSERT INTO `app`.`indexed` (`id`,`name`,`price`,`f`,`d`,`b`,`u`,`bin`,`at`,`doc`) VALUES (?,?,?,?,?,?,?,?,?,?)\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":1,\"statements\":[\"DELETE FROM `app`.`parent` WHERE `id`=?\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"source_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":3}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":2}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":2}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"incompatible\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"delete_dependencies\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"source_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"delete_verification\"}}\n"
+  }
+]

@@ -1,5 +1,4 @@
-//! Differential tests without a server: the same invocation sent to the Rust driver and to the Go build must give
-//! the same stdout and exit status.
+//! Tests without a server: each invocation must give the stdout and exit status the Go build gave (`tests/golden`).
 
 mod common;
 
@@ -7,6 +6,7 @@ use common::same;
 
 #[test]
 fn capabilities_match() {
+    let _replies = common::replies();
     same(&["--capabilities"], b"", true);
     same(&["--capabilities", "extra"], b"", true);
     same(&["--capabilities=1"], b"", true);
@@ -14,6 +14,7 @@ fn capabilities_match() {
 
 #[test]
 fn malformed_invocations_match() {
+    let _replies = common::replies();
     same(&[], b"", false);
     same(&["--native-protocol=31", "objects"], b"{}", false);
     same(&["--native-protocol=32", "Objects"], b"{}", false);
@@ -22,6 +23,7 @@ fn malformed_invocations_match() {
 
 #[test]
 fn invalid_requests_match() {
+    let _replies = common::replies();
     for operation in ["objects", "query", "verify-profile", "native-sql-write", "native-data-transfer", "native-import-preview"] {
         same(&["--native-protocol=32", operation], b"not json", false);
         same(&["--native-protocol=32", operation], b"{\"operation\":\"other\"}", false);
@@ -30,6 +32,7 @@ fn invalid_requests_match() {
 
 #[test]
 fn profile_checks_that_fail_before_connecting_match() {
+    let _replies = common::replies();
     let source = r#""engine":"postgres","host":"db.example","port":5432,"database":"app","user":"u","password":"p","read_only":true"#;
     for edit in [
         // Incomplete settings and hosts that are not a single server.
@@ -66,7 +69,7 @@ fn profile_request(port: u16) -> Vec<u8> {
 
 /// The same reply within about the same time: a limit that differs by seconds is a different behaviour.
 fn same_in_time(stdin: &[u8], sigterm_after: Option<std::time::Duration>) -> Option<common::Outcome> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let args = ["--native-protocol=32", "verify-profile"];
     let (want, go_time) = common::run_timed(&go, &args, stdin, false, sigterm_after, &[]);
     let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, stdin, true, sigterm_after, &[]);
@@ -77,6 +80,7 @@ fn same_in_time(stdin: &[u8], sigterm_after: Option<std::time::Duration>) -> Opt
 
 #[test]
 fn a_server_that_never_answers_times_out_as_in_go() {
+    let _replies = common::replies();
     let (_listener, port) = silent_server();
     if let Some(outcome) = same_in_time(&profile_request(port), None) {
         assert!(outcome.stdout.ends_with("{\"native_read_issue\":{\"code\":\"timeout\"}}\n"), "{outcome:?}");
@@ -85,6 +89,7 @@ fn a_server_that_never_answers_times_out_as_in_go() {
 
 #[test]
 fn sigterm_cancels_a_profile_check_as_in_go() {
+    let _replies = common::replies();
     let (_listener, port) = silent_server();
     if let Some(outcome) = same_in_time(&profile_request(port), Some(std::time::Duration::from_millis(700))) {
         assert!(outcome.stdout.ends_with("{\"native_read_issue\":{\"code\":\"cancelled\"}}\n"), "{outcome:?}");
@@ -92,12 +97,11 @@ fn sigterm_cancels_a_profile_check_as_in_go() {
 }
 
 #[test]
-fn sigterm_reaches_the_go_build_after_a_handover() {
-    // A MySQL check is not answered in Rust yet: the Rust driver hands it over after its banner and must pass the
-    // signal on.
+fn sigterm_cancels_a_mysql_profile_check_as_in_go() {
+    let _replies = common::replies();
     let (_listener, port) = silent_server();
     let request = String::from_utf8(profile_request(port)).unwrap().replace("postgres", "mysql");
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let args = ["--native-protocol=32", "verify-profile"];
     let delay = Some(std::time::Duration::from_millis(700));
     let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &[]);

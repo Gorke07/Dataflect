@@ -1,0 +1,62 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"profile_verified\":true}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"current_user\",\"?column?\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"certuser\"},{\"kind\":\"text\",\"text\":\"42\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"permission_denied\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"profile_verified\":true}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"authentication_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  }
+]

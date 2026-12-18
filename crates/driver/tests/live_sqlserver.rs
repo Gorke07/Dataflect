@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{certificates, go_driver, run, run_timed, rust_driver};
+use common::{certificates, reference, run, run_timed, rust_driver};
 
 const IMAGE: &str = "mcr.microsoft.com/mssql/server:2022-latest";
 const SA_PASSWORD: &str = "Dataflect-Test-1";
@@ -203,7 +203,7 @@ fn mask_digits(text: &str, marker: &str) -> String {
 /// Asserts both drivers give the same reply to `body`, the Rust one without the Go build when `answer_here`, and
 /// returns it.
 fn compare(operation: &str, body: &[u8], answer_here: bool) -> Option<String> {
-    let go = go_driver()?;
+    let go = reference();
     let args = ["--native-protocol=32", operation];
     let want = run(&go, &args, body, false);
     let have = run(&rust_driver(), &args, body, answer_here);
@@ -421,10 +421,8 @@ EXEC(@statement);
 
 #[test]
 fn sqlserver_reads_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(server) = Server::start() else { return };
-    if go_driver().is_none() {
-        return;
-    }
     server.exec("master", FIXTURE);
     server.exec("app", APP_FIXTURE);
     server.exec("app", BROWSE_FIXTURE);
@@ -764,7 +762,7 @@ fn deframe(raw: &[u8]) -> Option<(Vec<u8>, u32)> {
 fn exports_match(server: &Server) {
     let ca = server.ca("ca");
     let port = server.port;
-    let go = go_driver().unwrap();
+    let go = reference();
     let export = |operation: &str, edit: &dyn Fn(&mut serde_json::Value)| -> (bool, String) {
         let body = request(operation, port, &ca, edit);
         let args = ["--native-protocol=32", operation];
@@ -1206,7 +1204,7 @@ fn connections_match(server: &Server) {
         let silent = fake_server(Some(Vec::new()));
         let body = request(operation, silent, &ca, |_| {});
         let args = ["--native-protocol=32", operation];
-        let go = go_driver().unwrap();
+        let go = reference();
         let (want, _) = run_timed(&go, &args, &body, false, Some(Duration::from_millis(500)), &[]);
         let (have, elapsed) = run_timed(&rust_driver(), &args, &body, true, Some(Duration::from_millis(500)), &[]);
         assert_eq!(have, want);

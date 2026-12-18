@@ -1,0 +1,6 @@
+[
+  {
+    "code": 0,
+    "text": "{\"version\":1,\"engine\":\"postgres\",\"tool_version\":\"18.7\",\"dump_sha256\":\"<h0>\",\"restore_sha256\":\"<h1>\"}\n"
+  }
+]

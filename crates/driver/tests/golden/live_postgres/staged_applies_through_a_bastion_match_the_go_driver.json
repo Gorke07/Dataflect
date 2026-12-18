@@ -1,0 +1,26 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"committing\\\" SET \\\"value\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"value\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"b\",\"1\",\"a\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"value\\\" FROM \\\"public\\\".\\\"committing\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"value\":{\"kind\":\"text\",\"text\":\"a\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"slow\\\" SET \\\"value\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"value\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"b\",\"1\",\"a\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"value\\\" FROM \\\"public\\\".\\\"slow\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"value\":{\"kind\":\"text\",\"text\":\"a\"}}}}],\"change_digest\":\"<h1>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"context canceled\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"committing\\\" SET \\\"value\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"value\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"b\",\"1\",\"a\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"value\\\" FROM \\\"public\\\".\\\"committing\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"value\":{\"kind\":\"text\",\"text\":\"a\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"change_outcome_unknown\":true,\"error\":\"The database did not confirm commit: context canceled\"}\n"
+  }
+]

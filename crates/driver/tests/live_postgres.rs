@@ -127,6 +127,7 @@ fn verify(source: serde_json::Value) -> Option<String> {
 
 #[test]
 fn profile_verification_matches_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     let source = |edit: Edit| {
         let mut source = serde_json::json!({
@@ -174,6 +175,7 @@ fn profile_verification_matches_the_go_driver() {
 
 #[test]
 fn a_server_without_tls_matches_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start_with_ssl(false) else { return };
     let source = serde_json::json!({
         "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
@@ -272,7 +274,7 @@ fn query_in(cluster: &Cluster, database: &str, sql: &str, env: &[(&str, &str)]) 
 
 /// [`query`] for `operation`, `query` or `explain`.
 fn sql_operation(cluster: &Cluster, operation: &str, database: &str, sql: &str, env: &[(&str, &str)]) -> Option<String> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let request = serde_json::json!({
         "operation": operation,
         "source": {
@@ -297,6 +299,7 @@ fn issue(code: &str) -> String {
 
 #[test]
 fn query_previews_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     cluster.psql("CREATE ROLE reader LOGIN PASSWORD 'secret'");
     cluster.psql("CREATE TABLE public.secret (a int)");
@@ -356,6 +359,7 @@ fn query_previews_match_the_go_driver() {
 
 #[test]
 fn query_values_follow_the_go_driver_under_other_session_styles() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     cluster.psql("ALTER DATABASE app SET datestyle = 'SQL, DMY'");
     cluster.psql("ALTER DATABASE app SET intervalstyle = 'iso_8601'");
@@ -370,8 +374,9 @@ fn query_values_follow_the_go_driver_under_other_session_styles() {
 
 #[test]
 fn sigterm_cancels_a_query_on_the_server_as_in_go() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let request = serde_json::json!({"operation": "query", "source": {
         "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
         "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
@@ -391,6 +396,7 @@ fn sigterm_cancels_a_query_on_the_server_as_in_go() {
 
 #[test]
 fn user_defined_types_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in [
         "CREATE TYPE mood AS ENUM ('sad', 'happy')",
@@ -414,6 +420,7 @@ fn user_defined_types_match_the_go_driver() {
 
 #[test]
 fn timestamps_follow_the_local_zone_as_in_go() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     let stamps = VALUES.iter().filter(|value| value.contains("timestamp")).copied().collect::<Vec<_>>().join(", ");
     // Zones with daylight saving time and a half-hour offset, around their changes and far from now.
@@ -428,6 +435,7 @@ fn timestamps_follow_the_local_zone_as_in_go() {
 
 #[test]
 fn sql_with_a_nul_byte_matches_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     query(&cluster, "app", "SELECT 1\0");
 }
@@ -437,8 +445,8 @@ fn sql_with_a_nul_byte_matches_the_go_driver() {
 /// non-ASCII LATIN1 text shows as U+FFFD there.
 #[test]
 fn a_latin1_database_reads_correctly_where_the_go_driver_garbles() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
-    let Some(go) = common::go_driver() else { return };
     cluster.psql("CREATE DATABASE latin TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'");
     let request = serde_json::json!({"operation": "query", "source": {
         "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "latin",
@@ -446,12 +454,14 @@ fn a_latin1_database_reads_correctly_where_the_go_driver_garbles() {
     }, "sql": "SELECT chr(233) AS letter, 'plain' AS ascii"})
     .to_string();
     let args = ["--native-protocol=32", "query"];
-    let go = without_elapsed(&common::run(&go, &args, request.as_bytes(), false).stdout);
     let rust = without_elapsed(&common::run(&common::rust_driver(), &args, request.as_bytes(), true).stdout);
-    let cells = |letter: &str| format!(r#"[{{"kind":"text","text":"{letter}"}},{{"kind":"text","text":"plain"}}]"#);
-    assert!(go.contains(&cells("\u{FFFD}")), "{go}");
-    assert!(rust.contains(&cells("é")), "{rust}");
-    assert_eq!(rust.replace('é', "\u{FFFD}"), go);
+    // The Go build answered the same with U+FFFD in place of the letter.
+    assert_eq!(
+        rust,
+        without_elapsed(
+            "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"letter\",\"ascii\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"é\"},{\"kind\":\"text\",\"text\":\"plain\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+        )
+    );
 }
 
 /// The Go reply to `operation` as `user` with `fields` added to the request, after checking the Rust driver answers
@@ -479,7 +489,7 @@ fn compare_in(
     answer_here: bool,
     env: &[(&str, &str)],
 ) -> Option<String> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let mut request = serde_json::json!({
         "operation": operation,
         "source": {
@@ -538,6 +548,7 @@ const BROWSE_FIXTURE: &[&str] = &[
 
 #[test]
 fn object_lists_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     let Some(empty) = compare(&cluster, "postgres", "app", "objects", serde_json::json!({})) else { return };
     assert_eq!(empty, "dataflect-database-driver native-protocol=32\n{}\n");
@@ -558,6 +569,7 @@ fn object_lists_match_the_go_driver() {
 
 #[test]
 fn opened_objects_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in BROWSE_FIXTURE {
         cluster.psql_in("app", sql);
@@ -676,6 +688,7 @@ const SCHEMA_FIXTURE: &[&str] = &[
 
 #[test]
 fn native_schema_snapshots_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in SCHEMA_FIXTURE {
         cluster.psql_in("app", sql);
@@ -763,6 +776,7 @@ const DATA_FIXTURE: &[&str] = &[
 
 #[test]
 fn native_data_snapshots_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in DATA_FIXTURE {
         cluster.psql_in("app", sql);
@@ -813,6 +827,7 @@ fn native_data_snapshots_match_the_go_driver() {
 
 #[test]
 fn object_lookups_and_searches_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in BROWSE_FIXTURE {
         cluster.psql_in("app", sql);
@@ -883,6 +898,7 @@ fn object_lookups_and_searches_match_the_go_driver() {
 
 #[test]
 fn query_plans_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     cluster.psql_in("app", "CREATE TABLE public.items (id int PRIMARY KEY, name text); INSERT INTO public.items SELECT x, 'n' || x FROM generate_series(1, 500) x; ANALYZE public.items");
     let plan = |sql: &str| sql_operation(&cluster, "explain", "app", sql, &[]);
@@ -932,6 +948,7 @@ fn query_plans_match_the_go_driver() {
 
 #[test]
 fn sql_catalogs_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in BROWSE_FIXTURE {
         cluster.psql_in("app", sql);
@@ -962,6 +979,7 @@ fn sql_catalogs_match_the_go_driver() {
 
 #[test]
 fn client_certificates_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start_with(true, true) else { return };
     cluster.psql("CREATE ROLE certuser LOGIN PASSWORD 'secret'; GRANT CONNECT ON DATABASE app TO certuser");
     let (certificate, key) = (cluster.ca("client"), std::fs::read_to_string(cluster.dir.path().join("client.key")).unwrap());
@@ -1002,6 +1020,7 @@ fn client_certificates_match_the_go_driver() {
 
 #[test]
 fn ssh_bastions_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     let Some(bastion) = Bastion::start() else { return };
     for sql in BROWSE_FIXTURE {
@@ -1109,9 +1128,10 @@ fn ssh_bastions_match_the_go_driver() {
 
 #[test]
 fn sigterm_cancels_a_query_through_a_bastion_as_in_go() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     let Some(bastion) = Bastion::start() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let config = bastion.config();
     let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
     let request = serde_json::json!({"operation": "query", "source": {
@@ -1156,6 +1176,7 @@ const STRUCTURE_FIXTURE: &[&str] = &[
 
 #[test]
 fn relation_structures_and_relationships_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in STRUCTURE_FIXTURE {
         cluster.psql_in("app", sql);
@@ -1227,8 +1248,9 @@ fn client_sessions(cluster: &Cluster) -> usize {
 
 #[test]
 fn session_activity_matches_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     cluster.psql_in("app", "CREATE TABLE t (id int)");
     let psql = |sql: &str| {
         Command::new(cluster.bin.join("psql"))
@@ -1296,6 +1318,7 @@ fn session_activity_matches_the_go_driver() {
 
 #[test]
 fn query_diagnoses_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in [
         "CREATE ROLE reader LOGIN PASSWORD 'secret'",
@@ -1374,7 +1397,7 @@ fn query_diagnoses_match_the_go_driver() {
         "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
         "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
     });
-    let go = common::go_driver().unwrap();
+    let go = common::reference();
     let args = ["--native-protocol=32", "diagnose-query"];
     for request in [
         format!(r#"{{"operation":"diagnose-query","source":{source},"sql":"SELECT 1","sql":"SELECT 2"}}"#),
@@ -1396,6 +1419,7 @@ fn query_diagnoses_match_the_go_driver() {
 
 #[test]
 fn bound_and_cursor_queries_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in [
         "CREATE TABLE public.orders (id int, label text, price numeric, paid bool, made timestamptz, blob bytea)",
@@ -1513,8 +1537,9 @@ fn bound_and_cursor_queries_match_the_go_driver() {
 
 #[test]
 fn query_scripts_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     for sql in [
         "CREATE ROLE reader LOGIN PASSWORD 'secret'",
         "CREATE TABLE public.orders (id int, label text)",
@@ -1648,20 +1673,15 @@ fn query_scripts_match_the_go_driver() {
     assert_eq!(have, want);
     assert!(want.stdout.contains(r#"{"query_script_issue":{"code":"cancelled","statement":2}}"#), "{}", want.stdout);
     assert_eq!(cluster.log().matches("canceling statement due to user request").count(), before + 2);
-    // With progress asked for, both say on stderr when the statements start.
+    // With progress asked for, the driver says on stderr when the statements start, as the Go build did.
     let request = script("SELECT 1", serde_json::json!({})).to_string();
-    for (driver, answer_here) in [(&go, false), (&common::rust_driver(), true)] {
-        let mut command = Command::new(driver);
-        command.args(args).env_clear().env("DATAFLECT_SQL_SCRIPT_PROGRESS", "1");
-        if answer_here {
-            command.env("DATAFLECT_DRIVER_NO_DELEGATION", "1");
-        }
-        let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), request.as_bytes()).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(output.stderr, b"DATAFLECT_SQL_SCRIPT_STARTED\n", "{}", driver.display());
-        assert!(String::from_utf8_lossy(&output.stdout).contains("\"query_script\""));
-    }
+    let mut command = Command::new(common::rust_driver());
+    command.args(args).env_clear().env("DATAFLECT_SQL_SCRIPT_PROGRESS", "1");
+    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), request.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.stderr, b"DATAFLECT_SQL_SCRIPT_STARTED\n");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"query_script\""));
 }
 
 trait TapSource {
@@ -1679,6 +1699,7 @@ impl TapSource for serde_json::Value {
 
 #[test]
 fn data_scans_and_probes_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in [
         "CREATE ROLE reader LOGIN PASSWORD 'secret'",
@@ -1829,7 +1850,7 @@ fn deframe(raw: &[u8]) -> Option<(Vec<u8>, u32)> {
 
 /// Run an export through both drivers: the same status, and on success the same file and row count.
 fn compare_export(cluster: &Cluster, user: &str, operation: &str, fields: serde_json::Value, answer_here: bool, env: &[(&str, &str)]) -> Option<(String, u32)> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let mut request = serde_json::json!({
         "operation": operation,
         "source": {
@@ -1866,6 +1887,7 @@ fn compare_export(cluster: &Cluster, user: &str, operation: &str, fields: serde_
 
 #[test]
 fn exports_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
     for sql in [
         "CREATE ROLE reader LOGIN PASSWORD 'secret'",
@@ -1969,8 +1991,9 @@ fn exports_match_the_go_driver() {
 
 #[test]
 fn sigterm_stops_an_export_on_the_server_as_in_go() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let request = serde_json::json!({"operation": "native-export-jsonl", "source": {
         "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
         "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
@@ -2080,7 +2103,7 @@ fn staged_request(cluster: &Cluster, operation: &str, fields: &serde_json::Value
 /// Run `operation` with each driver on a fresh `app`, and check that both replies and both end states agree. Returns
 /// the Go reply.
 fn compare_staged(cluster: &Cluster, operation: &str, fields: serde_json::Value, answer_here: bool, env: &[(&str, &str)]) -> Option<String> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let request = staged_request(cluster, operation, &fields);
     let args = ["--native-protocol=32", operation];
     let mut env = env.to_vec();
@@ -2121,10 +2144,8 @@ fn null_cell() -> serde_json::Value {
 
 #[test]
 fn staged_edits_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = staged_cluster() else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     let items = serde_json::json!({"schema": "public", "name": "items", "kind": "table"});
     let pairs = serde_json::json!({"schema": "public", "name": "pairs", "kind": "table"});
     let loose = serde_json::json!({"schema": "public", "name": "loose", "kind": "table"});
@@ -2363,7 +2384,7 @@ fn compare_staged_ending(
     sigterm: Option<std::time::Duration>,
     env: &[(&str, &str)],
 ) -> Option<(String, String)> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let request = staged_request(cluster, operation, &fields);
     let args = ["--native-protocol=32", operation];
     let mut runs = Vec::new();
@@ -2389,6 +2410,7 @@ fn compare_staged_ending(
 
 #[test]
 fn staged_edits_with_other_text_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = staged_cluster() else { return };
     let object = serde_json::json!({"schema": "public", "name": "odd&<>\u{2028}", "kind": "table"});
     let column = "na<me>&\u{2028}\u{1F600}";
@@ -2404,8 +2426,9 @@ fn staged_edits_with_other_text_match_the_go_driver() {
 
 #[test]
 fn a_locked_table_ends_a_staged_apply_as_in_go() {
+    let _replies = common::replies();
     let Some(cluster) = staged_cluster() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let object = serde_json::json!({"schema": "public", "name": "loose", "kind": "table"});
     let changes = serde_json::json!([{"kind": "insert", "column": "", "original": {}, "replacement": null_cell(), "values": {"id": text("2")}}]);
     let Some(digest) = reviewed_digest(&cluster, &object, &changes) else { return };
@@ -2434,6 +2457,7 @@ fn a_locked_table_ends_a_staged_apply_as_in_go() {
 
 #[test]
 fn staged_applies_through_a_bastion_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = staged_cluster() else { return };
     let Some(bastion) = Bastion::start() else { return };
     let config = bastion.config();
@@ -2460,8 +2484,9 @@ fn staged_applies_through_a_bastion_match_the_go_driver() {
 
 #[test]
 fn sigterm_ends_a_staged_apply_as_in_go() {
+    let _replies = common::replies();
     let Some(cluster) = staged_cluster() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let object = serde_json::json!({"schema": "public", "name": "slow", "kind": "table"});
     let changes = serde_json::json!([{"kind": "update", "column": "value", "original": {"id": text("1"), "value": text("a")}, "replacement": text("b")}]);
     let Some(digest) = reviewed_digest(&cluster, &object, &changes) else { return };
@@ -2542,10 +2567,8 @@ fn review_and_apply(cluster: &Cluster, sql: &str, parameters: Option<serde_json:
 
 #[test]
 fn sql_writes_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(SQL_WRITE_FIXTURE) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     // Statements that apply.
     let applied = [
         "UPDATE shop.kinds SET note = 'uno', short = 'abcde' WHERE id = 1",
@@ -2708,8 +2731,9 @@ impl Cluster {
 
 #[test]
 fn interrupted_sql_writes_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(SQL_WRITE_FIXTURE) else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let sql = "UPDATE shop.kinds SET note = 'x' WHERE id = 1";
     let review = reply_of(&compare_staged(&cluster, "native-sql-write-review", sql_write(sql, None, None), true, &[]).unwrap());
     let digest = review["native_sql_write"]["digest"].as_str().unwrap().to_owned();
@@ -2845,7 +2869,7 @@ fn migration_run(
     env: &[(&str, &str)],
     sigterm: Option<std::time::Duration>,
 ) -> common::Outcome {
-    let driver = if rust { common::rust_driver() } else { common::go_driver().unwrap() };
+    let driver = if rust { common::rust_driver() } else { common::reference() };
     let request = staged_request(cluster, operation, fields);
     common::run_timed(&driver, &["--native-protocol=32", operation], request.as_bytes(), rust, sigterm, env).0
 }
@@ -2874,10 +2898,8 @@ fn review_and_apply_migration(cluster: &Cluster, steps: &serde_json::Value, env:
 
 #[test]
 fn migrations_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(MIGRATION_FIXTURE) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     // Migrations that apply.
     for tables in [&["t1", "t2"][..], &["t1"], &["t2"], &["Odd \"name\""], &["child"]] {
         let steps = migration_steps(&cluster, tables);
@@ -2980,10 +3002,8 @@ fn migrations_match_the_go_driver() {
 
 #[test]
 fn interrupted_migrations_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(MIGRATION_FIXTURE) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     let steps = migration_steps(&cluster, &["t1"]);
     // A held table: the apply's own lock timeout, and SIGTERM while it waits.
     for sigterm in [None, Some(std::time::Duration::from_millis(1000))] {
@@ -3006,11 +3026,9 @@ fn interrupted_migrations_match_the_go_driver() {
 
 #[test]
 fn migrations_through_a_bastion_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(MIGRATION_FIXTURE) else { return };
     let Some(bastion) = Bastion::start() else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     let config = bastion.config();
     let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
     let steps = migration_steps(&cluster, &["t1", "t2"]);
@@ -3095,10 +3113,8 @@ fn preview_and_apply(cluster: &Cluster, preview: serde_json::Value, env: &[(&str
 
 #[test]
 fn imports_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(IMPORT_FIXTURE) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     let header = ITEM_FIELDS.join(",");
     let csv_good = format!(
         "\u{feff}{header}\r\n\
@@ -3304,8 +3320,9 @@ fn imports_match_the_go_driver() {
 
 #[test]
 fn interrupted_imports_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(IMPORT_FIXTURE) else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let preview = import_fields("native-import-preview", "items", "csv", b"id,name\n9,x\n", Some(&["id", "name"]), None);
     let reviewed = reply_of(&compare_staged(&cluster, "native-import-preview", preview.clone(), true, &[]).unwrap());
     let mut apply = preview.clone();
@@ -3474,7 +3491,7 @@ fn transfer_fields(cluster: &Cluster, case: &Transfer, env: &[(&str, &str)]) -> 
 /// Run `case` with each driver on a fresh `app`, and check that both replies and end states agree. Returns the Go
 /// reply.
 fn compare_transfer(cluster: &Cluster, case: &Transfer, env: &[(&str, &str)], sigterm: Option<std::time::Duration>, hold: Option<&str>) -> serde_json::Value {
-    let go = common::go_driver().unwrap();
+    let go = common::reference();
     let mut runs = Vec::new();
     for (driver, answer_here) in [(go, false), (common::rust_driver(), true)] {
         cluster.reset_app();
@@ -3499,10 +3516,8 @@ fn transfer(from: &'static str, to: &'static str, rows: &[TransferKey], review: 
 
 #[test]
 fn data_transfers_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(TRANSFER_FIXTURE) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     use TransferKey::{Digest, Signed, Uuid};
     let mixed = [Digest(2), Digest(3), Digest(4), Digest(5)];
     let mut cases = Vec::new();
@@ -3616,10 +3631,8 @@ fn data_transfers_match_the_go_driver() {
 
 #[test]
 fn interrupted_data_transfers_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(TRANSFER_FIXTURE) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     let rows = [TransferKey::Digest(2), TransferKey::Digest(3)];
     // A held target: the lock timeout, SIGTERM during a review, and SIGTERM ending an apply.
     let soon = Some(std::time::Duration::from_millis(1500));
@@ -3635,11 +3648,9 @@ fn interrupted_data_transfers_match_the_go_driver() {
 
 #[test]
 fn data_transfers_through_a_bastion_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = template_cluster(TRANSFER_FIXTURE) else { return };
     let Some(bastion) = Bastion::start() else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     let config = bastion.config();
     let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
     let rows = [TransferKey::Digest(2), TransferKey::Digest(3), TransferKey::Digest(4)];
@@ -3747,7 +3758,7 @@ fn backup_request(cluster: &Cluster, edit: Edit) -> String {
 /// Run a backup through both drivers: the same exit status, and on success archives of the same script. The Go
 /// archive.
 fn compare_backup(cluster: &Cluster, request: &str) -> Option<Vec<u8>> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let args = ["--native-protocol=32", "native-postgres-backup"];
     let want = run_scratched(&go, &args, request.as_bytes(), false, None, &[]);
     let have = run_scratched(&common::rust_driver(), &args, request.as_bytes(), true, None, &[]);
@@ -3765,6 +3776,7 @@ fn compare_backup(cluster: &Cluster, request: &str) -> Option<Vec<u8>> {
 
 #[test]
 fn backups_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = recovery_cluster() else { return };
     let Some(archive) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { return };
     assert!(archive.len() > 2 * 64 * 1024, "{}", archive.len());
@@ -3867,7 +3879,7 @@ fn dump_database(cluster: &Cluster, database: &str) -> String {
 
 /// Run the same restore through both drivers, `reset` before each: the same reply, and the Go one.
 fn compare_restore(input: &[u8], env: &[(&str, &str)], reset: &dyn Fn()) -> Option<serde_json::Value> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     reset();
     let want = run_restore(&go, input, false, env, None);
     reset();
@@ -3878,6 +3890,7 @@ fn compare_restore(input: &[u8], env: &[(&str, &str)], reset: &dyn Fn()) -> Opti
 
 #[test]
 fn restores_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = recovery_cluster() else { return };
     let Some(archive) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { return };
     let drop_copy = || cluster.psql("DROP DATABASE IF EXISTS copy WITH (FORCE)");
@@ -3891,7 +3904,7 @@ fn restores_match_the_go_driver() {
 
     // An apply creates the database and restores into it; both leave the same database.
     let apply = restore_input(&restore_header(&cluster, "copy", Some(&review)), &archive);
-    let go = common::go_driver().unwrap();
+    let go = common::reference();
     drop_copy();
     let want = run_restore(&go, &apply, false, &[], None);
     assert_eq!(want["result"]["outcome"], "restored", "{want}");
@@ -4025,8 +4038,9 @@ fn cluster_has_no(cluster: &Cluster, database: &str) -> bool {
 
 #[test]
 fn interrupted_restores_match_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = recovery_cluster() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let Some(archive) = compare_backup(&cluster, &backup_request(&cluster, &|_| {})) else { return };
     // SIGTERM before anything ran: cancelled, before creation.
     let review = restore_input(&restore_header(&cluster, "copy", None), &archive);
@@ -4103,6 +4117,7 @@ fn interrupted_restores_match_the_go_driver() {
 
 #[test]
 fn recovery_with_client_certificates_matches_the_go_driver() {
+    let _replies = common::replies();
     let Some(cluster) = Cluster::start_with(true, true) else { return };
     for statement in RECOVERY_FIXTURE {
         cluster.psql_in("app", statement);
@@ -4142,7 +4157,8 @@ fn recovery_with_client_certificates_matches_the_go_driver() {
 
 #[test]
 fn postgres_tool_identities_match_the_go_driver() {
-    let Some(go) = common::go_driver() else { return };
+    let _replies = common::replies();
+    let go = common::reference();
     let args = ["--check-database-recovery-tools", "--identity=postgres"];
     let want = common::run_timed(&go, &args, b"", false, None, &[]).0;
     let have = common::run_timed(&common::rust_driver(), &args, b"", true, None, &[]).0;

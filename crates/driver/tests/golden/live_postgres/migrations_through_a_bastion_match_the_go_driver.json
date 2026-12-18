@@ -1,0 +1,26 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"digest\":\"<h0>\",\"statements\":[\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"amount\\\" pg_catalog.numeric(10,2);\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"at\\\" pg_catalog.timestamptz(3);\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"flag\\\" pg_catalog.bool;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"counter\\\" pg_catalog.int4 NOT NULL DEFAULT 0;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"big\\\" pg_catalog.int8 NOT NULL DEFAULT -5;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"huge\\\" pg_catalog.int8 NOT NULL DEFAULT 3000000000;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"doc\\\" pg_catalog.jsonb;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"plain\\\" pg_catalog.timestamp;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"ratio\\\" pg_catalog.float8;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"raw\\\" pg_catalog.bytea;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"u\\\" pg_catalog.uuid;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"d\\\" pg_catalog.date;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"small\\\" pg_catalog.int2 NOT NULL DEFAULT -1;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"j\\\" pg_catalog.json;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"r\\\" pg_catalog.float4;\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"digest\":\"<h1>\",\"statements\":[\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"amount\\\" pg_catalog.numeric(10,2);\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"at\\\" pg_catalog.timestamptz(3);\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"flag\\\" pg_catalog.bool;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"counter\\\" pg_catalog.int4 NOT NULL DEFAULT 0;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"big\\\" pg_catalog.int8 NOT NULL DEFAULT -5;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"huge\\\" pg_catalog.int8 NOT NULL DEFAULT 3000000000;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"doc\\\" pg_catalog.jsonb;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"plain\\\" pg_catalog.timestamp;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"ratio\\\" pg_catalog.float8;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"raw\\\" pg_catalog.bytea;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"u\\\" pg_catalog.uuid;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"d\\\" pg_catalog.date;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"small\\\" pg_catalog.int2 NOT NULL DEFAULT -1;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"j\\\" pg_catalog.json;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"r\\\" pg_catalog.float4;\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"digest\":\"<h2>\",\"statements\":[\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"amount\\\" pg_catalog.numeric(10,2);\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"at\\\" pg_catalog.timestamptz(3);\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"flag\\\" pg_catalog.bool;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"counter\\\" pg_catalog.int4 NOT NULL DEFAULT 0;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"big\\\" pg_catalog.int8 NOT NULL DEFAULT -5;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"huge\\\" pg_catalog.int8 NOT NULL DEFAULT 3000000000;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"doc\\\" pg_catalog.jsonb;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"plain\\\" pg_catalog.timestamp;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"ratio\\\" pg_catalog.float8;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t1\\\" ADD COLUMN \\\"raw\\\" pg_catalog.bytea;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"u\\\" pg_catalog.uuid;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"d\\\" pg_catalog.date;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"small\\\" pg_catalog.int2 NOT NULL DEFAULT -1;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"j\\\" pg_catalog.json;\",\"ALTER TABLE ONLY \\\"dst\\\".\\\"t2\\\" ADD COLUMN \\\"r\\\" pg_catalog.float4;\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
+  }
+]

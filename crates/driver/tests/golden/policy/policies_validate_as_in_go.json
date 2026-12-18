@@ -1,0 +1,138 @@
+[
+  {
+    "code": 0,
+    "text": "{\"version\":1,\"status\":\"policy_valid\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "{\"version\":1,\"status\":\"policy_valid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "{\"version\":1,\"status\":\"policy_valid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "{\"version\":1,\"status\":\"policy_valid\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "{\"version\":1,\"status\":\"policy_valid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 1,
+    "text": "{\"version\":1,\"status\":\"policy_invalid\"}\n"
+  },
+  {
+    "code": 2,
+    "text": ""
+  },
+  {
+    "code": 2,
+    "text": ""
+  },
+  {
+    "code": 2,
+    "text": ""
+  }
+]

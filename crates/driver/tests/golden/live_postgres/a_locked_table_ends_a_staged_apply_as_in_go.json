@@ -1,0 +1,10 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"loose\\\" (\\\"id\\\") VALUES (CAST($1::text AS integer))\",\"args\":[\"2\"]}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)\"}\n"
+  }
+]

@@ -1,0 +1,566 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h0>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h1>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h2>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h3>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h4>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h5>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h6>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h7>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h8>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h9>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h10>\",\"matched_rows\":0}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":0}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"shop\",\"name\":\"many\",\"kind\":\"table\"},\"digest\":\"<h11>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"shop\",\"name\":\"many\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"pairs\",\"kind\":\"table\"},\"digest\":\"<h12>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"pairs\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"shop\",\"name\":\"pairs\",\"kind\":\"table\"},\"digest\":\"<h13>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"shop\",\"name\":\"pairs\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h14>\",\"matched_rows\":0}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"limit\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"limit\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_sql\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"required_parameters\":[\"note\",\"amount\",\"small\",\"flag\",\"id\"]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h15>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h16>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_parameters\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h17>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"invalid_request\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"limit\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h17>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+  }
+]

@@ -1,0 +1,38 @@
+[
+  {
+    "code": 0,
+    "len": 245912
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"issue\":{\"code\":\"cancelled\",\"outcome\":\"before_creation\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"review\":{\"destination\":\"copy\",\"environment\":\"development\",\"digest\":\"<h0>\",\"bytes\":245846,\"objects\":9}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"issue\":{\"code\":\"failed\",\"outcome\":\"before_creation\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"issue\":{\"code\":\"failed\",\"outcome\":\"unknown\"}}\n"
+  },
+  {
+    "code": 0,
+    "len": 246528
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"review\":{\"destination\":\"copy\",\"environment\":\"development\",\"digest\":\"<h1>\",\"bytes\":246462,\"objects\":11}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"issue\":{\"code\":\"cancelled\",\"outcome\":\"unknown\"}}\n"
+  }
+]

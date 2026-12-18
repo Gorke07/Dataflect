@@ -1,0 +1,18 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"schema_names\":[\"app\"]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"schema_names\":[\"Odd`Name\"]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"schema_names\":[]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Error 1044 (42000): Access denied for user 'app'@'%' to database 'absent'\"}\n"
+  }
+]

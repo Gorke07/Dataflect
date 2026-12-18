@@ -1550,4 +1550,22 @@ mod tests {
         assert_eq!(go_atoi("1 6"), None);
         assert_eq!(go_atoi(""), None);
     }
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let maintenance: Source = serde_json::from_value(serde_json::json!({
+            "engine": "postgres", "host": "db.example.com", "port": 5433, "database": "postgres", "user": "maintainer",
+            "password": "secret", "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+            "client_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIID\n-----END CERTIFICATE-----\n",
+        }))
+        .unwrap();
+        let identity = Identity { DatabaseOID: 5, RoleOID: 16384, ServerVersion: 170_002, ServerAddress: "10.0.0.5:5433".into() };
+        let archive = Archive { path: PathBuf::from("/tmp/snapshot.dump"), digest: [7; 32], size: 4096, entries: 12 };
+        let review: Review = serde_json::from_value(serde_json::json!({
+            "destination": "geri_yüklenen", "environment": "production", "bytes": 4096, "objects": 12,
+        }))
+        .unwrap();
+        assert_eq!(restore_digest(&maintenance, &identity, &archive, &review), "fe7593741138c8d0f1373d1cfcaccccdc157d474ebf83c5ab055e0ab83333666");
+    }
 }

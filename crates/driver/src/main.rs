@@ -5,9 +5,8 @@
 //! stdin, and reads the protocol banner and one JSON response from stdout. It cancels with SIGTERM, then kills the
 //! process group.
 //!
-//! The driver is being ported from Go (`docs/design/2026-12-17-surucu-rust-tasima.md`). A request this program does
-//! not answer yet goes to the Go build (`dataflect-database-driver-go` beside this executable), which answers it as
-//! before: see [`delegate`].
+//! It was ported from a Go program (`docs/design/2026-12-17-surucu-rust-tasima.md`) and answers as that program did,
+//! byte for byte; request shapes the app never sends get the Go program's refusals.
 
 mod browse;
 mod cancel_event;

@@ -1,0 +1,18 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"mood\",\"positive\",\"row\",\"array\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"happy\"},{\"kind\":\"text\",\"text\":\"5\"},{\"kind\":\"text\",\"text\":\"(1,x)\"},{\"kind\":\"text\",\"text\":\"{sad}\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"id\",\"m\",\"d\",\"p\",\"ms\",\"at\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"},{\"kind\":\"text\",\"text\":\"happy\"},{\"kind\":\"text\",\"text\":\"5\"},{\"kind\":\"text\",\"text\":\"(1,\\\"x y\\\")\"},{\"kind\":\"text\",\"text\":\"{sad,happy}\"},{\"kind\":\"text\",\"text\":\"2024-03-10T10:30:00+03:00\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"t\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"(1,happy,5,\\\"(1,\\\"\\\"x y\\\"\\\")\\\",\\\"{sad,happy}\\\",\\\"2024-03-10 10:30:00+03\\\")\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"?column?\",\"b\",\"ms\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"6\"},{\"kind\":\"text\",\"text\":\"x y\"},{\"kind\":\"text\",\"text\":\"sad\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  }
+]

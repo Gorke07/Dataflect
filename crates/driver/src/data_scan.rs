@@ -843,4 +843,21 @@ mod tests {
         assert_eq!(compare(&key(&[2]), &key(&[1, 3])), Ordering::Greater);
         assert_eq!(compare(&key(&[1]), &key(&[1, 0])), Ordering::Less);
     }
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "engine": "postgres", "host": "db.example.com", "port": 5433, "database": "app", "user": "reviewer",
+            "password": "secret", "read_only": true,
+            "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        }))
+        .unwrap();
+        let object: Object = serde_json::from_value(serde_json::json!({"schema": "şema", "name": "tablö", "kind": "table"})).unwrap();
+        let columns = [
+            DataColumn { name: "id".into(), data_type: "integer".into(), kind: "number", primary_key: 1 },
+            DataColumn { name: "isim".into(), data_type: "text".into(), kind: "text", primary_key: 0 },
+        ];
+        assert_eq!(shape(&source, &object, &columns).unwrap(), "c4e9a73f862c025fbe10f4070f995e9cc8a0e1f5b3db7c5bff6cba8ce3b8cae9");
+    }
 }

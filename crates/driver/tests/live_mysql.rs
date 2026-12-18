@@ -175,7 +175,7 @@ fn compare(operation: &str, request: &serde_json::Value) -> Option<String> {
 
 /// [`compare`] with extra environment variables for both drivers.
 fn compare_in(operation: &str, request: &serde_json::Value, env: &[(&str, &str)]) -> Option<String> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let (args, request) = (["--native-protocol=32", operation], request.to_string());
     let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
     let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, env).0;
@@ -247,17 +247,20 @@ fn profile_verification_matches(flavor: Flavor) {
 
 #[test]
 fn mysql_profile_verification_matches_the_go_driver() {
+    let _replies = common::replies();
     profile_verification_matches(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_profile_verification_matches_the_go_driver() {
+    let _replies = common::replies();
     profile_verification_matches(Flavor::MariaDb);
 }
 
 /// Every authentication plugin go-sql-driver speaks over TLS, on the server that offers it.
 #[test]
 fn authentication_plugins_match_the_go_driver() {
+    let _replies = common::replies();
     if let Some(server) = Server::start(Flavor::MySql) {
         server.sql("CREATE USER 'sha256'@'%' IDENTIFIED WITH sha256_password BY 'secret'");
         server.sql("GRANT ALL ON app.* TO 'sha256'@'%'");
@@ -286,6 +289,7 @@ fn authentication_plugins_match_the_go_driver() {
 /// A server without TLS: both drivers refuse it before the login.
 #[test]
 fn servers_without_tls_match_the_go_driver() {
+    let _replies = common::replies();
     for flavor in [Flavor::MySql, Flavor::MariaDb] {
         let Some(server) = Server::start_with(flavor, false) else { continue };
         let Some(answer) = verify(server.source()) else { return };
@@ -301,7 +305,7 @@ fn sql_operation(server: &Server, operation: &str, sql: &str) -> Option<String> 
 
 /// [`sql_operation`] with more request fields: a cursor, its span or parameters.
 fn sql_request(server: &Server, operation: &str, sql: &str, extra: serde_json::Value) -> Option<String> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let mut request = serde_json::json!({"operation": operation, "source": server.source(), "sql": sql});
     request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let request = request.to_string();
@@ -454,11 +458,13 @@ fn query_previews_match(flavor: Flavor) {
 
 #[test]
 fn mysql_query_previews_match_the_go_driver() {
+    let _replies = common::replies();
     query_previews_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_query_previews_match_the_go_driver() {
+    let _replies = common::replies();
     query_previews_match(Flavor::MariaDb);
 }
 
@@ -466,6 +472,7 @@ fn mariadb_query_previews_match_the_go_driver() {
 /// `max_statement_time`) or the client's deadline ends it, and both drivers report a timeout.
 #[test]
 fn query_time_limits_match_the_go_driver() {
+    let _replies = common::replies();
     for flavor in [Flavor::MySql, Flavor::MariaDb] {
         let Some(server) = Server::start(flavor) else { continue };
         let sql = "SELECT COUNT(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c, information_schema.columns d";
@@ -556,11 +563,13 @@ fn object_catalog_matches(flavor: Flavor) {
 
 #[test]
 fn mysql_object_catalog_matches_the_go_driver() {
+    let _replies = common::replies();
     object_catalog_matches(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_object_catalog_matches_the_go_driver() {
+    let _replies = common::replies();
     object_catalog_matches(Flavor::MariaDb);
 }
 
@@ -626,11 +635,13 @@ fn open_object_matches(flavor: Flavor) {
 
 #[test]
 fn mysql_open_object_matches_the_go_driver() {
+    let _replies = common::replies();
     open_object_matches(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_open_object_matches_the_go_driver() {
+    let _replies = common::replies();
     open_object_matches(Flavor::MariaDb);
 }
 
@@ -646,7 +657,7 @@ fn without_ages(mut answer: serde_json::Value) -> serde_json::Value {
 
 fn session_activity_matches(flavor: Flavor) {
     let Some(server) = Server::start(flavor) else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let activity = || {
         let request = serde_json::json!({"operation": "session-activity", "source": server.source()}).to_string();
         let args = ["--native-protocol=32", "session-activity"];
@@ -690,17 +701,20 @@ fn session_activity_matches(flavor: Flavor) {
 
 #[test]
 fn mysql_session_activity_matches_the_go_driver() {
+    let _replies = common::replies();
     session_activity_matches(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_session_activity_matches_the_go_driver() {
+    let _replies = common::replies();
     session_activity_matches(Flavor::MariaDb);
 }
 
 /// The Go driver diagnoses only PostgreSQL; MySQL statements are unsupported without a connection.
 #[test]
 fn query_diagnoses_match_the_go_driver() {
+    let _replies = common::replies();
     let source = serde_json::json!({
         "engine": "mysql", "host": "127.0.0.1", "port": 1, "database": "app", "user": "app", "password": "secret",
         "read_only": true,
@@ -733,7 +747,7 @@ fn script_spans(script: &str) -> serde_json::Value {
 
 fn query_scripts_match(flavor: Flavor) {
     let Some(server) = Server::start(flavor) else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     server.sql(TYPES_FIXTURE);
     server.sql(
         "CREATE TABLE app.orders (id int PRIMARY KEY, label varchar(20));
@@ -823,11 +837,13 @@ fn query_scripts_match(flavor: Flavor) {
 
 #[test]
 fn mysql_query_scripts_match_the_go_driver() {
+    let _replies = common::replies();
     query_scripts_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_query_scripts_match_the_go_driver() {
+    let _replies = common::replies();
     query_scripts_match(Flavor::MariaDb);
 }
 
@@ -883,11 +899,13 @@ fn relation_structures_match(flavor: Flavor) {
 
 #[test]
 fn mysql_relation_structures_match_the_go_driver() {
+    let _replies = common::replies();
     relation_structures_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_relation_structures_match_the_go_driver() {
+    let _replies = common::replies();
     relation_structures_match(Flavor::MariaDb);
 }
 
@@ -908,11 +926,13 @@ fn schema_names_match(flavor: Flavor) {
 
 #[test]
 fn mysql_schema_names_match_the_go_driver() {
+    let _replies = common::replies();
     schema_names_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_schema_names_match_the_go_driver() {
+    let _replies = common::replies();
     schema_names_match(Flavor::MariaDb);
 }
 
@@ -958,11 +978,13 @@ fn relationships_match(flavor: Flavor) {
 
 #[test]
 fn mysql_relationships_match_the_go_driver() {
+    let _replies = common::replies();
     relationships_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_relationships_match_the_go_driver() {
+    let _replies = common::replies();
     relationships_match(Flavor::MariaDb);
 }
 
@@ -1011,11 +1033,13 @@ fn schema_snapshots_match(flavor: Flavor) {
 
 #[test]
 fn mysql_schema_snapshots_match_the_go_driver() {
+    let _replies = common::replies();
     schema_snapshots_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_schema_snapshots_match_the_go_driver() {
+    let _replies = common::replies();
     schema_snapshots_match(Flavor::MariaDb);
 }
 
@@ -1085,11 +1109,13 @@ fn data_snapshots_match(flavor: Flavor) {
 
 #[test]
 fn mysql_data_snapshots_match_the_go_driver() {
+    let _replies = common::replies();
     data_snapshots_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_data_snapshots_match_the_go_driver() {
+    let _replies = common::replies();
     data_snapshots_match(Flavor::MariaDb);
 }
 
@@ -1224,11 +1250,13 @@ fn data_scans_match(flavor: Flavor) {
 
 #[test]
 fn mysql_data_scans_match_the_go_driver() {
+    let _replies = common::replies();
     data_scans_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_data_scans_match_the_go_driver() {
+    let _replies = common::replies();
     data_scans_match(Flavor::MariaDb);
 }
 
@@ -1256,7 +1284,7 @@ fn compare_export(server: &Server, user: &str, operation: &str, fields: &serde_j
 }
 
 fn compare_export_in(server: &Server, user: &str, operation: &str, fields: &serde_json::Value, env: &[(&str, &str)]) -> Option<(String, u32, i32)> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let mut request = serde_json::json!({"operation": operation, "source": server.source()});
     request["source"]["user"] = user.into();
     for (key, value) in fields.as_object().unwrap() {
@@ -1360,11 +1388,13 @@ fn exports_match(flavor: Flavor) {
 
 #[test]
 fn mysql_exports_match_the_go_driver() {
+    let _replies = common::replies();
     exports_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_exports_match_the_go_driver() {
+    let _replies = common::replies();
     exports_match(Flavor::MariaDb);
 }
 
@@ -1399,11 +1429,13 @@ fn session_time_zones_match(flavor: Flavor) {
 
 #[test]
 fn mysql_session_time_zones_match_the_go_driver() {
+    let _replies = common::replies();
     session_time_zones_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_session_time_zones_match_the_go_driver() {
+    let _replies = common::replies();
     session_time_zones_match(Flavor::MariaDb);
 }
 
@@ -1494,20 +1526,23 @@ fn ssh_bastions_match(flavor: Flavor) {
 
 #[test]
 fn mysql_ssh_bastions_match_the_go_driver() {
+    let _replies = common::replies();
     ssh_bastions_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_ssh_bastions_match_the_go_driver() {
+    let _replies = common::replies();
     ssh_bastions_match(Flavor::MariaDb);
 }
 
 /// SIGTERM through a bastion: the same reply as Go, about as soon, and no OpenSSH process left behind.
 #[test]
 fn sigterm_cancels_a_mysql_query_through_a_bastion_as_in_go() {
+    let _replies = common::replies();
     let Some(server) = Server::start(Flavor::MySql) else { return };
     let Some(bastion) = Bastion::start() else { return };
-    let Some(go) = common::go_driver() else { return };
+    let go = common::reference();
     let config = bastion.config();
     let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
     let mut request = serde_json::json!({"operation": "query", "source": server.source(), "sql": "SELECT SLEEP(30)"});
@@ -1576,7 +1611,7 @@ fn compare_write(server: &Server, operation: &str, request: &serde_json::Value, 
 
 /// `compare_write` with `env` set for both drivers.
 fn compare_write_in(server: &Server, operation: &str, request: &serde_json::Value, reset: &str, dump: &str, env: &[(&str, &str)]) -> Option<serde_json::Value> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let (args, request) = (["--native-protocol=32", operation], request.to_string());
     server.sql(reset);
     let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
@@ -1710,11 +1745,13 @@ fn native_edits_match(flavor: Flavor) {
 
 #[test]
 fn mysql_native_edits_match_the_go_driver() {
+    let _replies = common::replies();
     native_edits_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_native_edits_match_the_go_driver() {
+    let _replies = common::replies();
     native_edits_match(Flavor::MariaDb);
 }
 
@@ -1846,11 +1883,13 @@ fn sql_writes_match(flavor: Flavor) {
 
 #[test]
 fn mysql_sql_writes_match_the_go_driver() {
+    let _replies = common::replies();
     sql_writes_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_sql_writes_match_the_go_driver() {
+    let _replies = common::replies();
     sql_writes_match(Flavor::MariaDb);
 }
 
@@ -1903,9 +1942,6 @@ fn import_matches(server: &Server, format: &str, document: &str, mapping: &[&str
 
 fn imports_match(flavor: Flavor) {
     let Some(server) = Server::start(flavor) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     server.sql(IMPORT_FIXTURE);
     server.sql(IMPORT_RESET);
     let header = IMPORT_FIELDS.join(",");
@@ -1983,11 +2019,13 @@ fn imports_match(flavor: Flavor) {
 
 #[test]
 fn mysql_imports_match_the_go_driver() {
+    let _replies = common::replies();
     imports_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_imports_match_the_go_driver() {
+    let _replies = common::replies();
     imports_match(Flavor::MariaDb);
 }
 
@@ -2116,9 +2154,6 @@ fn compare_transfer(server: &Server, from: &str, to: &str, rows: &[TransferKey],
 
 fn transfers_match(flavor: Flavor) {
     let Some(server) = Server::start(flavor) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     server.sql(&transfer_fixture());
     // Deletions read the InnoDB dictionary, which needs PROCESS.
     server.sql("GRANT PROCESS ON *.* TO 'app'@'%'");
@@ -2177,11 +2212,13 @@ fn transfers_match(flavor: Flavor) {
 
 #[test]
 fn mysql_transfers_match_the_go_driver() {
+    let _replies = common::replies();
     transfers_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_transfers_match_the_go_driver() {
+    let _replies = common::replies();
     transfers_match(Flavor::MariaDb);
 }
 
@@ -2246,7 +2283,7 @@ fn migration_request(server: &Server, apply: bool, digest: &str) -> serde_json::
 /// A review through each driver, then an apply of the reviewed digest through each from the same tables: the same
 /// replies and the same table afterwards. The Go apply's reply.
 fn compare_migration(server: &Server, source: &str, target: &str, edit: &dyn Fn(&mut serde_json::Value, bool)) -> serde_json::Value {
-    let go = common::go_driver().unwrap();
+    let go = common::reference();
     let reset = format!("DROP DATABASE IF EXISTS msrc; DROP DATABASE IF EXISTS mdst; CREATE DATABASE msrc; CREATE DATABASE mdst; {source}; {target}");
     const DUMP: &str = "SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME,' ',COLUMN_TYPE,' ',IS_NULLABLE) ORDER BY ORDINAL_POSITION) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='mdst'";
     let run = |driver: &std::path::PathBuf, request: &serde_json::Value, rust: bool| {
@@ -2279,9 +2316,6 @@ type MigrationEdit<'a> = &'a dyn Fn(&mut serde_json::Value, bool);
 
 fn migrations_match(flavor: Flavor) {
     let Some(server) = Server::start(flavor) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     // The InnoDB dictionary needs PROCESS.
     server.sql(
         "GRANT ALL ON msrc.* TO 'app'@'%'; GRANT ALL ON mdst.* TO 'app'@'%'; GRANT PROCESS ON *.* TO 'app'@'%';
@@ -2347,11 +2381,13 @@ fn migrations_match(flavor: Flavor) {
 
 #[test]
 fn mysql_migrations_match_the_go_driver() {
+    let _replies = common::replies();
     migrations_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_migrations_match_the_go_driver() {
+    let _replies = common::replies();
     migrations_match(Flavor::MariaDb);
 }
 
@@ -2393,7 +2429,7 @@ fn mysql_backup_request(server: &Server, edit: Edit) -> String {
 
 /// A backup through both drivers: the same exit status and the same bytes. The archive, on success.
 fn compare_mysql_backup(request: &str) -> Option<Vec<u8>> {
-    let go = common::go_driver()?;
+    let go = common::reference();
     let args = ["--native-protocol=32", "native-mysql-backup"];
     let want = run_scratched(&go, &args, request.as_bytes(), false);
     let have = run_scratched(&common::rust_driver(), &args, request.as_bytes(), true);
@@ -2430,7 +2466,7 @@ fn run_mysql_restore(driver: &PathBuf, input: &[u8], answer_here: bool) -> serde
 
 /// The same restore through both drivers, `reset` before each: the same reply and the same destination. Go's reply.
 fn compare_mysql_restore(server: &Server, input: &[u8], reset: &str) -> serde_json::Value {
-    let go = common::go_driver().unwrap();
+    let go = common::reference();
     const STATE: &str =
         "SELECT COALESCE(GROUP_CONCAT(CONCAT(TABLE_NAME,':',COLUMN_NAME,':',COLUMN_TYPE,':',IS_NULLABLE) ORDER BY TABLE_NAME,ORDINAL_POSITION),'')
         FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='restdest'";
@@ -2487,9 +2523,6 @@ fn rewrite_mysql_archive(archive: &[u8], manifest: &dyn Fn(&mut serde_json::Valu
 
 fn mysql_recovery_matches(flavor: Flavor) {
     let Some(server) = Server::start(flavor) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     let fence = if flavor == Flavor::MySql { "BACKUP_ADMIN" } else { "RELOAD" };
     server.sql(&format!(
         "CREATE DATABASE recsrc DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
@@ -2615,17 +2648,20 @@ fn mysql_recovery_matches(flavor: Flavor) {
 
 #[test]
 fn mysql_recovery_matches_the_go_driver() {
+    let _replies = common::replies();
     mysql_recovery_matches(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_recovery_matches_the_go_driver() {
+    let _replies = common::replies();
     mysql_recovery_matches(Flavor::MariaDb);
 }
 
 #[test]
 fn recovery_tool_reports_match_the_go_driver() {
-    let Some(go) = common::go_driver() else { return };
+    let _replies = common::replies();
+    let go = common::reference();
     for args in [
         &["--check-database-recovery-tools"][..],
         &["--check-database-recovery-tools", "--identity=mysql"],
@@ -2654,9 +2690,6 @@ const CLASSIFIED_DUMP: &str = "SELECT * FROM app.parents ORDER BY id; SELECT * F
 /// inbound foreign key, MariaDB cannot, and no update may set an indexed or generated column.
 fn classified_writes_match(flavor: Flavor) {
     let Some(server) = Server::start(flavor) else { return };
-    if common::go_driver().is_none() {
-        return;
-    }
     server.sql(EDIT_FIXTURE);
     server.sql(
         "CREATE TABLE app.parents (id int PRIMARY KEY, code int NOT NULL UNIQUE, label varchar(10));
@@ -2716,10 +2749,12 @@ fn classified_writes_match(flavor: Flavor) {
 
 #[test]
 fn mysql_classified_writes_match_the_go_driver() {
+    let _replies = common::replies();
     classified_writes_match(Flavor::MySql);
 }
 
 #[test]
 fn mariadb_classified_writes_match_the_go_driver() {
+    let _replies = common::replies();
     classified_writes_match(Flavor::MariaDb);
 }

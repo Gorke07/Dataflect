@@ -1,0 +1,242 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"editable\":true,\"has_primary_key\":true}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"editable\":true,\"has_primary_key\":false}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Native MySQL edits require an InnoDB table.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Native MySQL edits are unavailable for tables with triggers.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The selected object is no longer visible with the same catalog identity.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Native MySQL edits require a direct TRIGGER grant for this table or database to verify trigger safety.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Error 1045 (28000): Access denied for user 'app'@'localhost' (using password: YES)\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Native MySQL edits require an InnoDB table.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `name` = ? WHERE `id` = ? AND `name` \\u003c=\\u003e ?\",\"args\":[\"z\",1,\"a\"],\"guard\":{\"sql\":\"SELECT `id`, `name` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"a\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Column \\\"name\\\" requires a value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `note` = ? WHERE `id` = ? AND `note` \\u003c=\\u003e ?\",\"args\":[\"n\",2,\"é\\u003c\\u0026\\u003e\"],\"guard\":{\"sql\":\"SELECT `id`, `note` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[2],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"note\":{\"kind\":\"text\",\"text\":\"é\\u003c\\u0026\\u003e\"}},\"key_columns\":[\"id\"]}},{\"sql\":\"UPDATE `app`.`people` SET `name` = ? WHERE `id` = ? AND `name` \\u003c=\\u003e ?\",\"args\":[\"z\",1,\"a\"],\"guard\":{\"sql\":\"SELECT `id`, `name` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"a\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h1>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Select a writable non-key column.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Select a writable non-key column.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A primary key value is missing or NULL.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Enter a valid integer.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A cell is updated more than once in this batch. Keep one update for that cell and review again.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A staged delete overlaps another staged edit for the same primary key. Remove the conflicting edit and review again.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO `app`.`people` (`id`, `name`, `score`) VALUES (?, ?, ?)\",\"args\":[\"9\",\"n\",\"2.5\"],\"insert_columns\":[\"id\",\"name\",\"score\"]}],\"change_digest\":\"<h2>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Omit generated column \\\"twice\\\" to use its database value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"An insert contains an unknown column.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Column \\\"name\\\" requires a value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Column \\\"name\\\": Binary and truncated values cannot be edited.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM `app`.`people` WHERE `id` = ?\",\"args\":[1],\"guard\":{\"sql\":\"SELECT * FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"a\"},\"note\":{\"kind\":\"null\",\"text\":\"\"},\"score\":{\"kind\":\"text\",\"text\":\"1.50\"},\"twice\":{\"kind\":\"text\",\"text\":\"2\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h3>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Deleting a row requires every column from the loaded row.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose insert, delete or update for each staged row.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose a table and stage between one and 50 edits.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Choose a table and stage between one and 50 edits.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Native MySQL edits require a direct TRIGGER grant for this table or database to verify trigger safety.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `name` = ? WHERE `id` = ? AND `name` \\u003c=\\u003e ?\",\"args\":[\"z\",1,\"a\"],\"guard\":{\"sql\":\"SELECT `id`, `name` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"a\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h4>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`floaty` SET `v` = ? WHERE `k` = ? AND `v` \\u003c=\\u003e ?\",\"args\":[\"5\",1.100000023841858,\"1\"],\"guard\":{\"sql\":\"SELECT `k`, `v` FROM `app`.`floaty` WHERE `k` = ? FOR UPDATE\",\"args\":[1.100000023841858],\"original\":{\"k\":{\"kind\":\"text\",\"text\":\"1.1\"},\"v\":{\"kind\":\"text\",\"text\":\"1\"}},\"float32_keys\":[\"k\"],\"key_columns\":[\"k\"]}}],\"change_digest\":\"<h5>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A primary key contains an invalid floating-point value.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"DELETE FROM `app`.`floaty` WHERE `k` = ?\",\"args\":[-2.5],\"guard\":{\"sql\":\"SELECT * FROM `app`.`floaty` WHERE `k` = ? FOR UPDATE\",\"args\":[-2.5],\"original\":{\"k\":{\"kind\":\"text\",\"text\":\"-2.5\"},\"v\":{\"kind\":\"text\",\"text\":\"2\"}},\"float32_keys\":[\"k\"],\"key_columns\":[\"k\"]}}],\"change_digest\":\"<h6>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`pairs` SET `v` = ? WHERE `b` = ? AND `a` = ? AND `v` \\u003c=\\u003e ?\",\"args\":[\"21\",\"x\",2,\"20\"],\"guard\":{\"sql\":\"SELECT `b`, `a`, `v` FROM `app`.`pairs` WHERE `b` = ? AND `a` = ? FOR UPDATE\",\"args\":[\"x\",2],\"original\":{\"a\":{\"kind\":\"text\",\"text\":\"2\"},\"b\":{\"kind\":\"text\",\"text\":\"x\"},\"v\":{\"kind\":\"text\",\"text\":\"20\"}},\"key_columns\":[\"b\",\"a\"]}}],\"change_digest\":\"<h7>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`wide` SET `v` = ? WHERE `id` = ? AND `v` \\u003c=\\u003e ?\",\"args\":[\"2\",<h8>,\"1\"],\"guard\":{\"sql\":\"SELECT `id`, `v` FROM `app`.`wide` WHERE `id` = ? FOR UPDATE\",\"args\":[<h8>],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"<h8>\"},\"v\":{\"kind\":\"text\",\"text\":\"1\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h9>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Enter a valid unsigned integer.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO `app`.`counted` () VALUES ()\",\"args\":[]}],\"change_digest\":\"<h10>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"This table needs a primary key before cells can be edited.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO `app`.`nokey` (`v`) VALUES (?)\",\"args\":[\"1\"],\"insert_columns\":[\"v\"]}],\"change_digest\":\"<h11>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Native MySQL edits require an InnoDB table.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Native MySQL edits are unavailable for tables with triggers.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `name` = ? WHERE `id` = ? AND `name` \\u003c=\\u003e ?\",\"args\":[\"z\",1,\"a\"],\"guard\":{\"sql\":\"SELECT `id`, `name` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"a\"}},\"key_columns\":[\"id\"]}},{\"sql\":\"INSERT INTO `app`.`people` (`id`, `name`) VALUES (?, ?)\",\"args\":[\"9\",\"n\"],\"insert_columns\":[\"id\",\"name\"]},{\"sql\":\"DELETE FROM `app`.`people` WHERE `id` = ?\",\"args\":[2],\"guard\":{\"sql\":\"SELECT * FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[2],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"2\"},\"name\":{\"kind\":\"text\",\"text\":\"b\"},\"note\":{\"kind\":\"text\",\"text\":\"é\\u003c\\u0026\\u003e\"},\"score\":{\"kind\":\"text\",\"text\":\"-3.25\"},\"twice\":{\"kind\":\"text\",\"text\":\"4\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h12>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `score` = ? WHERE `id` = ? AND `score` \\u003c=\\u003e ?\",\"args\":[\"1.234\",1,\"1.50\"],\"guard\":{\"sql\":\"SELECT `id`, `score` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"score\":{\"kind\":\"text\",\"text\":\"1.50\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h13>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"MySQL reported a warning while applying a reviewed value. The transaction was rolled back.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `name` = ? WHERE `id` = ? AND `name` \\u003c=\\u003e ?\",\"args\":[\"z\",1,\"changed\"],\"guard\":{\"sql\":\"SELECT `id`, `name` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"changed\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h14>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"A row changed since it was loaded. The transaction was rolled back.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO `app`.`people` (`id`, `name`) VALUES (?, ?)\",\"args\":[\"1\",\"dup\"],\"insert_columns\":[\"id\",\"name\"]}],\"change_digest\":\"<h15>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Error 1062 (23000): Duplicate entry '1' for key 'PRIMARY'\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `name` = ? WHERE `id` = ? AND `name` \\u003c=\\u003e ?\",\"args\":[\"way too long for twenty\",1,\"a\"],\"guard\":{\"sql\":\"SELECT `id`, `name` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"a\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h16>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Error 1406 (22001): Data too long for column 'name' at row 1\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`floaty` SET `v` = ? WHERE `k` = ? AND `v` \\u003c=\\u003e ?\",\"args\":[\"5\",1.100000023841858,\"1\"],\"guard\":{\"sql\":\"SELECT `k`, `v` FROM `app`.`floaty` WHERE `k` = ? FOR UPDATE\",\"args\":[1.100000023841858],\"original\":{\"k\":{\"kind\":\"text\",\"text\":\"1.1\"},\"v\":{\"kind\":\"text\",\"text\":\"1\"}},\"float32_keys\":[\"k\"],\"key_columns\":[\"k\"]}},{\"sql\":\"DELETE FROM `app`.`floaty` WHERE `k` = ?\",\"args\":[-2.5],\"guard\":{\"sql\":\"SELECT * FROM `app`.`floaty` WHERE `k` = ? FOR UPDATE\",\"args\":[-2.5],\"original\":{\"k\":{\"kind\":\"text\",\"text\":\"-2.5\"},\"v\":{\"kind\":\"text\",\"text\":\"2\"}},\"float32_keys\":[\"k\"],\"key_columns\":[\"k\"]}}],\"change_digest\":\"<h17>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`pairs` SET `v` = ? WHERE `b` = ? AND `a` = ? AND `v` \\u003c=\\u003e ?\",\"args\":[\"21\",\"x\",2,\"20\"],\"guard\":{\"sql\":\"SELECT `b`, `a`, `v` FROM `app`.`pairs` WHERE `b` = ? AND `a` = ? FOR UPDATE\",\"args\":[\"x\",2],\"original\":{\"a\":{\"kind\":\"text\",\"text\":\"2\"},\"b\":{\"kind\":\"text\",\"text\":\"x\"},\"v\":{\"kind\":\"text\",\"text\":\"20\"}},\"key_columns\":[\"b\",\"a\"]}}],\"change_digest\":\"<h7>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`wide` SET `v` = ? WHERE `id` = ? AND `v` \\u003c=\\u003e ?\",\"args\":[\"2\",<h8>,\"1\"],\"guard\":{\"sql\":\"SELECT `id`, `v` FROM `app`.`wide` WHERE `id` = ? FOR UPDATE\",\"args\":[<h8>],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"<h8>\"},\"v\":{\"kind\":\"text\",\"text\":\"1\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h9>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO `app`.`counted` () VALUES ()\",\"args\":[]},{\"sql\":\"INSERT INTO `app`.`counted` (`v`) VALUES (?)\",\"args\":[null],\"insert_columns\":[\"v\"]}],\"change_digest\":\"<h18>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE `app`.`people` SET `name` = ? WHERE `id` = ? AND `name` \\u003c=\\u003e ?\",\"args\":[\"z\",1,\"a\"],\"guard\":{\"sql\":\"SELECT `id`, `name` FROM `app`.`people` WHERE `id` = ? FOR UPDATE\",\"args\":[1],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"name\":{\"kind\":\"text\",\"text\":\"a\"}},\"key_columns\":[\"id\"]}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The staged plan changed after review. Review it again before applying.\"}\n"
+  }
+]

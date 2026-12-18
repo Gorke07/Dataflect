@@ -1,0 +1,18 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"shop\",\"name\":\"kinds\",\"kind\":\"table\"},\"digest\":\"<h0>\",\"matched_rows\":1}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"unsupported_target\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"cancelled\"}}\n"
+  },
+  {
+    "code": null,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  }
+]

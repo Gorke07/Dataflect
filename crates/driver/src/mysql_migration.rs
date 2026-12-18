@@ -453,3 +453,44 @@ pub(crate) async fn run(apply: bool, target: &Source, input: &Input) -> Result<R
     };
     Err(if stop == Stop::Cancelled && committing.get() { Stop::CommitUnconfirmed } else { stop })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let target: Source = serde_json::from_value(serde_json::json!({
+            "engine": "mysql", "host": "target.example.com", "port": 3307, "database": "app", "user": "migrator",
+            "password": "secret", "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+            "client_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIID\n-----END CERTIFICATE-----\n",
+            "client_private_key_pem": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",
+            "mysql_session_time_zone": "+03:00",
+        }))
+        .unwrap();
+        let step = |column: &str| {
+            serde_json::json!({
+                "table": "tablö", "column": column, "add_type": "column", "data_type": "varchar(20)",
+                "source_witness": "a".repeat(64), "target_witness": "b".repeat(64),
+            })
+        };
+        let input: Input = serde_json::from_value(serde_json::json!({
+            "source": {
+                "engine": "mysql", "host": "source.example.com", "port": 3306, "database": "app", "user": "reader",
+                "password": "secret", "read_only": true,
+                "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n",
+            },
+            "source_schema": "şema", "target_schema": "şema", "environment": "production",
+            "steps": [step("isim"), step("soyad")],
+        }))
+        .unwrap();
+        let server = |id: &str| Server { Flavor: "mysql".into(), Version: "8.4.3".into(), ID: id.into(), CaseMode: 0 };
+        let statement = "ALTER TABLE `şema`.`tablö` ADD COLUMN `isim` varchar(20), ADD COLUMN `soyad` varchar(20), ALGORITHM=INSTANT;";
+        let (source_server, target_server) = (server("3e11fa47-71ca-11e1-9e33-c80aa9429562"), server("4f22fb58-82db-22f2-af44-d91bb0530673"));
+        assert_eq!(
+            digest(&target, &input, statement, &source_server, &target_server, "1234").unwrap(),
+            "52b5eee5e2fb52c4f70c51084408d3854721664f9ce874b1fbd94da317c09238"
+        );
+    }
+}

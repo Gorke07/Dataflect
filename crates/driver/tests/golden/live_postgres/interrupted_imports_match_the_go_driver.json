@@ -1,0 +1,18 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_import\":{\"rows\":1,\"source_fields\":[\"id\",\"name\"],\"target_fields\":[{\"name\":\"id\",\"data_type\":\"integer\",\"required\":true},{\"name\":\"name\",\"data_type\":\"text\",\"required\":true},{\"name\":\"price\",\"data_type\":\"numeric(8,2)\",\"required\":false},{\"name\":\"qty\",\"data_type\":\"smallint\",\"required\":false},{\"name\":\"ratio\",\"data_type\":\"real\",\"required\":false},{\"name\":\"score\",\"data_type\":\"double precision\",\"required\":false},{\"name\":\"flag\",\"data_type\":\"boolean\",\"required\":false},{\"name\":\"born\",\"data_type\":\"date\",\"required\":false},{\"name\":\"at\",\"data_type\":\"timestamp(3) without time zone\",\"required\":false},{\"name\":\"seen\",\"data_type\":\"timestamp with time zone\",\"required\":false},{\"name\":\"uid\",\"data_type\":\"uuid\",\"required\":false},{\"name\":\"doc\",\"data_type\":\"jsonb\",\"required\":false},{\"name\":\"raw\",\"data_type\":\"bytea\",\"required\":false},{\"name\":\"short\",\"data_type\":\"character varying(4)\",\"required\":false},{\"name\":\"made\",\"data_type\":\"timestamp without time zone\",\"required\":false}],\"preview\":{\"columns\":[\"id\",\"name\"],\"rows\":[[{\"kind\":\"number\",\"text\":\"9\"},{\"kind\":\"text\",\"text\":\"x\"}]],\"more_rows\":false,\"hidden_columns\":0},\"digest\":\"<h0>\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_import_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_import_issue\":{\"code\":\"cancelled\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_import_issue\":{\"code\":\"target_unavailable\"}}\n"
+  }
+]

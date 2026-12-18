@@ -1,0 +1,218 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,tiny,small,medium,big,ubig,f,d,price,yr,flag,name,body,fixed,born,seen,span,doc,kind,tags\n1,-128,65535,-8388608,-<h0>,<h1>,3.14159,2.718281828459045,-12.5000,2024,\\N,'=SUM(A1),\"\\Q\"\"line\\r\\nnext\"\"\",abc,2024-02-29,2024-02-29 12:34:56.789000,'-838:59:59.000,\"{\"\"a\"\": \"\"<b>&\"\"}\",'=b,\"x,y\"\n2,\\N,0,0,0,<h2>,1e-07,1e+300,0.0000,1901,\\N,\\E,\\\\back,\\E,1000-01-01,9999-12-31 23:59:59.000000,00:00:00.000,null,a,\\E\n3,5,1,1,1,0,100000,1.2345675e+06,99999999.9999,\\N,\\N,\"' \t-lead, \"\"q\"\"\",\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n4,-5,2,2,-7,1,-0.5,-1e-07,-0.0001,\\N,\\N,'-5,'+x,'@,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"tiny\":-128,\"small\":65535,\"medium\":-8388608,\"big\":-<h0>,\"ubig\":<h1>,\"f\":3.14159,\"d\":2.718281828459045,\"price\":-12.5000,\"yr\":2024,\"flag\":null,\"name\":\"=SUM(A1)\",\"body\":\"line\\r\\nnext\",\"fixed\":\"abc\",\"born\":\"2024-02-29\",\"seen\":\"2024-02-29 12:34:56.789000\",\"span\":\"-838:59:59.000\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"kind\":\"=b\",\"tags\":\"x,y\"}\n{\"id\":2,\"tiny\":null,\"small\":0,\"medium\":0,\"big\":0,\"ubig\":<h2>,\"f\":1e-7,\"d\":1e+300,\"price\":0.0000,\"yr\":1901,\"flag\":null,\"name\":\"\",\"body\":\"\\\\back\",\"fixed\":\"\",\"born\":\"1000-01-01\",\"seen\":\"9999-12-31 23:59:59.000000\",\"span\":\"00:00:00.000\",\"doc\":\"null\",\"kind\":\"a\",\"tags\":\"\"}\n{\"id\":3,\"tiny\":5,\"small\":1,\"medium\":1,\"big\":1,\"ubig\":0,\"f\":100000,\"d\":1234567.5,\"price\":99999999.9999,\"yr\":null,\"flag\":null,\"name\":\" \\t-lead, \\\"q\\\"\",\"body\":null,\"fixed\":null,\"born\":null,\"seen\":null,\"span\":null,\"doc\":null,\"kind\":null,\"tags\":null}\n{\"id\":4,\"tiny\":-5,\"small\":2,\"medium\":2,\"big\":-7,\"ubig\":1,\"f\":-0.5,\"d\":-1e-7,\"price\":-0.0001,\"yr\":null,\"flag\":null,\"name\":\"-5\",\"body\":\"+x\",\"fixed\":\"@\",\"born\":null,\"seen\":null,\"span\":null,\"doc\":null,\"kind\":null,\"tags\":null}\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,tiny,small,medium,big,ubig,f,d,price,yr,flag,name,body,fixed,born,seen,span,doc,kind,tags\n1,-128,65535,-8388608,-<h0>,<h1>,3.14159,2.718281828459045,-12.5000,2024,\\N,'=SUM(A1),\"\\Q\"\"line\\r\\nnext\"\"\",abc,2024-02-29,2024-02-29 12:34:56.789000,'-838:59:59.000,\"{\"\"a\"\": \"\"<b>&\"\"}\",'=b,\"x,y\"\n2,\\N,0,0,0,<h2>,1e-07,1e+300,0.0000,1901,\\N,\\E,\\\\back,\\E,1000-01-01,9999-12-31 23:59:59.000000,00:00:00.000,null,a,\\E\n3,5,1,1,1,0,100000,1.2345675e+06,99999999.9999,\\N,\\N,\"' \t-lead, \"\"q\"\"\",\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n4,-5,2,2,-7,1,-0.5,-1e-07,-0.0001,\\N,\\N,'-5,'+x,'@,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"tiny\":-128,\"small\":65535,\"medium\":-8388608,\"big\":-<h0>,\"ubig\":<h1>,\"f\":3.14159,\"d\":2.718281828459045,\"price\":-12.5000,\"yr\":2024,\"flag\":null,\"name\":\"=SUM(A1)\",\"body\":\"line\\r\\nnext\",\"fixed\":\"abc\",\"born\":\"2024-02-29\",\"seen\":\"2024-02-29 12:34:56.789000\",\"span\":\"-838:59:59.000\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"kind\":\"=b\",\"tags\":\"x,y\"}\n{\"id\":2,\"tiny\":null,\"small\":0,\"medium\":0,\"big\":0,\"ubig\":<h2>,\"f\":1e-7,\"d\":1e+300,\"price\":0.0000,\"yr\":1901,\"flag\":null,\"name\":\"\",\"body\":\"\\\\back\",\"fixed\":\"\",\"born\":\"1000-01-01\",\"seen\":\"9999-12-31 23:59:59.000000\",\"span\":\"00:00:00.000\",\"doc\":\"null\",\"kind\":\"a\",\"tags\":\"\"}\n{\"id\":3,\"tiny\":5,\"small\":1,\"medium\":1,\"big\":1,\"ubig\":0,\"f\":100000,\"d\":1234567.5,\"price\":99999999.9999,\"yr\":null,\"flag\":null,\"name\":\" \\t-lead, \\\"q\\\"\",\"body\":null,\"fixed\":null,\"born\":null,\"seen\":null,\"span\":null,\"doc\":null,\"kind\":null,\"tags\":null}\n{\"id\":4,\"tiny\":-5,\"small\":2,\"medium\":2,\"big\":-7,\"ubig\":1,\"f\":-0.5,\"d\":-1e-7,\"price\":-0.0001,\"yr\":null,\"flag\":null,\"name\":\"-5\",\"body\":\"+x\",\"fixed\":\"@\",\"born\":null,\"seen\":null,\"span\":null,\"doc\":null,\"kind\":null,\"tags\":null}\n\n<end 4>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"b\":{\"$binary\":\"AP8Q\"},\"bl\":{\"$binary\":\"3q2+7w==\"},\"bits\":{\"$binary\":\"Aqo=\"}}\n{\"id\":2,\"b\":{\"$binary\":\"\"},\"bl\":{\"$binary\":\"\"},\"bits\":{\"$binary\":\"AAA=\"}}\n{\"id\":3,\"b\":null,\"bl\":null,\"bits\":null}\n\n<end 3>"
+  },
+  {
+    "code": 24,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 24,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,at\n1,\\N\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"at\":null}\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,at\n1,2024-01-02T00:04:05.123456Z\n2,\\N\n3,2038-01-19T00:14:07Z\n\n<end 3>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"at\":\"2024-01-02T00:04:05.123456Z\"}\n{\"id\":2,\"at\":null}\n{\"id\":3,\"at\":\"2038-01-19T00:14:07Z\"}\n\n<end 3>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,at\n1,2024-01-02T00:04:05.123456Z\n2,\\N\n3,2038-01-19T00:14:07Z\n\n<end 3>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"at\":\"2024-01-02T00:04:05.123456Z\"}\n{\"id\":2,\"at\":null}\n{\"id\":3,\"at\":\"2038-01-19T00:14:07Z\"}\n\n<end 3>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,at\n1,2024-01-02T00:04:05.123456Z\n2,\\N\n3,2038-01-19T00:14:07Z\n\n<end 3>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"at\":\"2024-01-02T00:04:05.123456Z\"}\n{\"id\":2,\"at\":null}\n{\"id\":3,\"at\":\"2038-01-19T00:14:07Z\"}\n\n<end 3>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,tiny,small,medium,big,ubig,f,d,price,yr,flag,name,body,fixed,born,seen,span,doc,kind,tags\n1,-128,65535,-8388608,-<h0>,<h1>,3.14159,2.718281828459045,-12.5000,2024,\\N,'=SUM(A1),\"\\Q\"\"line\\r\\nnext\"\"\",abc,2024-02-29,2024-02-29 12:34:56.789000,'-838:59:59.000,\"{\"\"a\"\": \"\"<b>&\"\"}\",'=b,\"x,y\"\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"tiny\":-128,\"small\":65535,\"medium\":-8388608,\"big\":-<h0>,\"ubig\":<h1>,\"f\":3.14159,\"d\":2.718281828459045,\"price\":-12.5000,\"yr\":2024,\"flag\":null,\"name\":\"=SUM(A1)\",\"body\":\"line\\r\\nnext\",\"fixed\":\"abc\",\"born\":\"2024-02-29\",\"seen\":\"2024-02-29 12:34:56.789000\",\"span\":\"-838:59:59.000\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"kind\":\"=b\",\"tags\":\"x,y\"}\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,tiny,small,medium,big,ubig,f,d,price,yr,flag,name,body,fixed,born,seen,span,doc,kind,tags\n1,-128,65535,-8388608,-<h0>,<h1>,3.14159,2.718281828459045,-12.5000,2024,\\N,'=SUM(A1),\"\\Q\"\"line\\r\\nnext\"\"\",abc,2024-02-29,2024-02-29 12:34:56.789000,'-838:59:59.000,\"{\"\"a\"\": \"\"<b>&\"\"}\",'=b,\"x,y\"\n2,\\N,0,0,0,<h2>,1e-07,1e+300,0.0000,1901,\\N,\\E,\\\\back,\\E,1000-01-01,9999-12-31 23:59:59.000000,00:00:00.000,null,a,\\E\n3,5,1,1,1,0,100000,1.2345675e+06,99999999.9999,\\N,\\N,\"' \t-lead, \"\"q\"\"\",\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n4,-5,2,2,-7,1,-0.5,-1e-07,-0.0001,\\N,\\N,'-5,'+x,'@,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"tiny\":-128,\"small\":65535,\"medium\":-8388608,\"big\":-<h0>,\"ubig\":<h1>,\"f\":3.14159,\"d\":2.718281828459045,\"price\":-12.5000,\"yr\":2024,\"flag\":null,\"name\":\"=SUM(A1)\",\"body\":\"line\\r\\nnext\",\"fixed\":\"abc\",\"born\":\"2024-02-29\",\"seen\":\"2024-02-29 12:34:56.789000\",\"span\":\"-838:59:59.000\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"kind\":\"=b\",\"tags\":\"x,y\"}\n{\"id\":2,\"tiny\":null,\"small\":0,\"medium\":0,\"big\":0,\"ubig\":<h2>,\"f\":1e-7,\"d\":1e+300,\"price\":0.0000,\"yr\":1901,\"flag\":null,\"name\":\"\",\"body\":\"\\\\back\",\"fixed\":\"\",\"born\":\"1000-01-01\",\"seen\":\"9999-12-31 23:59:59.000000\",\"span\":\"00:00:00.000\",\"doc\":\"null\",\"kind\":\"a\",\"tags\":\"\"}\n{\"id\":3,\"tiny\":5,\"small\":1,\"medium\":1,\"big\":1,\"ubig\":0,\"f\":100000,\"d\":1234567.5,\"price\":99999999.9999,\"yr\":null,\"flag\":null,\"name\":\" \\t-lead, \\\"q\\\"\",\"body\":null,\"fixed\":null,\"born\":null,\"seen\":null,\"span\":null,\"doc\":null,\"kind\":null,\"tags\":null}\n{\"id\":4,\"tiny\":-5,\"small\":2,\"medium\":2,\"big\":-7,\"ubig\":1,\"f\":-0.5,\"d\":-1e-7,\"price\":-0.0001,\"yr\":null,\"flag\":null,\"name\":\"-5\",\"body\":\"+x\",\"fixed\":\"@\",\"born\":null,\"seen\":null,\"span\":null,\"doc\":null,\"kind\":null,\"tags\":null}\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,tiny,small,medium,big,ubig,f,d,price,yr,flag,name,body,fixed,born,seen,span,doc,kind,tags\n4,-5,2,2,-7,1,-0.5,-1e-07,-0.0001,\\N,\\N,'-5,'+x,'@,\\N,\\N,\\N,\\N,\\N,\\N\n2,\\N,0,0,0,<h2>,1e-07,1e+300,0.0000,1901,\\N,\\E,\\\\back,\\E,1000-01-01,9999-12-31 23:59:59.000000,00:00:00.000,null,a,\\E\n1,-128,65535,-8388608,-<h0>,<h1>,3.14159,2.718281828459045,-12.5000,2024,\\N,'=SUM(A1),\"\\Q\"\"line\\r\\nnext\"\"\",abc,2024-02-29,2024-02-29 12:34:56.789000,'-838:59:59.000,\"{\"\"a\"\": \"\"<b>&\"\"}\",'=b,\"x,y\"\n3,5,1,1,1,0,100000,1.2345675e+06,99999999.9999,\\N,\\N,\"' \t-lead, \"\"q\"\"\",\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":4,\"tiny\":-5,\"small\":2,\"medium\":2,\"big\":-7,\"ubig\":1,\"f\":-0.5,\"d\":-1e-7,\"price\":-0.0001,\"yr\":null,\"flag\":null,\"name\":\"-5\",\"body\":\"+x\",\"fixed\":\"@\",\"born\":null,\"seen\":null,\"span\":null,\"doc\":null,\"kind\":null,\"tags\":null}\n{\"id\":2,\"tiny\":null,\"small\":0,\"medium\":0,\"big\":0,\"ubig\":<h2>,\"f\":1e-7,\"d\":1e+300,\"price\":0.0000,\"yr\":1901,\"flag\":null,\"name\":\"\",\"body\":\"\\\\back\",\"fixed\":\"\",\"born\":\"1000-01-01\",\"seen\":\"9999-12-31 23:59:59.000000\",\"span\":\"00:00:00.000\",\"doc\":\"null\",\"kind\":\"a\",\"tags\":\"\"}\n{\"id\":1,\"tiny\":-128,\"small\":65535,\"medium\":-8388608,\"big\":-<h0>,\"ubig\":<h1>,\"f\":3.14159,\"d\":2.718281828459045,\"price\":-12.5000,\"yr\":2024,\"flag\":null,\"name\":\"=SUM(A1)\",\"body\":\"line\\r\\nnext\",\"fixed\":\"abc\",\"born\":\"2024-02-29\",\"seen\":\"2024-02-29 12:34:56.789000\",\"span\":\"-838:59:59.000\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"kind\":\"=b\",\"tags\":\"x,y\"}\n{\"id\":3,\"tiny\":5,\"small\":1,\"medium\":1,\"big\":1,\"ubig\":0,\"f\":100000,\"d\":1234567.5,\"price\":99999999.9999,\"yr\":null,\"flag\":null,\"name\":\" \\t-lead, \\\"q\\\"\",\"body\":null,\"fixed\":null,\"born\":null,\"seen\":null,\"span\":null,\"doc\":null,\"kind\":null,\"tags\":null}\n\n<end 4>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,name\n1,'=SUM(A1)\n2,\\E\n3,\"' \t-lead, \"\"q\"\"\"\n4,'-5\n\n<end 4>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"name\":\"=SUM(A1)\"}\n{\"id\":2,\"name\":\"\"}\n{\"id\":3,\"name\":\" \\t-lead, \\\"q\\\"\"}\n{\"id\":4,\"name\":\"-5\"}\n\n<end 4>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1'=name,\" spaced\",dup\n'@a,1,2\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"=name\":\"@a\",\" spaced\":1,\"dup\":2}\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,id\n1,1\n2,2\n3,3\n4,4\n\n<end 4>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,tiny,small,medium,big,ubig,f,d,price,yr,flag,name,body,fixed,born,seen,span,doc,kind,tags\n1,-128,65535,-8388608,-<h0>,<h1>,3.14159,2.718281828459045,-12.5000,2024,\\N,'=SUM(A1),\"\\Q\"\"line\\r\\nnext\"\"\",abc,2024-02-29,2024-02-29 12:34:56.789000,'-838:59:59.000,\"{\"\"a\"\": \"\"<b>&\"\"}\",'=b,\"x,y\"\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"tiny\":-128,\"small\":65535,\"medium\":-8388608,\"big\":-<h0>,\"ubig\":<h1>,\"f\":3.14159,\"d\":2.718281828459045,\"price\":-12.5000,\"yr\":2024,\"flag\":null,\"name\":\"=SUM(A1)\",\"body\":\"line\\r\\nnext\",\"fixed\":\"abc\",\"born\":\"2024-02-29\",\"seen\":\"2024-02-29 12:34:56.789000\",\"span\":\"-838:59:59.000\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"kind\":\"=b\",\"tags\":\"x,y\"}\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,tiny,small,medium,big,ubig,f,d,price,yr,flag,name,body,fixed,born,seen,span,doc,kind,tags\n1,-128,65535,-8388608,-<h0>,<h1>,3.14159,2.718281828459045,-12.5000,2024,\\N,'=SUM(A1),\"\\Q\"\"line\\r\\nnext\"\"\",abc,2024-02-29,2024-02-29 12:34:56.789000,'-838:59:59.000,\"{\"\"a\"\": \"\"<b>&\"\"}\",'=b,\"x,y\"\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"tiny\":-128,\"small\":65535,\"medium\":-8388608,\"big\":-<h0>,\"ubig\":<h1>,\"f\":3.14159,\"d\":2.718281828459045,\"price\":-12.5000,\"yr\":2024,\"flag\":null,\"name\":\"=SUM(A1)\",\"body\":\"line\\r\\nnext\",\"fixed\":\"abc\",\"born\":\"2024-02-29\",\"seen\":\"2024-02-29 12:34:56.789000\",\"span\":\"-838:59:59.000\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"kind\":\"=b\",\"tags\":\"x,y\"}\n\n<end 1>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1'=x,n,dec_lit,dbl,u\n1,\\N,1.5,1000,1\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"=x\":1,\"n\":null,\"dec_lit\":1.5,\"dbl\":1000,\"u\":1}\n\n<end 1>"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,tiny,small,medium,big,ubig,f,d,price,yr,flag,name,body,fixed,born,seen,span,doc,kind,tags\n1,-128,65535,-8388608,-<h0>,<h1>,3.14159,2.718281828459045,-12.5000,2024,\\N,'=SUM(A1),\"\\Q\"\"line\\r\\nnext\"\"\",abc,2024-02-29,2024-02-29 12:34:56.789000,'-838:59:59.000,\"{\"\"a\"\": \"\"<b>&\"\"}\",'=b,\"x,y\"\n\n<end 1>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"tiny\":-128,\"small\":65535,\"medium\":-8388608,\"big\":-<h0>,\"ubig\":<h1>,\"f\":3.14159,\"d\":2.718281828459045,\"price\":-12.5000,\"yr\":2024,\"flag\":null,\"name\":\"=SUM(A1)\",\"body\":\"line\\r\\nnext\",\"fixed\":\"abc\",\"born\":\"2024-02-29\",\"seen\":\"2024-02-29 12:34:56.789000\",\"span\":\"-838:59:59.000\",\"doc\":\"{\\\"a\\\": \\\"\\u003cb\\u003e\\u0026\\\"}\",\"kind\":\"=b\",\"tags\":\"x,y\"}\n\n<end 1>"
+  }
+]

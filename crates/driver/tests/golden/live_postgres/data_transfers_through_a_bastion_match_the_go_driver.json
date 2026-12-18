@@ -1,0 +1,42 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":3,\"statements\":[\"UPDATE ONLY \\\"shop\\\".\\\"dst\\\" SET \\\"name\\\"=CAST($1::text AS text),\\\"price\\\"=CAST($2::text AS numeric),\\\"ratio\\\"=CAST($3::text AS real),\\\"score\\\"=CAST($4::text AS double precision),\\\"flag\\\"=CAST($5::text AS boolean),\\\"born\\\"=CAST($6::text AS date),\\\"doc\\\"=CAST($7::text AS jsonb),\\\"raw\\\"=CAST($8::text AS bytea) WHERE \\\"id\\\"=CAST($9::text AS integer)\",\"INSERT INTO \\\"shop\\\".\\\"dst\\\" (\\\"id\\\",\\\"name\\\",\\\"price\\\",\\\"ratio\\\",\\\"score\\\",\\\"flag\\\",\\\"born\\\",\\\"at\\\",\\\"seen\\\",\\\"uid\\\",\\\"doc\\\",\\\"raw\\\") VALUES (CAST($1::text AS integer),CAST($2::text AS text),CAST($3::text AS numeric),CAST($4::text AS real),CAST($5::text AS double precision),CAST($6::text AS boolean),CAST($7::text AS date),CAST($8::text AS timestamp without time zone),CAST($9::text AS timestamp with time zone),CAST($10::text AS uuid),CAST($11::text AS jsonb),CAST($12::text AS bytea))\",\"DELETE FROM ONLY \\\"shop\\\".\\\"dst\\\" WHERE \\\"id\\\"=CAST($1::text AS integer)\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":3}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":3,\"statements\":[\"UPDATE ONLY \\\"shop\\\".\\\"dst\\\" SET \\\"name\\\"=CAST($1::text AS text),\\\"price\\\"=CAST($2::text AS numeric),\\\"ratio\\\"=CAST($3::text AS real),\\\"score\\\"=CAST($4::text AS double precision),\\\"flag\\\"=CAST($5::text AS boolean),\\\"born\\\"=CAST($6::text AS date),\\\"doc\\\"=CAST($7::text AS jsonb),\\\"raw\\\"=CAST($8::text AS bytea) WHERE \\\"id\\\"=CAST($9::text AS integer)\",\"INSERT INTO \\\"shop\\\".\\\"dst\\\" (\\\"id\\\",\\\"name\\\",\\\"price\\\",\\\"ratio\\\",\\\"score\\\",\\\"flag\\\",\\\"born\\\",\\\"at\\\",\\\"seen\\\",\\\"uid\\\",\\\"doc\\\",\\\"raw\\\") VALUES (CAST($1::text AS integer),CAST($2::text AS text),CAST($3::text AS numeric),CAST($4::text AS real),CAST($5::text AS double precision),CAST($6::text AS boolean),CAST($7::text AS date),CAST($8::text AS timestamp without time zone),CAST($9::text AS timestamp with time zone),CAST($10::text AS uuid),CAST($11::text AS jsonb),CAST($12::text AS bytea))\",\"DELETE FROM ONLY \\\"shop\\\".\\\"dst\\\" WHERE \\\"id\\\"=CAST($1::text AS integer)\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":3}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":3,\"statements\":[\"UPDATE ONLY \\\"shop\\\".\\\"dst\\\" SET \\\"name\\\"=CAST($1::text AS text),\\\"price\\\"=CAST($2::text AS numeric),\\\"ratio\\\"=CAST($3::text AS real),\\\"score\\\"=CAST($4::text AS double precision),\\\"flag\\\"=CAST($5::text AS boolean),\\\"born\\\"=CAST($6::text AS date),\\\"doc\\\"=CAST($7::text AS jsonb),\\\"raw\\\"=CAST($8::text AS bytea) WHERE \\\"id\\\"=CAST($9::text AS integer)\",\"INSERT INTO \\\"shop\\\".\\\"dst\\\" (\\\"id\\\",\\\"name\\\",\\\"price\\\",\\\"ratio\\\",\\\"score\\\",\\\"flag\\\",\\\"born\\\",\\\"at\\\",\\\"seen\\\",\\\"uid\\\",\\\"doc\\\",\\\"raw\\\") VALUES (CAST($1::text AS integer),CAST($2::text AS text),CAST($3::text AS numeric),CAST($4::text AS real),CAST($5::text AS double precision),CAST($6::text AS boolean),CAST($7::text AS date),CAST($8::text AS timestamp without time zone),CAST($9::text AS timestamp with time zone),CAST($10::text AS uuid),CAST($11::text AS jsonb),CAST($12::text AS bytea))\",\"DELETE FROM ONLY \\\"shop\\\".\\\"dst\\\" WHERE \\\"id\\\"=CAST($1::text AS integer)\"]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer\":{\"rows\":3}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_transfer_issue\":{\"code\":\"cancelled\"}}\n"
+  }
+]

@@ -1,0 +1,18 @@
+[
+  {
+    "code": 0,
+    "len": 245912
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"review\":{\"destination\":\"copy\",\"environment\":\"development\",\"digest\":\"<h0>\",\"bytes\":245846,\"objects\":9}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"result\":{\"outcome\":\"restored\",\"objects\":6}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"issue\":{\"code\":\"failed\",\"outcome\":\"before_creation\"}}\n"
+  }
+]

@@ -1136,4 +1136,19 @@ mod tests {
         assert_eq!(real_number("-0012.50e-3"), "-12.50e-3");
         assert_eq!(real_number("7"), "7");
     }
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let sql = "UPDATE \"şema\".\"tablö\" SET name = {{name}} WHERE id = 1";
+        let preimages = vec!["a".repeat(64), "b".repeat(64)];
+        let without = digest(sql, "production", "identity-1", &"c".repeat(64), &preimages, None);
+        assert_eq!(without, "1961937e9d77f8abd7fe08f6d9b9d476847851a99e0ed9e6e688beba1b79232b");
+        let parameters = BTreeMap::from([
+            ("name".to_owned(), Parameter { kind: Some("text".into()), text: Some("Zoë".into()) }),
+            ("other".to_owned(), Parameter { kind: Some("null".into()), text: None }),
+        ]);
+        let with = digest(sql, "production", "identity-1", &"c".repeat(64), &preimages, Some(&parameters));
+        assert_eq!(with, "84cc6570e58944498e4c3171121efee254cd32c3f011845370e431c8fbb41d91");
+    }
 }

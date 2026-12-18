@@ -669,3 +669,46 @@ fn digest(source: &Source, object: &Object, environment: &str, identity: &str, f
     .map_err(|_| WriteError::text("json: unsupported value"))?;
     Ok(Sha256::digest(encoded.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "engine": "postgres", "host": "db.example.com", "port": 5433, "database": "app", "user": "reviewer",
+            "password": "secret", "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        }))
+        .unwrap();
+        let object: Object = serde_json::from_value(serde_json::json!({"schema": "şema", "name": "tablö", "kind": "table"})).unwrap();
+        let fields = [Column {
+            Name: "id".into(),
+            Type: "integer".into(),
+            Nullable: "NO".into(),
+            Default: NullString { String: "0".into(), Valid: true },
+            Primary: 1,
+            Generated: false,
+            Identity: true,
+            ComparisonType: "integer".into(),
+        }];
+        let original = BTreeMap::from([("id".to_owned(), Cell { kind: "number".into(), text: "1".into() })]);
+        let updates = [Update {
+            sql: "UPDATE \"şema\".\"tablö\" SET \"name\" = $1 WHERE \"id\" = $2".into(),
+            args: vec![Arg::Text("Zoë".into()), Arg::Integer(1), Arg::Null, Arg::Float(1.5)],
+            guard: Some(Guard {
+                sql: "SELECT * FROM \"şema\".\"tablö\" WHERE \"id\" = $1 FOR UPDATE".into(),
+                args: vec![Arg::Integer(1)],
+                original,
+                float32_keys: Vec::new(),
+                key_columns: Vec::new(),
+            }),
+            insert_columns: Vec::new(),
+        }];
+        assert_eq!(
+            digest(&source, &object, "production", "identity-1", &fields, &updates).unwrap(),
+            "87f40aa1b57bea53642429105b2b7bdabe82c58cb1aa81de51e182cfe468146f"
+        );
+    }
+}

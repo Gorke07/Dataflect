@@ -6,12 +6,9 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Run the policy diagnostic: its output and exit code.
-fn diagnose(driver: &std::path::Path, args: &[&str], stdin: &[u8], env: &[(&str, &std::ffi::OsStr)], answer_here: bool) -> (String, Option<i32>) {
+fn diagnose(driver: &std::path::Path, args: &[&str], stdin: &[u8], env: &[(&str, &std::ffi::OsStr)]) -> (String, Option<i32>) {
     let mut command = Command::new(driver);
     command.args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    if answer_here {
-        command.env("DATAFLECT_DRIVER_NO_DELEGATION", "1");
-    }
     command.envs(env.iter().copied());
     let mut child = command.spawn().unwrap();
     let _ = child.stdin.take().unwrap().write_all(stdin);
@@ -20,9 +17,12 @@ fn diagnose(driver: &std::path::Path, args: &[&str], stdin: &[u8], env: &[(&str,
 }
 
 fn same(args: &[&str], stdin: &[u8], env: &[(&str, &std::ffi::OsStr)]) -> Option<String> {
-    let go = common::go_driver()?;
-    let want = diagnose(&go, args, stdin, env, false);
-    let have = diagnose(&common::rust_driver(), args, stdin, env, true);
+    let (recorded, _) = common::reference_with(|go| {
+        let (stdout, code) = diagnose(go, args, stdin, env);
+        (common::Outcome { raw: stdout.as_bytes().to_vec(), stdout, code }, std::time::Duration::ZERO)
+    });
+    let want = (recorded.stdout, recorded.code);
+    let have = diagnose(&common::rust_driver(), args, stdin, env);
     assert_eq!(have, want, "{args:?} {}", String::from_utf8_lossy(stdin));
     Some(want.0)
 }
@@ -62,6 +62,7 @@ const POLICIES: &[&str] = &[
 
 #[test]
 fn policies_validate_as_in_go() {
+    let _replies = common::replies();
     for policy in POLICIES {
         if same(&["--check-database-write-policy", "--validate-stdin"], policy.as_bytes(), &[]).is_none() {
             return;
@@ -77,6 +78,7 @@ fn policies_validate_as_in_go() {
 
 #[test]
 fn supplemental_policies_load_as_in_go() {
+    let _replies = common::replies();
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
     assert_eq!(

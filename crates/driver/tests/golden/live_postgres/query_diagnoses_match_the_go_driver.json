@@ -1,0 +1,343 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":7}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":43}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":18}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"indeterminate_parameter\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":17}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":17}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":18}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":18}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_table\",\"position\":14}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_table\",\"position\":14}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":43}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":43}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":21}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":21}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"indeterminate_parameter\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"indeterminate_parameter\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\",\"position\":9}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\",\"position\":9}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\",\"position\":8}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\",\"position\":8}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"valid\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"permission_denied\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unknown_column\",\"position\":7}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"authentication_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"syntax\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"tls_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Invalid database request.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Invalid database request.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"sql_diagnosis\":{\"kind\":\"unsupported\"}}\n",
+    "rust": {
+      "code": 0,
+      "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Invalid database request.\"}\n"
+    },
+    "numbered": 0
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Invalid database request.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"Invalid database request.\"}\n"
+  }
+]

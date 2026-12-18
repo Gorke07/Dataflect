@@ -137,8 +137,8 @@ pub(crate) fn valid_catalog_identifier(name: &str) -> bool {
     !name.is_empty() && name.len() <= IDENTIFIER_LIMIT && !name.chars().any(refused_character)
 }
 
-/// Go's `unicode.IsControl` or `unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)`, generated from the tables of the
-/// Go release that builds the driver (Unicode 17.0.0).
+/// Go's `unicode.IsControl` or `unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)`, generated from the tables of Go
+/// 1.27 (Unicode 17.0.0), with which the Go driver was last built.
 pub(crate) fn refused_character(char: char) -> bool {
     const RANGES: &[(u32, u32)] = &[
         (0x0, 0x1F),

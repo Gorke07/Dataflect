@@ -1,0 +1,6 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_read_issue\":{\"code\":\"timeout\"}}\n"
+  }
+]

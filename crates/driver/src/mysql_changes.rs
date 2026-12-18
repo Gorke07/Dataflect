@@ -687,4 +687,34 @@ mod tests {
         assert_eq!(bound("datetime(3)", " 2024-01-01 ").unwrap(), ("CAST(? AS DATETIME(6))".into(), vec![Arg::Text(" 2024-01-01 ".into())]));
         assert_eq!(bound("varchar(9)", " a ").unwrap(), ("?".into(), vec![Arg::Text(" a ".into())]));
     }
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "engine": "mysql", "host": "db.example.com", "port": 3307, "database": "app", "user": "reviewer",
+            "password": "secret", "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+            "mysql_session_time_zone": "+03:00",
+        }))
+        .unwrap();
+        let object: Object = serde_json::from_value(serde_json::json!({"schema": "şema", "name": "tablö", "kind": "table"})).unwrap();
+        let fields = [column("id", "float")];
+        let original = BTreeMap::from([("id".to_owned(), Cell { kind: "number".into(), text: "1.5".into() })]);
+        let updates = [Update {
+            sql: "INSERT INTO `şema`.`tablö` (`id`, `name`) VALUES (?, ?)".into(),
+            args: vec![Arg::Float(1.5), Arg::Text("Zoë".into()), Arg::Unsigned(7), Arg::Null],
+            guard: Some(Guard {
+                sql: "SELECT * FROM `şema`.`tablö` WHERE `id` = ? FOR UPDATE".into(),
+                args: vec![Arg::Float(1.5)],
+                original,
+                float32_keys: vec!["id".into()],
+                key_columns: vec!["id".into()],
+            }),
+            insert_columns: vec!["id".into(), "name".into()],
+        }];
+        assert_eq!(
+            digest(&source, &object, "review-1", "identity-1", &fields, &updates).unwrap(),
+            "b8b9657b38b66a024dc38cc417dda13cb6fab18698b0a53ccda4a9bae269ba33"
+        );
+    }
 }

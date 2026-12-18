@@ -1,0 +1,14 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"UPDATE \\\"public\\\".\\\"odd\\u0026\\u003c\\u003e\\u2028\\\" SET \\\"na\\u003cme\\u003e\\u0026\\u2028😀\\\" = CAST($1::text AS text) WHERE \\\"id\\\" = CAST($2::text AS integer) AND \\\"na\\u003cme\\u003e\\u0026\\u2028😀\\\" IS NOT DISTINCT FROM CAST($3::text AS text)\",\"args\":[\"\\u003cb\\u003e\\u0026\\u2028😀\\u0001\",\"1\",\"x\\u0001y\"],\"guard\":{\"sql\":\"SELECT \\\"id\\\", \\\"na\\u003cme\\u003e\\u0026\\u2028😀\\\" FROM \\\"public\\\".\\\"odd\\u0026\\u003c\\u003e\\u2028\\\" WHERE \\\"id\\\" = CAST($1::text AS integer) FOR UPDATE\",\"args\":[\"1\"],\"original\":{\"id\":{\"kind\":\"text\",\"text\":\"1\"},\"na\\u003cme\\u003e\\u0026\\u2028😀\":{\"kind\":\"text\",\"text\":\"x\\u0001y\"}}}}],\"change_digest\":\"<h0>\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"updates\":[{\"sql\":\"INSERT INTO \\\"public\\\".\\\"odd\\u0026\\u003c\\u003e\\u2028\\\" (\\\"id\\\", \\\"na\\u003cme\\u003e\\u0026\\u2028😀\\\") VALUES (CAST($1::text AS integer), CAST($2::text AS text))\",\"args\":[\"2\",\"\\u2029\"]}],\"change_digest\":\"<h1>\"}\n"
+  }
+]

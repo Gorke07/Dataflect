@@ -1,0 +1,738 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"profile_verified\":true}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"id\",\"name\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"},{\"kind\":\"text\",\"text\":\"a\"}],[{\"kind\":\"text\",\"text\":\"2\"},{\"kind\":\"text\",\"text\":\"b\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"objects\":[{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"}]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"objects\":[{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"}]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"grid\":{\"columns\":[\"id\",\"name\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"},{\"kind\":\"text\",\"text\":\"a\"}],[{\"kind\":\"text\",\"text\":\"2\"},{\"kind\":\"text\",\"text\":\"b\"}]],\"more_rows\":false,\"hidden_columns\":0}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"schema_names\":[\"app\"]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"structure\":{\"relation\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"columns\":[{\"name\":\"id\",\"data_type\":\"int\",\"nullable\":false,\"primary_key\":1,\"identity\":false,\"generated\":false},{\"name\":\"name\",\"data_type\":\"varchar(20)\",\"nullable\":true,\"primary_key\":0,\"identity\":false,\"generated\":false}],\"constraints\":[{\"name\":\"PRIMARY\",\"kind\":\"Primary key\",\"definition\":{\"text\":\"Reported: PRIMARY KEY (`id`)\",\"truncated\":false}}],\"indexes\":[{\"name\":\"PRIMARY\",\"kind\":\"Primary\",\"method\":\"BTREE\",\"position\":1,\"key_part\":{\"text\":\"id\",\"truncated\":false},\"details\":\"Ascending\"}],\"columns_truncated\":false,\"constraints_truncated\":false,\"indexes_truncated\":false}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"snapshot\":{\"engine\":\"mysql\",\"tables\":[{\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[]}]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script\":[{\"sql_span\":{\"start\":0,\"end\":8},\"grid\":{\"columns\":[\"1\"],\"rows\":[[{\"kind\":\"text\",\"text\":\"1\"}]],\"more_rows\":false,\"hidden_columns\":0},\"query_elapsed_ms\":0}]}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_snapshot\":{\"layout_revision\":\"<h0>\",\"columns\":[{\"name\":\"id\",\"data_type\":\"int\",\"kind\":\"integer\",\"primary_key\":1},{\"name\":\"name\",\"data_type\":\"varchar(20)\",\"kind\":\"text\",\"primary_key\":0}],\"rows\":[{\"revision\":\"<h1>\",\"key\":[\"<h2>\"],\"cells\":[{\"digest\":\"<h2>\",\"display\":{\"kind\":\"text\",\"text\":\"1\"}},{\"digest\":\"<h3>\",\"display\":{\"kind\":\"text\",\"text\":\"a\"}}]},{\"revision\":\"<h4>\",\"key\":[\"<h5>\"],\"cells\":[{\"digest\":\"<h5>\",\"display\":{\"kind\":\"text\",\"text\":\"2\"}},{\"digest\":\"<h6>\",\"display\":{\"kind\":\"text\",\"text\":\"b\"}}]}],\"deletion_supported\":false}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_scan\":{\"columns\":[{\"name\":\"id\",\"data_type\":\"int\",\"kind\":\"integer\",\"primary_key\":1},{\"name\":\"name\",\"data_type\":\"varchar(20)\",\"kind\":\"text\",\"primary_key\":0}],\"shape\":\"<h7>\",\"layout_revision\":\"<h0>\",\"through\":[2],\"has_more\":true,\"rows\":[{\"key\":[1],\"revision\":\"<h1>\"}]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,name\n1,a\n2,b\n\n<end 2>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1id,name\n1,a\n2,b\n\n<end 2>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n\n<end 2>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\nCYDBEXP1{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n\n<end 2>"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"invalid_alias\"},\"error\":\"Enter a valid OpenSSH host alias.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"client_unavailable\"},\"error\":\"The system OpenSSH client or selected configuration is unavailable.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"ssh_issue\":{\"code\":\"connection_failed\"},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"query_script_issue\":{\"code\":\"connection_failed\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_data_issue\":{\"code\":\"target_unavailable\"}}\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  },
+  {
+    "code": 1,
+    "text": "dataflect-database-driver native-protocol=32\n"
+  }
+]

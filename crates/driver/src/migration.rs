@@ -725,4 +725,30 @@ mod tests {
     fn digests_are_lowercase_hex() {
         assert!(valid_digest(&"a".repeat(64)) && !valid_digest(&"A".repeat(64)) && !valid_digest(&"g".repeat(64)) && !valid_digest(&"a".repeat(63)));
     }
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let target: Source = serde_json::from_value(serde_json::json!({
+            "engine": "postgres", "host": "target.example.com", "port": 5433, "database": "app", "user": "migrator",
+            "password": "secret", "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        }))
+        .unwrap();
+        let input: Input = serde_json::from_value(serde_json::json!({
+            "source": {
+                "engine": "postgres", "host": "source.example.com", "port": 5432, "database": "app", "user": "reader",
+                "password": "secret", "read_only": true,
+                "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n",
+            },
+            "source_schema": "şema", "target_schema": "şema", "environment": "production",
+            "steps": [{
+                "table": "tablö", "column": "isim", "add_type": "column", "data_type": "text", "add_default": "'x'",
+                "source_witness": "a".repeat(64), "target_witness": "b".repeat(64),
+            }],
+        }))
+        .unwrap();
+        let statements = ["ALTER TABLE \"şema\".\"tablö\" ADD COLUMN \"isim\" text DEFAULT 'x';".to_owned()];
+        let identities = BTreeMap::from([("tablö".to_owned(), Identity { Database: "16384".into(), Namespace: "2200".into(), Relation: "16385".into() })]);
+        assert_eq!(digest(&target, &input, &statements, &identities).unwrap(), "05ff10115ce1b8a81aaaa5bdecfe40026ae42640c56bd8d07b65e1f750bc7818");
+    }
 }

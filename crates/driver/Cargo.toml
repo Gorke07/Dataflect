@@ -35,6 +35,7 @@ curve25519-dalek = "5"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Shell"] }
 
 [dev-dependencies]
+regex = "1.13.2"
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 tempfile = "3.27.0"
 libc = "0.2.191"

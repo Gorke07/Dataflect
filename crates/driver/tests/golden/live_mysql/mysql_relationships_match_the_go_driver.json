@@ -1,0 +1,42 @@
+[
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"snapshot\":{\"engine\":\"mysql\",\"tables\":[{\"object\":{\"schema\":\"app\",\"name\":\"children\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[{\"name\":\"self\",\"target_schema\":\"app\",\"target_name\":\"children\",\"columns\":[{\"from\":\"up\",\"to\":\"id\"}],\"on_update\":\"NO ACTION\",\"on_delete\":\"NO ACTION\",\"match\":\"NONE\"},{\"name\":\"to parent\",\"target_schema\":\"app\",\"target_name\":\"parents\",\"columns\":[{\"from\":\"pa\",\"to\":\"a\"},{\"from\":\"pb\",\"to\":\"b\"}],\"on_update\":\"NO ACTION\",\"on_delete\":\"CASCADE\",\"match\":\"NONE\"}]},{\"object\":{\"schema\":\"app\",\"name\":\"parents\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[]},{\"object\":{\"schema\":\"app\",\"name\":\"grandchildren\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[{\"name\":\"g`c\",\"target_schema\":\"app\",\"target_name\":\"children\",\"columns\":[{\"from\":\"child\",\"to\":\"id\"}],\"on_update\":\"SET NULL\",\"on_delete\":\"NO ACTION\",\"match\":\"NONE\"}]}]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"snapshot\":{\"engine\":\"mysql\",\"tables\":[{\"object\":{\"schema\":\"app\",\"name\":\"parents\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[]},{\"object\":{\"schema\":\"app\",\"name\":\"children\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[{\"name\":\"to parent\",\"target_schema\":\"app\",\"target_name\":\"parents\",\"columns\":[{\"from\":\"pa\",\"to\":\"a\"},{\"from\":\"pb\",\"to\":\"b\"}],\"on_update\":\"NO ACTION\",\"on_delete\":\"CASCADE\",\"match\":\"NONE\"}]}]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"snapshot\":{\"engine\":\"mysql\",\"tables\":[{\"object\":{\"schema\":\"app\",\"name\":\"grandchildren\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[{\"name\":\"g`c\",\"target_schema\":\"app\",\"target_name\":\"children\",\"columns\":[{\"from\":\"child\",\"to\":\"id\"}],\"on_update\":\"SET NULL\",\"on_delete\":\"NO ACTION\",\"match\":\"NONE\"}]},{\"object\":{\"schema\":\"app\",\"name\":\"children\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[]}]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"snapshot\":{\"engine\":\"mysql\",\"tables\":[{\"object\":{\"schema\":\"app\",\"name\":\"lonely\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[]}]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"snapshot\":{\"engine\":\"mysql\",\"tables\":[{\"object\":{\"schema\":\"app\",\"name\":\"v\",\"kind\":\"view\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[]}]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The selected object is no longer visible with the same catalog identity.\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The MySQL connection cannot rule out an incomplete foreign-key mapping: Error 1142 (42000): SHOW command denied to user 'tabled'@'localhost' for table 'grandchildren'\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"snapshot\":{\"engine\":\"mysql\",\"tables\":[{\"object\":{\"schema\":\"app\",\"name\":\"parents\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[]},{\"object\":{\"schema\":\"app\",\"name\":\"children\",\"kind\":\"table\"},\"columns\":[],\"facets\":{},\"foreign_keys\":[{\"name\":\"to parent\",\"target_schema\":\"app\",\"target_name\":\"parents\",\"columns\":[{\"from\":\"pa\",\"to\":\"a\"},{\"from\":\"pb\",\"to\":\"b\"}],\"on_update\":\"NO ACTION\",\"on_delete\":\"CASCADE\",\"match\":\"NONE\"}]}]}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The MySQL connection cannot rule out an incomplete foreign-key mapping: Error 1142 (42000): SHOW command denied to user 'narrow'@'localhost' for table 'children'\"}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"error\":\"The MySQL connection cannot rule out an incomplete foreign-key mapping: Error 1142 (42000): SHOW command denied to user 'narrow'@'localhost' for table 'children'\"}\n"
+  }
+]

@@ -844,4 +844,25 @@ mod tests {
         let wide: Vec<CatalogColumn> = (0..=MAX_COLUMNS).map(|index| column(&format!("c{index}"), "integer", "NO")).collect();
         assert_eq!(data_columns(&wide, &declared, false).unwrap_err(), DataIssue::Limit);
     }
+
+    /// Pinned while the Go build still matched it byte for byte in the live tests.
+    #[test]
+    fn the_review_digest_is_pinned() {
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "engine": "postgres", "host": "db.example.com", "port": 5433, "database": "app", "user": "reviewer",
+            "password": "secret", "read_only": true,
+            "ca_certificate_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        }))
+        .unwrap();
+        let object: Object = serde_json::from_value(serde_json::json!({"schema": "şema", "name": "tablö", "kind": "table"})).unwrap();
+        let columns = [
+            DataColumn { name: "id".into(), data_type: "integer".into(), kind: "number", primary_key: 1 },
+            DataColumn { name: "isim".into(), data_type: "text".into(), kind: "text", primary_key: 0 },
+        ];
+        let definition = r#"[["id","integer"],["isim","text"]]"#;
+        assert_eq!(
+            layout_digest(&source, &object, Some("16385".into()), definition, &columns).unwrap(),
+            "025b373493e8c8a19b51470db63bdab5c6e652ca9cb239308028c2b5cff81fd3"
+        );
+    }
 }
