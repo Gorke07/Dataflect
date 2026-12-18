@@ -149,7 +149,19 @@ fn timescale_structure_view(cx: &mut gpui::TestAppContext) {
         catalog.relations.iter().map(|relation| catalog.kind_label(relation)).collect::<Vec<_>>()
     });
     assert_eq!(labels, ["Hypertable", "Continuous aggregate"]);
+    // Expanded, the schema's rows carry those names as their descriptions.
+    let schema = cx.debug_bounds("postgres-schema-0").expect("public schema group");
+    cx.simulate_click(schema.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
     let tree = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx)).to_tree();
+    let row = |label: &str| {
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.role() == accesskit::Role::Button && node.label() == Some(label) && node.description().is_some())
+            .and_then(|(_, node)| node.description().map(str::to_owned))
+    };
+    assert_eq!(row("public.metrics").as_deref(), Some("Hypertable"));
+    assert_eq!(row("public.metrics_hourly").as_deref(), Some("Continuous aggregate"));
     let header = &tree.nodes.iter().find(|(_, node)| node.role() == accesskit::Role::ColumnHeader && node.label() == Some("ts")).expect("ts header").1;
     assert_eq!(header.description(), Some("Newest first · Sort by column"));
     let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
@@ -183,4 +195,161 @@ fn timescale_structure_view(cx: &mut gpui::TestAppContext) {
     assert!(label(&workbench, cx, "Query · As written").unwrap().contains("public.time_bucket"));
     assert!(label(&workbench, cx, "No policies or jobs.").is_some());
     assert!(label(&workbench, cx, "Compression · Not enabled").is_some());
+}
+
+const LIVE: &str = "DATAFLECT_TEST_TIMESCALE_LIVE";
+const LIVE_TEST: &str = "workbench::database_glue::postgres::timescale_tests::timescale_real_driver_view";
+
+/// The same views against a real TimescaleDB server through the real driver, without a window. Set
+/// `DATAFLECT_TEST_TIMESCALE_LIVE` to `user@127.0.0.1:port database` for a TLS server whose CA is at
+/// `DATAFLECT_TEST_TIMESCALE_CA`, whose password is `DATAFLECT_TEST_TIMESCALE_PASSWORD`, and whose `public.metrics`
+/// hypertable and `public.metrics_hourly` continuous aggregate hold the rows `docs/design` describes. Without it the
+/// test does nothing.
+#[test]
+fn timescale_views_read_a_real_server_through_the_real_driver() {
+    let Ok(endpoint) = std::env::var(LIVE) else { return };
+    let executable = std::env::current_exe().unwrap();
+    let driver = executable.parent().unwrap().parent().unwrap().join("dataflect-database-driver");
+    assert!(driver.is_file(), "build the driver first: cargo build -p driver");
+    let fixture = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
+    let staged = fixture.path().join("app-tests");
+    fs::copy(&executable, &staged).unwrap();
+    fs::copy(&driver, fixture.path().join("dataflect-database-driver")).unwrap();
+    let scope = fixture.path().canonicalize().unwrap();
+    let output = Command::new(&staged)
+        .args(["--exact", LIVE_TEST, "--ignored", "--test-threads=1"])
+        .env(LIVE, endpoint)
+        .env("DATAFLECT_STATE_DIR", scope.join("state"))
+        .env("DATAFLECT_CONFIG_DIR", scope.join("config"))
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && report.lines().any(|line| line == format!("test {LIVE_TEST} ... ok")),
+        "real-driver TimescaleDB run failed\n{report}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[gpui::test]
+#[ignore = "run through timescale_views_read_a_real_server_through_the_real_driver"]
+fn timescale_real_driver_view(cx: &mut gpui::TestAppContext) {
+    let endpoint = Endpoint::parse_for(Engine::Postgres, &std::env::var(LIVE).expect("live endpoint")).unwrap();
+    let ca = fs::read_to_string(std::env::var("DATAFLECT_TEST_TIMESCALE_CA").expect("CA path")).unwrap();
+    let password = std::env::var("DATAFLECT_TEST_TIMESCALE_PASSWORD").expect("password");
+    let _english = crate::i18n::LangGuard::set("en");
+    let (workbench, cx) = crate::qa_workbench_tests::setup(cx);
+    cx.simulate_resize(gpui::size(px(1280.), px(1600.)));
+    workbench.update_in(cx, |_, window, cx| window.dispatch_action(Box::new(OpenDatabaseManager), cx));
+    cx.run_until_parked();
+    let page = workbench.read_with(cx, |workbench, _| match &workbench.tabs.page {
+        Some(Page::Database(page)) => page.clone(),
+        _ => panic!("Database Manager did not open"),
+    });
+    page.update_in(cx, |page, window, cx| page.connect_postgres(endpoint, Some(ca), None, password, window, cx));
+    // The real driver answers on its own threads.
+    let settle = |cx: &mut gpui::VisualTestContext, done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!(
+            "the driver did not answer: {:?}",
+            page.read_with(cx, |page, _| format!("{:?}", page.postgres.notice.as_ref().map(|notice| notice.label().to_owned())))
+        );
+    };
+    settle(cx, &|cx| page.read_with(cx, |page, _| page.postgres.session.as_ref().is_some_and(|session| !session.catalog.relations.is_empty())));
+
+    // The tree names the hypertable and the continuous aggregate; chunks and internal schemas stay out.
+    let names = page.read_with(cx, |page, _| {
+        let catalog = &page.postgres.session.as_ref().unwrap().catalog;
+        catalog.relations.iter().map(|relation| format!("{}.{} {}", relation.schema, relation.name, catalog.kind_label(relation))).collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["public.metrics Hypertable", "public.metrics_hourly Continuous aggregate", "public.plain Table"]);
+    let schema = cx.debug_bounds("postgres-schema-0").expect("public schema group");
+    cx.simulate_click(schema.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let tree = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx)).to_tree();
+    let row = |label: &str| {
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.role() == accesskit::Role::Button && node.label() == Some(label) && node.description().is_some())
+            .and_then(|(_, node)| node.description().map(str::to_owned))
+    };
+    assert_eq!(row("public.metrics").as_deref(), Some("Hypertable"));
+    assert_eq!(row("public.metrics_hourly").as_deref(), Some("Continuous aggregate"));
+
+    // Newest first, 50 rows a page, Next continues where the page ended and Previous comes back.
+    let relation = driver::RemoteRelation { schema: "public".into(), name: "metrics".into(), kind: "table".into() };
+    page.update_in(cx, |page, window, cx| page.open_postgres_relation(relation, window, cx));
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            let session = page.postgres.session.as_ref()?;
+            let preview = session.data.preview.as_ref()?;
+            let first = match &preview.rows.first()?[0] {
+                Cell::Text { value, .. } => value.to_string(),
+                other => format!("{other:?}"),
+            };
+            Some((session.data.browse.request.page, preview.rows.len(), first))
+        })
+    };
+    settle(cx, &|cx| shown(cx).is_some());
+    // Times show in the machine's zone: compare the instants.
+    let newest = at("2026-01-07T22:39:00+00:00");
+    let (index, rows, first) = shown(cx).unwrap();
+    assert_eq!((index, rows), (0, 50));
+    assert_eq!(at(&first), newest, "{first}");
+    let tree = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx)).to_tree();
+    let header = &tree.nodes.iter().find(|(_, node)| node.role() == accesskit::Role::ColumnHeader && node.label() == Some("ts")).expect("ts header").1;
+    assert_eq!(header.description(), Some("Newest first · Sort by column"));
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not painted"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    };
+    click(cx, "postgres-page-next");
+    settle(cx, &|cx| shown(cx).is_some_and(|(index, _, _)| index == 1));
+    let (_, rows, first) = shown(cx).unwrap();
+    assert_eq!(rows, 50);
+    assert_eq!(at(&first), newest - 50 * 60, "{first}");
+    assert!(page.read_with(cx, |page, _| page.postgres.notice.is_none()));
+    click(cx, "postgres-page-previous");
+    settle(cx, &|cx| shown(cx).is_some_and(|(index, _, _)| index == 0));
+    assert_eq!(at(&shown(cx).unwrap().2), newest);
+
+    // The structure view reads TimescaleDB's details from the server.
+    if !page.read_with(cx, |page, _| page.postgres.session.as_ref().unwrap().structure_active()) {
+        click(cx, "postgres-structure-view");
+    }
+    let label = |cx: &mut gpui::VisualTestContext, needle: &str| -> Option<String> {
+        let tree = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx)).to_tree();
+        tree.nodes.iter().filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned)).find(|label| label.contains(needle))
+    };
+    settle(cx, &|cx| label(cx, "Hypertable ·").is_some());
+    assert!(label(cx, "Hypertable ·").unwrap().starts_with("Hypertable · 7 chunks"), "{:?}", label(cx, "Hypertable ·"));
+    assert_eq!(label(cx, "chunk interval").unwrap(), "ts · Time · timestamp with time zone · chunk interval 1 day");
+    assert!(label(cx, "Compression ·").unwrap().contains("4 of 7 chunks compressed"), "{:?}", label(cx, "Compression ·"));
+}
+
+/// Seconds since 1970 of an RFC 3339 time with a numeric offset, such as `2026-01-08T01:39:00+03:00`.
+fn at(text: &str) -> i64 {
+    let number = |range: std::ops::Range<usize>| text.get(range).and_then(|part| part.parse::<i64>().ok()).unwrap_or_else(|| panic!("{text}"));
+    let (year, month, day) = (number(0..4), number(5..7), number(8..10));
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    let offset = (number(20..22) * 60 + number(23..25)) * 60 * if &text[19..20] == "-" { -1 } else { 1 };
+    days * 86_400 + number(11..13) * 3600 + number(14..16) * 60 + number(17..19) - offset
+}
+
+#[test]
+fn rfc3339_instants_ignore_the_zone() {
+    assert_eq!(at("2026-01-08T01:39:00+03:00"), at("2026-01-07T22:39:00+00:00"));
+    assert_eq!(at("1970-01-01T00:00:00+00:00"), 0);
+    assert_eq!(at("2000-03-01T00:00:00-01:30"), 951_874_200);
 }

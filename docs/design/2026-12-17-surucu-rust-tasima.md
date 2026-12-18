@@ -614,13 +614,20 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
     reddetmiyor: bölüm yalnız ek bilgi.
   - Boyut ve sıkıştırma istatistikleri her chunk'ı geziyor (3000 chunk'ta rapor ~0,9 sn). TimescaleDB parçaları
     `SET LOCAL statement_timeout = 2000` altında koşuyor; süreyi aşan parça eksik kalıyor, rapor işlem süresi içinde
-    dönüyor.
+    dönüyor. Canlı test bunu gerçekten tetikliyor: başka bir oturum bir chunk'ı `ACCESS EXCLUSIVE` kilidiyle tutarken
+    boyut parçası 2 sn sonra kesiliyor, sütunlar ve boyutlar yine geliyor.
   - Başka bir continuous aggregate üzerine kurulan aggregate'in kaynağı iç materialization tablosu değil, o
     aggregate (tür `view`).
   - Yanıta alan eklendi ama protokol sürümü 32'de kaldı. Bu, uygulama ve sürücü her zaman birlikte dağıtıldığı
     sürece doğru; ayrı dağıtılırlarsa sürüm artırılmalı.
 - **Continuous aggregate'ler** görünüm gibi değil, kendi türüyle listelenmeli; yenileme politikası ve gerçek zamanlı
   toplama durumu gösterilmeli.
+  **Yapıldı:** PostgreSQL `objects` yanıtı, listelenen ilişkilerden hangilerinin hypertable ya da continuous
+  aggregate olduğunu ayrı bir `timescale_objects` listesiyle söylüyor (`timescaledb_information` görünümlerinden,
+  işlem dışında okunuyor; okunamazsa liste boş). Uygulama her işareti aynı türden listelenmiş bir ilişkiyle
+  eşleştiriyor, eşleşmeyen ya da yinelenen işarette yanıtı reddediyor; nesne ağacı ve nesne seçici bu ilişkileri
+  "Hypertable" ve "Continuous aggregate" diye gösteriyor. Türler `table` ve `view` olarak kaldı, düzenleme ve
+  karşılaştırma yolları değişmedi. Yenileme politikası ve gerçek zamanlı toplama yapı görünümünde gösteriliyor.
 - **Tablo açma.** Hypertable açılırken varsayılan sıralama zaman sütununa göre azalan olmalı (en yeni veri önce),
   sayfa sorgusu chunk budamasından yararlanmalı. `OFFSET` ile derin sayfalama büyük tablolarda yavaş; zaman
   aralığına göre (keyset) sayfalama gerekiyor.
@@ -691,6 +698,13 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   aralıklar) TimescaleDB 2.32.3 ile alındı. Testler PostgreSQL 18'i destekleyen ilk sürüm olan 2.23.0 ile de
   (kaynaktan derlenip `DATAFLECT_TEST_TIMESCALEDB` ile verilerek) geçiyor; chunk numaraları sürümler arasında
   değiştiği için testler chunk adını sabit yazmak yerine sunucudan soruyor.
+  - Uygulama tarafında `timescale_views_read_a_real_server_through_the_real_driver`, pencere açmadan uygulamayı gerçek
+    sürücüyle gerçek bir sunucuya bağlıyor: ağaçtaki işaretler, en yeni önce ilk sayfa, Sonraki/Önceki ve yapı
+    görünümü. `DATAFLECT_TEST_TIMESCALE_LIVE` (`kullanıcı@127.0.0.1:port veritabanı`), `DATAFLECT_TEST_TIMESCALE_CA`
+    (TLS sunucusunun CA dosyası) ve `DATAFLECT_TEST_TIMESCALE_PASSWORD` verilmezse hiçbir şey yapmıyor. Beklenen veri:
+    `public.metrics (ts timestamptz NOT NULL, device int, value float8)`, 1 günlük chunk'lar,
+    `'2026-01-01 00:00+00' + x dakika` (x = 0..9999, `device = x % 4`), `device` ile segmentlenmiş sıkıştırma ve
+    `2026-01-05`'ten eski 4 chunk sıkıştırılmış; `metrics_hourly` saatlik continuous aggregate; `public.plain` tablosu.
 
 ## Kitaplıklar
 
