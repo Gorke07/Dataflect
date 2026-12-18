@@ -1,13 +1,13 @@
 # Third-party notices
 
-Codeyard is dual-licensed under MIT or Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). This file lists the material
+Dataflect is dual-licensed under MIT or Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). This file lists the material
 that is not ours and ships in the repository or in a release build.
 
 ## Rust dependencies
 
 Every third-party crate in `Cargo.lock`, with its version and SPDX licence expression, is in `THIRD_PARTY_CRATES.md`
-(820 crates; the three vendored ones are marked). Regenerate it with `scripts/crate-licenses.py` after a dependency change;
-`scripts/check.sh` fails when it is out of date. It is generated from the `license` field of each crate's `Cargo.toml`
+(824 crates; the three vendored ones are marked). Regenerate it with `scripts/crate-licenses.py` after a dependency change.
+It is generated from the `license` field of each crate's `Cargo.toml`
 and covers all target platforms. `deny.toml` only allows these licences: MIT, MIT-0, Apache-2.0
 (also with the LLVM exception), BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, Unlicense, CC0-1.0, 0BSD, BSL-1.0
 and MPL-2.0. `cargo deny check` runs in CI and before each release.
@@ -29,24 +29,13 @@ each crate package (confirmed for `nucleo-matcher` and `spellbook`; the `license
 - [dwrote](https://github.com/servo/dwrote-rs), [option-ext](https://github.com/soc/option-ext) and
   [cbindgen](https://github.com/mozilla/cbindgen).
 
-## npm packages for TypeScript extensions
-
-No npm package ships with Codeyard, and `@codeyard/extension` (`sdk/typescript`) has no runtime dependencies. To build
-a TypeScript extension, `cyx` installs pinned build tools with `npm ci` into its cache folder on the author's machine:
-esbuild (MIT) and ComponentizeJS (Apache-2.0 WITH LLVM-exception), from `sdk/typescript/toolchain/package-lock.json`.
-ComponentizeJS embeds its JavaScript engine, [StarlingMonkey](https://github.com/bytecodealliance/StarlingMonkey)
-(Apache-2.0 WITH LLVM-exception, built on SpiderMonkey, MPL-2.0), in every TypeScript extension's `extension.wasm`;
-the extension's author distributes it with their package. Every package in the SDK's lock files, with its version and
-licence, is in `THIRD_PARTY_NPM.md`; regenerate it with `scripts/npm-licenses.py` after a change, and CI fails when
-it is out of date or a licence is not one `deny.toml` allows (plus BlueOak-1.0.0).
-
 ## Icons
 
-The 105 interface glyphs in `crates/app/assets/icons/*.svg` are adapted from
+The interface glyphs in `crates/app/assets/icons/*.svg` are adapted from
 [Tabler Icons](https://github.com/tabler/tabler-icons), MIT, Copyright (c) 2020–2026 Paweł Kuna.
 Source revision: `85e870dbe8680c2d6deefd062122d30ef1544a41`. Outline glyphs use a normalized 1.65 px stroke on a 24 px grid.
 The upstream licence is preserved in `crates/app/assets/TABLER-LICENSE`.
-`codeyard-mark.svg` is the project's own logo and remains under the project licence.
+The logo in `crates/app/assets/brand` is the project's own and remains under the project licence.
 The previous Lucide licence remains in `crates/app/assets/icons/LICENSE` for provenance.
 
 ### File icon sets
@@ -55,7 +44,7 @@ The file and folder icons of the four upstream icon themes (`crates/app/assets/f
 drawn `prism` and `line` folders, which are original) are a selection from
 these open-source projects, all MIT. They are copied unmodified, except that Seti's single-colour icons get their colour
 written into the file. Each project's licence, with its copyright line, is in `crates/app/assets/file-icons/LICENSES/` and
-ships with every release. `scripts/icon-sets.py` makes the selection (docs/file-icons.md).
+ships with every release.
 
 - [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.40.0 (npm `material-icon-theme`),
   by Philipp Kief and contributors.
@@ -75,11 +64,11 @@ confirmed only through the `license` field of its `package.json`.
 Nord needs a caveat. The Nord repository's licence file was not read; only the `license` field of its
 `package.json` says MIT.
 
-The Codeyard Dark, Codeyard Light and the two High Contrast themes are original palettes written for this project and are
-not derived from any other theme. The Codeyard Prism and Codeyard Line file icon sets (`crates/app/assets/file-icons/prism`
-and `line`, drawn by `scripts/drawn_icon_sets.py`) are original artwork for this project as well.
+The Midnight and Daylight themes are original palettes written for this project and are not derived from any other
+theme. The Dataflect Prism and Dataflect Line file icon sets (`crates/app/assets/file-icons/prism` and `line`) are
+original artwork for this project as well.
 
-The following additional palettes are mapped onto Codeyard's colour roles, with selection, text and status colours
+The following additional palettes are mapped onto Dataflect's colour roles, with selection, text and status colours
 adjusted for contrast. They are adaptations, not exact copies of the upstream editor themes:
 
 - Catppuccin Mocha: [Catppuccin palette](https://github.com/catppuccin/palette), MIT,
