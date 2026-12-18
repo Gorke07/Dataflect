@@ -567,10 +567,21 @@ async fn identity(client: &tokio_postgres::Client, schema: &str, table: &str) ->
     Ok(Some(Identity { Database: row.try_get(0)?, Namespace: row.try_get(1)?, Relation: row.try_get(2)? }))
 }
 
-/// `nativeMigrationNoEventTriggers`.
+/// `nativeMigrationNoEventTriggers`, except the triggers the TimescaleDB extension installs: a trigger counts as
+/// TimescaleDB's only when the trigger and the function it runs are both members of the `timescaledb` extension, which
+/// only that extension's owner can arrange. Every other enabled trigger still stops the migration.
 async fn no_event_triggers(client: &tokio_postgres::Client) -> Result<(), Stop> {
     let clear = client
-        .query_one("SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger WHERE evtenabled<>'D')", &[])
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger t WHERE t.evtenabled<>'D'
+   AND NOT (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid
+      WHERE d.classid='pg_catalog.pg_event_trigger'::pg_catalog.regclass AND d.objid=t.oid
+       AND d.refclassid='pg_catalog.pg_extension'::pg_catalog.regclass AND d.deptype='e' AND e.extname='timescaledb')
+    AND EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid
+      WHERE d.classid='pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid=t.evtfoid
+       AND d.refclassid='pg_catalog.pg_extension'::pg_catalog.regclass AND d.deptype='e' AND e.extname='timescaledb')))",
+            &[],
+        )
         .await
         .ok()
         .and_then(|row| row.try_get::<_, bool>(0).ok());

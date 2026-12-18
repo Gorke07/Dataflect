@@ -681,8 +681,11 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   - Migration bugün hypertable'a sütun eklemiyor: ekleme kanıtı kalıtımı olan her tabloyu reddediyor ve hypertable
     chunk'larının ebeveyni. Bu Go'dan kalma kural değişmedi.
   - TimescaleDB kendi olay tetikleyicilerini (`pg_event_trigger`) kuruyor, migration ise etkin olay tetikleyici
-    görünce `event_triggers` ile duruyor. Uzantılı veritabanında migration bu yüzden hiç çalışmıyor; uzantının
-    kendi tetikleyicilerini muaf tutmak güvenlik kuralını gevşetmek demek ve karar bekliyor.
+    görünce `event_triggers` ile duruyor. **Yapıldı (kullanıcı onayıyla):** tetikleyicinin kendisi ve çalıştırdığı
+    fonksiyon `timescaledb` uzantısının üyesiyse (`pg_depend`, `deptype = 'e'`) sayılmıyor; bunu yalnız uzantının
+    sahibi ayarlayabilir. Başka her etkin tetikleyici, TimescaleDB'nin fonksiyonunu çalıştıran bir kullanıcı
+    tetikleyicisi bile, migration'ı yine durduruyor. Canlı test uzantılı veritabanında incelemenin ve uygulamanın
+    geçtiğini, iki durdurma durumunu da sınıyor. Uzantısız veritabanında davranış aynı.
   - **Yapıldı (ayarlar):** anlık görüntüde her hypertable'a ek tanım yönleri (facet) ekleniyor:
     `timescale dimension <sütun>` (sıra, tür, sütun tipi, chunk aralığı ya da bölüm sayısı) ve
     `timescale compression` (açık/kapalı, `segment_by`, `order_by`); değerleri öteki yönler gibi SHA-256 özeti.

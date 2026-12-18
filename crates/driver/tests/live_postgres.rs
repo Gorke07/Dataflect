@@ -4637,8 +4637,34 @@ fn timescaledb_schema_snapshots_leave_out_chunks() {
     assert!(!proof(&source, "plain").is_null() && !proof(&target, "plain").is_null());
     let steps = steps_between(&source, &target, &["plain"]);
     assert_eq!(steps.as_array().map(Vec::len), Some(1), "{steps}");
+    // TimescaleDB's own event triggers do not stop a migration: it reviews and applies.
     let reviewed = reply_of(&migration_run(&cluster, true, "native-migration-review", &migration_fields(&cluster, &steps, None), &[], None).stdout);
-    assert_eq!(reviewed["native_migration_issue"]["code"], "event_triggers", "{reviewed}");
+    let digest = reviewed["native_migration"]["digest"].as_str().unwrap_or_else(|| panic!("{reviewed}")).to_owned();
+    let applied = reply_of(&migration_run(&cluster, true, "native-migration-apply", &migration_fields(&cluster, &steps, Some(&digest)), &[], None).stdout);
+    assert!(applied.get("native_migration_issue").is_none(), "{applied}");
+    let columns = |schema: &str| {
+        let sql = format!("SELECT string_agg(column_name::text, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name = 'plain'");
+        rust_only(&cluster, "postgres", "app", "query", serde_json::json!({"sql": sql}))["grid"]["rows"][0][0]["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(columns("dst"), columns("src"));
+    // Any other enabled trigger still stops it, even one that runs TimescaleDB's own function.
+    let (source, target) = (migration_snapshot(&cluster, "src"), migration_snapshot(&cluster, "dst"));
+    assert_eq!(steps_between(&source, &target, &["plain"]).as_array().map(Vec::len), Some(0));
+    cluster.psql_in("app", "ALTER TABLE src.plain ADD COLUMN later int");
+    let steps = steps_between(&migration_snapshot(&cluster, "src"), &migration_snapshot(&cluster, "dst"), &["plain"]);
+    let review = || reply_of(&migration_run(&cluster, true, "native-migration-review", &migration_fields(&cluster, &steps, None), &[], None).stdout);
+    assert!(review()["native_migration"]["digest"].is_string());
+    cluster.psql_in(
+        "app",
+        "DO $$ DECLARE f regprocedure; BEGIN SELECT evtfoid::regprocedure INTO f FROM pg_event_trigger WHERE evtevent = 'ddl_command_end' LIMIT 1;
+         EXECUTE format('CREATE EVENT TRIGGER borrowed ON ddl_command_end EXECUTE FUNCTION %s()', f::regproc); END $$",
+    );
+    assert_eq!(review()["native_migration_issue"]["code"], "event_triggers");
+    cluster.psql_in("app", "DROP EVENT TRIGGER borrowed");
+    cluster.psql_in("app", "CREATE FUNCTION public.ddl_noop() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'");
+    cluster.psql_in("app", "CREATE EVENT TRIGGER ddl_noop ON ddl_command_start EXECUTE FUNCTION public.ddl_noop()");
+    assert_eq!(review()["native_migration_issue"]["code"], "event_triggers");
+    cluster.psql_in("app", "DROP EVENT TRIGGER ddl_noop");
 
     // Hypertable settings are definitions of the table: the same settings compare equal, a changed chunk interval
     // does not. A plain table gets none.
