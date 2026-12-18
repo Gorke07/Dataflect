@@ -559,10 +559,24 @@ dondu:
   `mysql_changes`, `import`, `data_scan`, `data` düzen özeti, `migration`, `mysql_migration`, iki geri yükleme özeti)
   sabit girdi ve sabit sonuçla birim testinde. Değerler, canlı testler bu fonksiyonları Go ile bayt bayt
   karşılaştırırken alındı.
-- Kayıt iki kez, taze kümelerle alındı ve iki dizin aynıydı. Go olmadan ve bozulmuş bir kayıtla da denendi.
-- Yeniden kayıt için Go derlemesi gerekir: `DATAFLECT_GOLDEN=record DATAFLECT_GO_DRIVER=<yol>`. Go silindiği için
-  bu ancak git geçmişinden derlenerek yapılabilir. Sürücünün bilinçli değişen bir yanıtı için kayıttaki ilgili
-  girdi elle güncellenir.
+- Yazmadan sonra sunucudan okunan durum (tabloların dökümü) `common::observed` ile o çağrının kaydına ekleniyor; Go'nun
+  bıraktığı durum kayıtta, Rust'ınki her çalıştırmada onunla karşılaştırılıyor. Uygulamanın göndermediği ve Rust'ın
+  reddettiği biçimlerde kayıt Rust'ın yanıtını taşıyor (`rust`), durum karşılaştırılmıyor.
+- Süre karşılaştırmaları kayıttaki Go süresine göre: Go yanıt vermeyen sunucuda 5 sn sonra vazgeçiyordu, iptalde sinyal
+  geldiği anda duruyordu (ölçüldü). Rust en fazla 1,5 sn farkla aynısını yapmalı.
+- Sürücüler ve test sunucuları sabit bir yerel saat diliminde (`Europe/Istanbul`) çalışıyor; kayıttaki zaman
+  damgaları makineye bağlı değil.
+- Kayıt iki kez, taze kümelerle alındı ve iki dizin aynıydı. Go olmadan, `test-machine-policy` özelliğiyle ve onsuz
+  geçiyor; bozulmuş ya da fazla bir kayıt testi düşürüyor.
+- Kayıt şu sürümlerle alındı: PostgreSQL 18.7, MySQL 8.4, MariaDB 11.8 (Homebrew), SQL Server 2022 (16.0.4335.5,
+  Docker). Başka bir sürüm başka yanıt verirse ya da bir yanıt bilinçli olarak değişirse `DATAFLECT_GOLDEN=update`
+  kayıtları Rust sürücüsünün yanıtlarıyla yeniden yazar; değişiklik `git diff` ile gözden geçirilir. Go ile yeniden
+  kayıt için Go derlemesi gerekir (`DATAFLECT_GOLDEN=record DATAFLECT_GO_DRIVER=<yol>`); Go'yu içeren son commit
+  `5fc7912`.
+- Bilinen boşluk: normalleştirme 16 ve daha uzun küçük harfli hex değerlerin hepsini numaralıyor. İnceleme özetleri
+  dışında hex taşıyan değerler (ör. `bytea` hücreleri, satır revizyonları) bu yüzden yalnız eşitlik yapılarıyla
+  karşılaştırılıyor. Hücre özetlerinin Go'daki kuralları `data.rs` birim testlerinde
+  (`go_digests_use_exact_values_beyond_the_display`).
 
 ## TimescaleDB (taşımadan sonra)
 

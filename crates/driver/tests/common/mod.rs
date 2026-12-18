@@ -4,7 +4,8 @@
 //! The Go build was the reference for the port and is gone. Its replies are recorded, normalized, in
 //! `tests/golden/<test file>/<test>.json`, one per run of [`reference`] in the order the test makes them. A missing
 //! reply, a different one, or one the test did not read fails the test. `DATAFLECT_GOLDEN=record` with a Go build at
-//! `DATAFLECT_GO_DRIVER` writes them again (into `DATAFLECT_GOLDEN_DIR` when set).
+//! `DATAFLECT_GO_DRIVER` writes them again (into `DATAFLECT_GOLDEN_DIR` when set); `DATAFLECT_GOLDEN=update` writes the
+//! Rust driver's replies instead, for a change made on purpose, to be read in the diff.
 
 #![allow(dead_code)]
 
@@ -32,7 +33,7 @@ const REFERENCE: &str = "<the Go reference>";
 /// One recorded reply, normalized by [`Normalizer`]: the text, or for binary output and text over [`LARGE`] bytes its
 /// SHA-256 and length, or only the length where the bytes differ between runs (pg_dump archives carry their creation
 /// time).
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug, Clone)]
 struct Recorded {
     code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +48,9 @@ struct Recorded {
     rust: Option<Box<Recorded>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     numbered: Option<usize>,
+    /// What the test then read from the server (the tables a write left), normalized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed: Option<String>,
 }
 
 const LARGE: usize = 64 << 10;
@@ -65,17 +69,17 @@ impl Normalizer {
         let raw = deframed(&outcome.raw).unwrap_or_else(|| outcome.raw.clone());
         let Ok(text) = std::str::from_utf8(&raw) else {
             if raw.windows(5).any(|window| window == b"PGDMP") {
-                return Recorded { code: outcome.code, text: None, sha256: None, len: Some(raw.len()), rust: None, numbered: None };
+                return Recorded { code: outcome.code, text: None, sha256: None, len: Some(raw.len()), rust: None, numbered: None, observed: None };
             }
             let digest = sha2::Sha256::digest(&raw).iter().map(|byte| format!("{byte:02x}")).collect();
-            return Recorded { code: outcome.code, text: None, sha256: Some(digest), len: Some(raw.len()), rust: None, numbered: None };
+            return Recorded { code: outcome.code, text: None, sha256: Some(digest), len: Some(raw.len()), rust: None, numbered: None, observed: None };
         };
         let text = self.text(text);
         if text.len() > LARGE {
             let digest = sha2::Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-            return Recorded { code: outcome.code, text: None, sha256: Some(digest), len: Some(text.len()), rust: None, numbered: None };
+            return Recorded { code: outcome.code, text: None, sha256: Some(digest), len: Some(text.len()), rust: None, numbered: None, observed: None };
         }
-        Recorded { code: outcome.code, text: Some(text), sha256: None, len: None, rust: None, numbered: None }
+        Recorded { code: outcome.code, text: Some(text), sha256: None, len: None, rust: None, numbered: None, observed: None }
     }
 
     fn text(&mut self, text: &str) -> String {
@@ -103,6 +107,41 @@ impl Normalizer {
         .into_owned()
     }
 }
+
+/// What a test reads from the server after a run, such as a dump of the tables a write left. After a reference run it
+/// is recorded with that run's reply and checked against it later; after any other run it is ignored, so a test can
+/// read the same state after the Go and the Rust run.
+pub fn observed(text: &str) {
+    REPLIES.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let Some(replies) = cell.as_mut().filter(|replies| !replies.observed && replies.next > 0) else { return };
+        replies.observed = true;
+        let at = replies.next - 1;
+        let text = replies.normalizer.text(text);
+        if replies.recording {
+            replies.replies[at].observed = Some(text);
+            std::fs::write(&replies.file, serde_json::to_string_pretty(&replies.replies).unwrap() + "\n").unwrap();
+        } else if replies.replies[at].rust.is_none() {
+            assert_eq!(
+                Some(&text),
+                replies.replies[at].observed.as_ref(),
+                "{}: the server after reply {} differs from the Go build's",
+                replies.file.display(),
+                at + 1
+            );
+        }
+    })
+}
+
+/// How long the Go build took for a run that `measured` timed: the measurement while recording, otherwise `took`, the
+/// time the Go build was seen to take (for a cancellation, the delay before the signal).
+pub fn go_time(measured: Duration, took: Option<Duration>) -> Duration {
+    let took = took.expect("the time the Go build took");
+    if std::env::var("DATAFLECT_GOLDEN").is_ok_and(|mode| mode == "record") { measured } else { took }
+}
+
+/// The local zone of every driver and server the tests start, so recorded timestamps do not depend on the machine.
+pub const ZONE: &str = "Europe/Istanbul";
 
 /// A session activity reply with its rows sorted.
 fn sessions(text: &str) -> String {
@@ -144,6 +183,8 @@ fn deframed(raw: &[u8]) -> Option<Vec<u8>> {
 struct Replies {
     file: PathBuf,
     recording: bool,
+    /// Whether the last reference reply already has what the test observed after it.
+    observed: bool,
     replies: Vec<Recorded>,
     next: usize,
     normalizer: Normalizer,
@@ -180,7 +221,16 @@ fn golden_file() -> PathBuf {
 }
 
 fn recording() -> bool {
-    std::env::var("DATAFLECT_GOLDEN").is_ok_and(|mode| mode == "record")
+    std::env::var("DATAFLECT_GOLDEN").is_ok_and(|mode| mode == "record" || mode == "update")
+}
+
+/// The driver that answers for the Go build while recording: the Go build itself, or with `DATAFLECT_GOLDEN=update`
+/// the Rust driver, for a reply that changes on purpose (or a server version that answers otherwise).
+fn recorded_driver() -> PathBuf {
+    if std::env::var("DATAFLECT_GOLDEN").is_ok_and(|mode| mode == "update") {
+        return rust_driver();
+    }
+    std::env::var_os("DATAFLECT_GO_DRIVER").map(PathBuf::from).expect("recording needs the Go build at DATAFLECT_GO_DRIVER")
 }
 
 fn reference_run(args: &[&str], stdin: &[u8], sigterm_after: Option<Duration>, env: &[(&str, &str)]) -> (Outcome, Duration) {
@@ -195,15 +245,15 @@ pub fn reference_with(run: impl FnOnce(&Path) -> (Outcome, Duration)) -> (Outcom
         let replies = cell.get_or_insert_with(|| {
             let file = golden_file();
             if recording() {
-                return Replies { file, recording: true, replies: Vec::new(), next: 0, normalizer: Normalizer::default() };
+                return Replies { file, recording: true, observed: true, replies: Vec::new(), next: 0, normalizer: Normalizer::default() };
             }
             let text = std::fs::read_to_string(&file).unwrap_or_else(|_| panic!("no recorded Go replies at {}", file.display()));
             let replies: Vec<Recorded> = serde_json::from_str(&text).unwrap();
-            Replies { file, recording: false, replies, next: 0, normalizer: Normalizer::default() }
+            Replies { file, recording: false, observed: true, replies, next: 0, normalizer: Normalizer::default() }
         });
         if replies.recording {
-            let go = std::env::var_os("DATAFLECT_GO_DRIVER").map(PathBuf::from).expect("recording needs the Go build at DATAFLECT_GO_DRIVER");
-            let (outcome, elapsed) = run(&go);
+            let (outcome, elapsed) = run(&recorded_driver());
+            replies.observed = false;
             let recorded = replies.normalizer.recorded(&outcome);
             replies.replies.push(recorded);
             std::fs::create_dir_all(replies.file.parent().unwrap()).unwrap();
@@ -213,6 +263,7 @@ pub fn reference_with(run: impl FnOnce(&Path) -> (Outcome, Duration)) -> (Outcom
         }
         let at = replies.next;
         replies.next += 1;
+        replies.observed = false;
         let (outcome, elapsed) = run(&rust_driver());
         let Some(want) = replies.replies.get(at) else {
             panic!("{}: the test asked for Go reply {} of {}", replies.file.display(), at + 1, replies.replies.len());
@@ -227,7 +278,8 @@ pub fn reference_with(run: impl FnOnce(&Path) -> (Outcome, Duration)) -> (Outcom
             return (outcome, elapsed);
         }
         let have = replies.normalizer.recorded(&outcome);
-        assert_eq!(have, *want, "{}: reply {} differs from the Go build's", replies.file.display(), at + 1);
+        let want = Recorded { observed: None, ..want.clone() };
+        assert_eq!(have, want, "{}: reply {} differs from the Go build's", replies.file.display(), at + 1);
         (outcome, elapsed)
     })
 }
@@ -268,6 +320,9 @@ pub fn run_timed(
     let mut command = Command::new(driver);
     command.args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let _ = answer_here;
+    if !env.iter().any(|(name, _)| *name == "TZ") {
+        command.env("TZ", ZONE);
+    }
     command.envs(env.iter().copied());
     let mut child = command.spawn().unwrap();
     let mut output = child.stdout.take().unwrap();
@@ -543,7 +598,7 @@ fn rust_answers_otherwise(have: &Outcome) {
         let rust = replies.normalizer.clone().recorded(have);
         let numbered = replies.normalizer.seen.len();
         let last = replies.replies.last_mut().expect("a reference reply before");
-        (last.rust, last.numbered) = (Some(Box::new(rust)), Some(numbered));
+        (last.rust, last.numbered, last.observed) = (Some(Box::new(rust)), Some(numbered), None);
         std::fs::write(&replies.file, serde_json::to_string_pretty(&replies.replies).unwrap() + "\n").unwrap();
     });
 }

@@ -157,11 +157,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"rows\":1}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"rows\":1}}\n",
+    "observed": "1\tz\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tb\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n1\t1\n60\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tb\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n1\t1\n60\n"
   },
   {
     "code": 0,
@@ -169,11 +171,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"rows\":2}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"delete\",\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"rows\":2}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n1\t1\n60\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tb\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n1\t1\n60\n"
   },
   {
     "code": 0,
@@ -181,11 +185,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"rows\":1}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"rows\":1}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tb\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n9\tn\tNULL\tNULL\t1\t0AFF\t0102\t2024-02-29\t2024-02-29 12:00:00.123\t{\"a\": [1]}\t<h11>\t0.5\t1e300\tNULL\n1\t1\n60\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tb\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n1\t1\n60\n"
   },
   {
     "code": 0,
@@ -193,11 +199,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"app\",\"name\":\"counted\",\"kind\":\"table\"},\"rows\":1}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"app\",\"name\":\"counted\",\"kind\":\"table\"},\"rows\":1}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tb\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n0\t5\n1\t1\n60\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tb\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n1\t1\n60\n"
   },
   {
     "code": 0,
@@ -205,10 +213,12 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"rows\":1}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"app\",\"name\":\"items\",\"kind\":\"table\"},\"rows\":1}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tp\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n1\t1\n60\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write_issue\":{\"code\":\"conflict\"}}\n",
+    "observed": "1\ta\tNULL\t1.50\t1\t01\t0102\tNULL\tNULL\tNULL\t<h11>\tNULL\tNULL\tNULL\n2\tb\té\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t0\tNULL\tNULL\tNULL\n3\tc\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\t1\tNULL\tNULL\tNULL\n1\t1\n60\n"
   }
 ]

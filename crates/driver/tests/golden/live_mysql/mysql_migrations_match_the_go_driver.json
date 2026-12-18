@@ -5,19 +5,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"applied\":2}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"applied\":2}}\n",
+    "observed": "id int NO,a int YES,b int YES,c int YES\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"digest\":\"<h1>\",\"statements\":[\"ALTER TABLE `mdst`.`t` ADD COLUMN `b` INT NULL DEFAULT NULL, ADD COLUMN `c` INT NULL DEFAULT NULL, ALGORITHM=INSTANT;\"]}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"digest\":\"<h1>\",\"statements\":[\"ALTER TABLE `mdst`.`t` ADD COLUMN `b` INT NULL DEFAULT NULL, ADD COLUMN `c` INT NULL DEFAULT NULL, ALGORITHM=INSTANT;\"]}}\n",
+    "observed": "id int NO,a int YES,b int YES,c int YES\n"
   },
   {
     "code": 0,
@@ -25,7 +19,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -33,7 +33,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -41,11 +47,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -53,19 +61,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n",
+    "observed": "id int YES\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n",
+    "observed": "id int YES\n"
   },
   {
     "code": 0,
@@ -73,7 +75,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -81,7 +89,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a bigint YES\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a bigint YES\n"
   },
   {
     "code": 0,
@@ -89,7 +103,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -97,15 +117,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"unsupported_plan\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -113,11 +131,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"invalid_request\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"invalid_request\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"invalid_request\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"invalid_request\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -125,23 +145,27 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"digest\":\"<h3>\",\"statements\":[\"ALTER TABLE `mdst`.`t` ADD COLUMN `b` INT NULL DEFAULT NULL, ADD COLUMN `c` INT NULL DEFAULT NULL, ALGORITHM=INSTANT;\"]}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration\":{\"digest\":\"<h3>\",\"statements\":[\"ALTER TABLE `mdst`.`t` ADD COLUMN `b` INT NULL DEFAULT NULL, ADD COLUMN `c` INT NULL DEFAULT NULL, ALGORITHM=INSTANT;\"]}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
     "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n",
+    "observed": "id int NO,a int YES\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"stale\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -149,19 +173,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"source_unavailable\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"source_unavailable\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"source_unavailable\"}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"target_unavailable\"}}\n"
-  },
-  {
-    "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"target_unavailable\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"source_unavailable\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -169,7 +187,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"requires_review_privileges\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"target_unavailable\"}}\n",
+    "observed": "id int NO,a int YES\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"target_unavailable\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -177,7 +201,13 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"requires_review_privileges\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"requires_review_privileges\"}}\n",
+    "observed": "id int NO,a int YES\n"
+  },
+  {
+    "code": 0,
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"requires_review_privileges\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
@@ -185,10 +215,12 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"invalid_request\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"invalid_request\"}}\n",
+    "observed": "id int NO,a int YES\n"
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"invalid_request\"}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_migration_issue\":{\"code\":\"invalid_request\"}}\n",
+    "observed": "id int NO,a int YES\n"
   }
 ]

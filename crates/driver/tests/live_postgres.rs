@@ -51,6 +51,7 @@ impl Cluster {
         let data = dir.path().join("data");
         checked(
             Command::new(bin.join("initdb"))
+                .env("TZ", common::ZONE)
                 .arg("-D")
                 .arg(&data)
                 .args(["-U", "postgres", "--auth=scram-sha-256", "--no-sync"])
@@ -76,7 +77,7 @@ impl Cluster {
         }
         hba.push_str(&format!("{host_rule} all all 127.0.0.1/32 scram-sha-256\n"));
         std::fs::write(data.join("pg_hba.conf"), hba).unwrap();
-        checked(Command::new(bin.join("pg_ctl")).arg("-D").arg(&data).arg("-l").arg(dir.path().join("log")).args(["-w", "start"]));
+        checked(Command::new(bin.join("pg_ctl")).env("TZ", common::ZONE).arg("-D").arg(&data).arg("-l").arg(dir.path().join("log")).args(["-w", "start"]));
         let cluster = Self { bin, dir, port };
         cluster.psql("CREATE DATABASE app");
         Some(cluster)
@@ -388,6 +389,7 @@ fn sigterm_cancels_a_query_on_the_server_as_in_go() {
     let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &[]);
     assert_eq!(have, want);
     assert_eq!(want.stdout, issue("cancelled"));
+    let go_time = common::go_time(go_time, delay);
     assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
     // Both asked the server to stop the statement rather than leaving it to sleep on.
     let log = cluster.log();
@@ -1145,6 +1147,7 @@ fn sigterm_cancels_a_query_through_a_bastion_as_in_go() {
     let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &env);
     assert_eq!(have, want);
     assert_eq!(want.stdout, issue("cancelled"));
+    let go_time = common::go_time(go_time, delay);
     assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
     // Both reached the server through a second forwarding to stop the statement, each waiting for the server to
     // take the request before closing the forwarding.
@@ -2005,6 +2008,7 @@ fn sigterm_stops_an_export_on_the_server_as_in_go() {
     let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &[]);
     assert_eq!((have.code, want.code), (Some(1), Some(1)));
     assert!(deframe(&have.raw).is_none() && deframe(&want.raw).is_none());
+    let go_time = common::go_time(go_time, delay);
     assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
     let log = cluster.log();
     assert_eq!(log.matches("canceling statement due to user request").count(), 2, "{log}");
@@ -2072,7 +2076,9 @@ impl Cluster {
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8(output.stdout).unwrap()
+        let dump = String::from_utf8(output.stdout).unwrap();
+        common::observed(&dump);
+        dump
     }
 }
 

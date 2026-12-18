@@ -74,6 +74,8 @@ fn same_in_time(stdin: &[u8], sigterm_after: Option<std::time::Duration>) -> Opt
     let (want, go_time) = common::run_timed(&go, &args, stdin, false, sigterm_after, &[]);
     let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, stdin, true, sigterm_after, &[]);
     assert_eq!(have, want, "the Rust driver differs from the Go reference");
+    // The Go build gave up after 5 s, or stopped as the signal came.
+    let go_time = common::go_time(go_time, Some(sigterm_after.unwrap_or(std::time::Duration::from_secs(5))));
     assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
     Some(want)
 }
@@ -107,5 +109,6 @@ fn sigterm_cancels_a_mysql_profile_check_as_in_go() {
     let (want, go_time) = common::run_timed(&go, &args, request.as_bytes(), false, delay, &[]);
     let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), false, delay, &[]);
     assert_eq!(have, want);
+    let go_time = common::go_time(go_time, delay);
     assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
 }

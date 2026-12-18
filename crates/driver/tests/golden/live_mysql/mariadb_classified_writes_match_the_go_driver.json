@@ -5,7 +5,8 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{}\n",
+    "observed": "1\t10\tz\n2\t20\tb\n1\t10\n2\tNULL\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   },
   {
     "code": 0,
@@ -13,7 +14,8 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n",
+    "observed": "1\t10\ta\n2\t20\tb\n1\t10\n2\tNULL\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   },
   {
     "code": 0,
@@ -21,7 +23,8 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n",
+    "observed": "1\t10\ta\n2\t20\tb\n1\t10\n2\tNULL\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   },
   {
     "code": 0,
@@ -29,7 +32,8 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n",
+    "observed": "1\t10\ta\n2\t20\tb\n1\t10\n2\tNULL\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   },
   {
     "code": 0,
@@ -37,7 +41,8 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n",
+    "observed": "1\t10\ta\n2\t20\tb\n1\t10\n2\tNULL\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   },
   {
     "code": 0,
@@ -45,7 +50,8 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"app\",\"name\":\"parents\",\"kind\":\"table\"},\"rows\":1}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"update\",\"object\":{\"schema\":\"app\",\"name\":\"parents\",\"kind\":\"table\"},\"rows\":1}}\n",
+    "observed": "1\t10\tz\n2\t20\tb\n1\t10\n2\tNULL\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   },
   {
     "code": 0,
@@ -53,7 +59,8 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n",
+    "observed": "1\t10\ta\n2\t20\tb\n1\t10\n2\tNULL\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   },
   {
     "code": 0,
@@ -61,7 +68,8 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"policy_denied\":true,\"error\":\"This database write is disabled by the managed database policy.\"}\n",
+    "observed": "1\t10\ta\n2\t20\tb\n1\t10\n2\tNULL\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   },
   {
     "code": 0,
@@ -69,6 +77,7 @@
   },
   {
     "code": 0,
-    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"app\",\"name\":\"kids\",\"kind\":\"table\"},\"rows\":1}}\n"
+    "text": "dataflect-database-driver native-protocol=32\n{\"native_sql_write\":{\"action\":\"insert\",\"object\":{\"schema\":\"app\",\"name\":\"kids\",\"kind\":\"table\"},\"rows\":1}}\n",
+    "observed": "1\t10\ta\n2\t20\tb\n1\t10\n2\tNULL\n3\t20\n1\ta\tNULL\t1.50\t2\n2\tb\té<&>\t-3.25\t4\n"
   }
 ]

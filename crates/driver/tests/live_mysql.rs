@@ -63,6 +63,7 @@ impl Server {
         match flavor {
             Flavor::MySql => checked(
                 Command::new(bin.join("mysqld"))
+                    .env("TZ", common::ZONE)
                     .arg("--no-defaults")
                     .arg("--initialize-insecure")
                     .arg(format!("--datadir={}", data.display()))
@@ -70,6 +71,7 @@ impl Server {
             ),
             Flavor::MariaDb => checked(
                 Command::new(bin.join("mariadb-install-db"))
+                    .env("TZ", common::ZONE)
                     .arg("--no-defaults")
                     .arg(format!("--datadir={}", data.display()))
                     .arg(format!("--basedir={}", base.display()))
@@ -81,6 +83,7 @@ impl Server {
         let path = |name: &str| dir.path().join(name).display().to_string();
         let mut command = Command::new(bin.join(if flavor == Flavor::MySql { "mysqld" } else { "mariadbd" }));
         command
+            .env("TZ", common::ZONE)
             .arg("--no-defaults")
             .arg(format!("--datadir={}", data.display()))
             .arg(format!("--basedir={}", base.display()))
@@ -1553,6 +1556,7 @@ fn sigterm_cancels_a_mysql_query_through_a_bastion_as_in_go() {
     let (have, rust_time) = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, delay, &env);
     assert_eq!(have, want);
     assert!(want.stdout.contains("cancelled"), "{}", want.stdout);
+    let go_time = common::go_time(go_time, delay);
     assert!(rust_time.abs_diff(go_time) < std::time::Duration::from_millis(1500), "Go took {go_time:?}, Rust {rust_time:?}");
     std::thread::sleep(std::time::Duration::from_millis(300));
     let leftover = Command::new("pgrep").args(["-f", &format!("-F {config}")]).output().unwrap();
@@ -1616,6 +1620,7 @@ fn compare_write_in(server: &Server, operation: &str, request: &serde_json::Valu
     server.sql(reset);
     let want = common::run_timed(&go, &args, request.as_bytes(), false, None, env).0;
     let want_rows = server.sql(dump);
+    common::observed(&want_rows);
     server.sql(reset);
     let have = common::run_timed(&common::rust_driver(), &args, request.as_bytes(), true, None, env).0;
     let have_rows = server.sql(dump);
@@ -2300,7 +2305,10 @@ fn compare_migration(server: &Server, source: &str, target: &str, edit: &dyn Fn(
         let digest = reply(&reviewed.stdout)["native_migration"]["digest"].as_str().map_or_else(|| "b".repeat(64), str::to_owned);
         let mut request = migration_request(server, true, &digest);
         edit(&mut request, true);
-        (reviewed, run(driver, &request, rust), server.sql(DUMP))
+        let applied = run(driver, &request, rust);
+        let columns = server.sql(DUMP);
+        common::observed(&columns);
+        (reviewed, applied, columns)
     };
     let (go_review, want, want_columns) = apply(&go, false);
     let (_, have, have_columns) = apply(&common::rust_driver(), true);
@@ -2484,6 +2492,7 @@ fn compare_mysql_restore(server: &Server, input: &[u8], reset: &str) -> serde_js
     server.sql(reset);
     let want = run_mysql_restore(&go, input, false);
     let want_state = (server.sql(STATE), rows(server));
+    common::observed(&format!("{want_state:?}"));
     server.sql(reset);
     let have = run_mysql_restore(&common::rust_driver(), input, true);
     assert_eq!(have, want);
