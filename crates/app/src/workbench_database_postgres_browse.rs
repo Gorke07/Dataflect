@@ -1244,7 +1244,7 @@ mod tests {
         };
         let first_id = page.update_in(cx, |page, window, cx| {
             let endpoint = Endpoint::parse_for(Engine::Postgres, "reader@localhost inventory").expect("fixture address is valid");
-            let catalog = driver::RemoteCatalog { relations: vec![first.clone(), second.clone()], more: false };
+            let catalog = driver::RemoteCatalog { relations: vec![first.clone(), second.clone()], more: false, timescale: Vec::new() };
             let mut session = workspace::Session::new(endpoint, None, String::new(), catalog, None, window, cx);
             assert!(session.open_data(first.clone(), cx));
             session.show_data();

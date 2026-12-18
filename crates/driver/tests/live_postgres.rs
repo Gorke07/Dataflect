@@ -561,7 +561,18 @@ fn timescaledb_internals_stay_out_of_the_object_list() {
     }
     let want = ["chunks._hyper_note table", "public.events table", "public.metrics table", "public.metrics_hourly view", "public.plain table"];
     for user in ["postgres", "reader"] {
-        assert_eq!(names(&rust_only(&cluster, user, "app", "objects", serde_json::json!({}))), want, "{user}");
+        let listed = rust_only(&cluster, user, "app", "objects", serde_json::json!({}));
+        assert_eq!(names(&listed), want, "{user}");
+        // The object tree marks hypertables and continuous aggregates.
+        assert_eq!(
+            listed["timescale_objects"],
+            serde_json::json!([
+                {"schema": "public", "name": "events", "role": "hypertable"},
+                {"schema": "public", "name": "metrics", "role": "hypertable"},
+                {"schema": "public", "name": "metrics_hourly", "role": "continuous aggregate"},
+            ]),
+            "{user}"
+        );
         let found = rust_only(&cluster, user, "app", "search-objects", serde_json::json!({"object_search": {"query": "hyper"}}));
         assert_eq!(names(&found), ["chunks._hyper_note table"], "{user}");
         let found = rust_only(&cluster, user, "app", "search-objects", serde_json::json!({"object_search": {"query": "", "schema": "chunks"}}));

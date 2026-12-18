@@ -277,7 +277,7 @@ mod tests {
         let password = std::env::var("DATAFLECT_TEST_NATIVE_SESSION_PASSWORD").unwrap_or_default();
         let store_dir = tempfile::tempdir().unwrap();
         page.update_in(cx, |page, window, cx| {
-            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
             page.postgres.session = Some(workspace::Session::new(endpoint, ca, password, catalog, None, window, cx));
             page.open_remote_saved_query("SELECT 42", window, cx);
             let editor = &mut page.postgres.session.as_mut().unwrap().sql;

@@ -14,7 +14,7 @@ fn native_server_sql_divider_resizes_by_mouse_keyboard_and_accessibility_per_doc
     });
     page.update_in(cx, |page, window, cx| {
         let endpoint = Endpoint::parse("reader@127.0.0.1 fixture").unwrap();
-        let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+        let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
         page.postgres.session =
             Some(crate::workbench::database_glue::postgres::workspace::Session::new(endpoint, None, String::new(), catalog, None, window, cx));
         page.open_remote_saved_query("SELECT 42", window, cx);

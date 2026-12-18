@@ -974,7 +974,7 @@ mod tests {
 
         std::fs::write(&file, b"{").unwrap();
         page.update_in(cx, |page, window, cx| {
-            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
             page.postgres.session = Some(workspace::Session::new(endpoint, None, String::new(), catalog, Some(profile), window, cx));
             page.refresh_saved_connection_list(cx);
         });

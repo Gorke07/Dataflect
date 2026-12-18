@@ -108,6 +108,33 @@ pub(super) struct RemoteRelation {
 pub(super) struct RemoteCatalog {
     pub(super) relations: Vec<RemoteRelation>,
     pub(super) more: bool,
+    /// Listed relations TimescaleDB manages, which the object tree marks.
+    pub(super) timescale: Vec<TimescaleObject>,
+}
+
+impl RemoteCatalog {
+    /// What the object tree calls `relation`: a hypertable or continuous aggregate by that name, else its kind.
+    pub(super) fn kind_label(&self, relation: &RemoteRelation) -> &'static str {
+        match self.timescale.iter().find(|object| object.schema == relation.schema && object.name == relation.name).map(|object| object.role.as_str()) {
+            Some("hypertable") => crate::i18n::t("Hypertable"),
+            Some(_) => crate::i18n::t("Continuous aggregate"),
+            None => match relation.kind.as_str() {
+                "view" => crate::i18n::t("View"),
+                "materialized view" => crate::i18n::t("Materialized view"),
+                "foreign table" => crate::i18n::t("Foreign table"),
+                _ => crate::i18n::t("Table"),
+            },
+        }
+    }
+}
+
+/// A listed relation TimescaleDB manages, as the driver names it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TimescaleObject {
+    schema: String,
+    name: String,
+    role: String,
 }
 
 #[derive(Deserialize)]
@@ -1085,6 +1112,8 @@ struct CatalogReply {
     objects: Vec<RemoteRelation>,
     #[serde(default)]
     more_objects: bool,
+    #[serde(default)]
+    timescale_objects: Vec<TimescaleObject>,
 }
 
 impl CatalogReply {
@@ -1100,7 +1129,22 @@ impl CatalogReply {
         if self.objects.iter().any(|relation| !valid_relation(engine, relation) || !seen.insert((&relation.schema, &relation.name))) {
             return Err(ProbeError::InvalidResponse);
         }
-        Ok(RemoteCatalog { relations: self.objects, more: self.more_objects })
+        // Each mark names a listed relation of the matching kind, once, and only PostgreSQL sends them.
+        let mut marked = HashSet::with_capacity(self.timescale_objects.len());
+        for object in &self.timescale_objects {
+            let kind = match object.role.as_str() {
+                "hypertable" => "table",
+                "continuous aggregate" => "view",
+                _ => return Err(ProbeError::InvalidResponse),
+            };
+            if engine != Engine::Postgres
+                || !marked.insert((&object.schema, &object.name))
+                || !self.objects.iter().any(|relation| relation.schema == object.schema && relation.name == object.name && relation.kind == kind)
+            {
+                return Err(ProbeError::InvalidResponse);
+            }
+        }
+        Ok(RemoteCatalog { relations: self.objects, more: self.more_objects, timescale: self.timescale_objects })
     }
 }
 

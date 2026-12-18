@@ -67,7 +67,7 @@ fn saving_password_keeps_the_connection_until_vault_write_finishes(cx: &mut gpui
     page.update_in(cx, |page, window, cx| {
         let endpoint = super::super::Endpoint::parse("reader@127.0.0.1 rotation_fixture").unwrap();
         let profile = Profile::new("Rotation fixture", endpoint.clone(), None, Environment::Unclassified).unwrap();
-        let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+        let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
         let session = super::super::workspace::Session::new(endpoint, None, String::new(), catalog, Some(profile), window, cx);
         let connection = session.connection_id();
         page.postgres.session = Some(session);

@@ -131,7 +131,7 @@ mod tests {
             columns: vec!["new-column".into()],
             unqualified_visible: true,
         };
-        let objects = RemoteCatalog { relations: vec![relation("public", "Exact"), relation("local", "New")], more: false };
+        let objects = RemoteCatalog { relations: vec![relation("public", "Exact"), relation("local", "New")], more: false, timescale: Vec::new() };
         let (tables, partial) = completion_for_objects(&objects, vec![metadata("public", "Exact"), metadata("public", "exact"), metadata("public", "Removed")]);
         assert!(partial);
         assert_eq!(tables.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["Exact", "New"]);

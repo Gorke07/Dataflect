@@ -202,7 +202,7 @@ mod tests {
         });
         let set_session = |page: &mut DatabasePage, window: &mut Window, cx: &mut Context<DatabasePage>| {
             let endpoint = Endpoint::parse("reader@127.0.0.1 fixture").unwrap();
-            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
             page.postgres.session = Some(workspace::Session::new(endpoint, Some("fixture-ca".into()), String::new(), catalog, None, window, cx));
             cx.notify();
         };

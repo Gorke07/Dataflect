@@ -711,7 +711,7 @@ mod tests {
         page.update_in(cx, |page, window, cx| {
             let endpoint = Endpoint::parse("reader@127.0.0.1 copy_fixture").unwrap();
             let relation = RemoteRelation { schema: "public".into(), name: "items".into(), kind: "table".into() };
-            let catalog = RemoteCatalog { relations: vec![relation.clone()], more: false };
+            let catalog = RemoteCatalog { relations: vec![relation.clone()], more: false, timescale: Vec::new() };
             let mut session = Session::new(endpoint, None, String::new(), catalog, None, window, cx);
             assert!(session.open_data(relation, cx));
             session.show_data();
@@ -790,7 +790,7 @@ mod tests {
         page.update_in(cx, |page, window, cx| {
             let endpoint = Endpoint::parse("reader@127.0.0.1 stage_fixture").unwrap();
             let relation = RemoteRelation { schema: "public".into(), name: "items".into(), kind: "table".into() };
-            let catalog = RemoteCatalog { relations: vec![relation.clone()], more: false };
+            let catalog = RemoteCatalog { relations: vec![relation.clone()], more: false, timescale: Vec::new() };
             let mut session = Session::new(endpoint, None, String::new(), catalog, None, window, cx);
             assert!(session.open_data(relation, cx));
             session.show_data();
@@ -845,7 +845,7 @@ mod tests {
         page.update_in(cx, |page, window, cx| {
             let endpoint = Endpoint::parse("reader@127.0.0.1 resize_fixture").unwrap();
             let relation = RemoteRelation { schema: "public".into(), name: "items".into(), kind: "table".into() };
-            let catalog = RemoteCatalog { relations: vec![relation.clone()], more: false };
+            let catalog = RemoteCatalog { relations: vec![relation.clone()], more: false, timescale: Vec::new() };
             let mut session = Session::new(endpoint, None, String::new(), catalog, None, window, cx);
             assert!(session.open_data(relation, cx));
             session.show_data();
@@ -986,7 +986,7 @@ mod tests {
         let data_id = page.update_in(cx, |page, window, cx| {
             let endpoint = Endpoint::parse("reader@127.0.0.1 pin_fixture").unwrap();
             let relation = RemoteRelation { schema: "public".into(), name: "items".into(), kind: "table".into() };
-            let catalog = RemoteCatalog { relations: vec![relation.clone()], more: false };
+            let catalog = RemoteCatalog { relations: vec![relation.clone()], more: false, timescale: Vec::new() };
             let mut session = Session::new(endpoint, None, String::new(), catalog, None, window, cx);
             assert!(session.open_data(relation, cx));
             session.show_data();

@@ -500,6 +500,8 @@ pub struct Reply {
     objects: Vec<crate::browse::Object>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     more_objects: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    timescale_objects: Vec<crate::browse::TimescaleObject>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     profile_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -803,13 +805,13 @@ pub async fn run(request: &Request) -> Reply {
             Err(issue) => Reply::read_issue(issue),
         },
         "objects" => match if request.source.engine == "mysql" {
-            crate::mysql::list_objects(&request.source).await
+            crate::mysql::list_objects(&request.source).await.map(|(objects, more)| (objects, more, Vec::new()))
         } else if request.source.engine == "sqlserver" {
-            crate::sqlserver::objects(&request.source).await
+            crate::sqlserver::objects(&request.source).await.map(|(objects, more)| (objects, more, Vec::new()))
         } else {
             crate::browse::list_objects(&request.source).await
         } {
-            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Ok((objects, more_objects, timescale_objects)) => Reply { objects, more_objects, timescale_objects, ..Reply::default() },
             Err(issue) => Reply::read_issue(issue),
         },
         "lookup-object" => {

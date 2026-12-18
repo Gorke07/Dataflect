@@ -170,7 +170,7 @@ mod tests {
             assert!(policy.allows_for(&profile.endpoint, profile.environment));
             page.update_in(cx, |page, window, cx| {
                 page.postgres.policy = policy.clone();
-                let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+                let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
                 page.postgres.session = Some(workspace::Session::new(endpoint, None, String::new(), catalog, Some(profile), window, cx));
                 page.open_remote_saved_query("SELECT 42;", window, cx);
                 assert_eq!(page.postgres.write_access_label(), access);

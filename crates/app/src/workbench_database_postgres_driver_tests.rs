@@ -414,3 +414,31 @@ fn hypertable_pages_send_the_cursor_of_the_page_asked_for() {
         .is_err()
     );
 }
+
+#[test]
+fn catalog_marks_timescale_relations_it_lists() {
+    let _english = crate::i18n::LangGuard::set("en");
+    let parse = |marks: &str, engine: Engine| {
+        let json = format!(
+            r#"{{"objects":[{{"schema":"public","name":"metrics","kind":"table"}},{{"schema":"public","name":"hourly","kind":"view"}},{{"schema":"public","name":"plain","kind":"table"}}],"timescale_objects":{marks}}}"#
+        );
+        parse_response::<CatalogReply>(json.as_bytes(), GRID_RESPONSE_BYTES).unwrap().into_catalog(engine)
+    };
+    let catalog = parse(
+        r#"[{"schema":"public","name":"metrics","role":"hypertable"},{"schema":"public","name":"hourly","role":"continuous aggregate"}]"#,
+        Engine::Postgres,
+    )
+    .unwrap();
+    let labels: Vec<&str> = catalog.relations.iter().map(|relation| catalog.kind_label(relation)).collect();
+    assert_eq!(labels, ["Hypertable", "Continuous aggregate", "Table"]);
+    for refused in [
+        r#"[{"schema":"public","name":"hourly","role":"hypertable"}]"#,
+        r#"[{"schema":"public","name":"missing","role":"hypertable"}]"#,
+        r#"[{"schema":"public","name":"metrics","role":"chunk"}]"#,
+        r#"[{"schema":"public","name":"metrics","role":"hypertable"},{"schema":"public","name":"metrics","role":"hypertable"}]"#,
+    ] {
+        assert!(parse(refused, Engine::Postgres).is_err(), "{refused}");
+    }
+    assert!(parse(r#"[{"schema":"public","name":"metrics","role":"hypertable"}]"#, Engine::Mysql).is_err());
+    assert!(parse("[]", Engine::Mysql).is_ok());
+}

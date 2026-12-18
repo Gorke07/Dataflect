@@ -58,7 +58,7 @@ directory=${0%/*}
 case "$request" in *'"engine":"postgres"'*'"read_only":true'*) ;; *) exit 1 ;; esac
 case "$2" in
   verify-profile) printf '{"profile_verified":true}\n' ;;
-  objects) printf '{"objects":[{"schema":"public","name":"metrics","kind":"table"},{"schema":"public","name":"metrics_hourly","kind":"view"}],"more_objects":false}\n' ;;
+  objects) printf '{"objects":[{"schema":"public","name":"metrics","kind":"table"},{"schema":"public","name":"metrics_hourly","kind":"view"}],"more_objects":false,"timescale_objects":[{"schema":"public","name":"metrics","role":"hypertable"},{"schema":"public","name":"metrics_hourly","role":"continuous aggregate"}]}\n' ;;
   sql-catalog) printf '{"sql_catalog":{"tables":[],"truncated":false}}\n' ;;
   open-object)
     case "$request" in
@@ -143,6 +143,12 @@ fn timescale_structure_view(cx: &mut gpui::TestAppContext) {
     };
     let text = |value: &str| Cell::Text { value: value.into(), complete: true };
     assert_eq!(shown(cx), (0, 50, text("T0")));
+    // The object tree marks the hypertable and the continuous aggregate.
+    let labels = page.read_with(cx, |page, _| {
+        let catalog = &page.postgres.session.as_ref().unwrap().catalog;
+        catalog.relations.iter().map(|relation| catalog.kind_label(relation)).collect::<Vec<_>>()
+    });
+    assert_eq!(labels, ["Hypertable", "Continuous aggregate"]);
     let tree = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx)).to_tree();
     let header = &tree.nodes.iter().find(|(_, node)| node.role() == accesskit::Role::ColumnHeader && node.label() == Some("ts")).expect("ts header").1;
     assert_eq!(header.description(), Some("Newest first · Sort by column"));

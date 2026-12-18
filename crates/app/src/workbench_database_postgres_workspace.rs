@@ -1141,12 +1141,7 @@ impl DatabasePage {
         let owner = (session.connection_id(), session.schema_revision);
         let schema = display_text(&relation.schema);
         let name = display_text(&relation.name);
-        let kind = match relation.kind.as_str() {
-            "view" => t("View"),
-            "materialized view" => t("Materialized view"),
-            "foreign table" => t("Foreign table"),
-            _ => t("Table"),
-        };
+        let kind = session.catalog.kind_label(relation);
         let selected = session.data.selected.as_ref() == Some(relation);
         let tooltip = format!("{schema}.{name}");
         let key = format!("postgres-relation-{index}");

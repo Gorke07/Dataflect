@@ -41,7 +41,7 @@ fn saved_query_scope_isolates_ad_hoc_tls_client_identities(cx: &mut gpui::TestAp
         let profile = profiles::Profile::new("Fixture", first.clone().without_client_identity(), None, Environment::Unclassified).unwrap();
         let profile_key = format!("profile/{}", profile.id());
         let mut scope = |endpoint, password: &str, profile| {
-            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
             page.postgres.session = Some(workspace::Session::new(endpoint, Some("fixture CA".into()), password.into(), catalog, profile, window, cx));
             match page.postgres.saved_query_owner().unwrap() {
                 SavedQueryOwner::Remote { scope_key, .. } => scope_key,
@@ -75,7 +75,7 @@ fn saved_sql_server_queries_follow_the_connection_scope_and_saved_profile_id(cx:
         let ca = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----";
         let rotated_ca = "-----BEGIN CERTIFICATE-----\nBAUG\n-----END CERTIFICATE-----";
         let mut connect = |endpoint, ca: Option<&str>, password: &str, profile| {
-            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+            let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
             page.postgres.session = Some(workspace::Session::new(endpoint, ca.map(str::to_owned), password.into(), catalog, profile, window, cx));
             page.postgres.saved_query_owner().expect("remote saved query owner")
         };
@@ -120,7 +120,7 @@ fn native_server_compact_catalog_tracks_expansion_and_search(cx: &mut gpui::Test
         let relations =
             (0..24).map(|index| driver::RemoteRelation { schema: "warehouse".into(), name: format!("item_{index:02}"), kind: "table".into() }).collect();
         let endpoint = Endpoint::parse("reader@127.0.0.1 compact_fixture").unwrap();
-        let catalog = driver::RemoteCatalog { relations, more: false };
+        let catalog = driver::RemoteCatalog { relations, more: false, timescale: Vec::new() };
         page.postgres.session = Some(workspace::Session::new(endpoint, None, String::new(), catalog, None, window, cx));
         cx.notify();
     });
@@ -1424,7 +1424,7 @@ fn native_server_sql_status_announces_operation_state_and_plan_identity(cx: &mut
     });
     let work = page.update_in(cx, |page, window, cx| {
         let endpoint = Endpoint::parse("reader@127.0.0.1 accessibility_fixture").unwrap();
-        let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false };
+        let catalog = driver::RemoteCatalog { relations: Vec::new(), more: false, timescale: Vec::new() };
         let mut session = workspace::Session::new(endpoint, None, String::new(), catalog, None, window, cx);
         assert!(session.open_sql(window, cx));
         session.sql.field.update(cx, |field, cx| field.set_text("SELECT 1", cx));
@@ -2031,14 +2031,12 @@ fn native_sql_completion_is_dismissed_on_blur_and_uses_the_new_connection(cx: &m
         let identity = page.update_in(cx, |page, window, cx| {
             let endpoint = Endpoint::parse(&format!("reader@127.0.0.1 {database}")).unwrap();
             let relation = driver::RemoteRelation { schema: "Sales Region".into(), name: "Order\"Detail".into(), kind: "table".into() };
-            let catalog = driver::RemoteCatalog { relations: vec![relation.clone()], more: false };
+            let catalog = driver::RemoteCatalog { relations: vec![relation.clone()], more: false, timescale: Vec::new() };
             let mut session = workspace::Session::new(endpoint, None, String::new(), catalog, None, window, cx);
-            let matcher = PostgresCompletion::new(&[PostgresCompletionRelation {
-                schema: relation.schema,
-                name: relation.name,
-                columns: vec![column.into()],
-                unqualified_visible: false,
-            }], false);
+            let matcher = PostgresCompletion::new(
+                &[PostgresCompletionRelation { schema: relation.schema, name: relation.name, columns: vec![column.into()], unqualified_visible: false }],
+                false,
+            );
             session.set_completion(Arc::new(matcher), cx);
             let identity = session.connection_id();
             page.postgres.session = Some(session);

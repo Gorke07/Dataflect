@@ -632,6 +632,7 @@ Close {}?
 Closing a terminal ends the programs running in it.	
 Closing the window loses everything since the last save.	
 Code	
+Continuous aggregate	
 Dataflect Runtime is missing from this build.	
 Dataflect already has Full Disk Access.	
 Dataflect can check for updates daily. You can change this in Settings.	
@@ -2002,6 +2003,7 @@ Hover
 Hover an option to preview the result.	
 How a pull joins diverged branches: as git is configured (pull.rebase), with a rebase, or with a merge commit	
 Hue	
+Hypertable	
 Icon	
 Icons Only	
 Identical	

@@ -155,14 +155,43 @@ pub(crate) fn objects(rows: Vec<Vec<Option<String>>>) -> Result<Vec<Object>, Iss
 }
 
 /// `objects`: the relations the user can read, by schema and name, and whether there are more than the list holds.
-pub async fn list_objects(source: &Source) -> Result<(Vec<Object>, bool), Issue> {
+pub async fn list_objects(source: &Source) -> Result<(Vec<Object>, bool, Vec<TimescaleObject>), Issue> {
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let source = listed_source(&session.client).await?;
         let sql = format!("{source} ORDER BY object_schema, object_name LIMIT {}", OBJECT_LIMIT + 1);
         let (rows, more) = text_rows(&session.client, &sql, &[], OBJECT_LIMIT).await?;
-        Ok((objects(rows)?, more))
+        let objects = objects(rows)?;
+        let timescale = if matches!(source, std::borrow::Cow::Owned(_)) { timescale_objects(&session.client, &objects).await } else { Vec::new() };
+        Ok((objects, more, timescale))
     })
     .await
+}
+
+/// A listed object TimescaleDB manages: a `hypertable` (kind `table`) or a `continuous aggregate` (kind `view`).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct TimescaleObject {
+    pub(crate) schema: String,
+    pub(crate) name: String,
+    pub(crate) role: &'static str,
+}
+
+/// Which listed objects are hypertables or continuous aggregates, for the object tree. A server that refuses the
+/// lookup marks none; the list itself is not affected. Runs outside a transaction, so a failure leaves the session
+/// usable.
+async fn timescale_objects(client: &tokio_postgres::Client, objects: &[Object]) -> Vec<TimescaleObject> {
+    let sql = "SELECT hypertable_schema, hypertable_name, 'hypertable' FROM timescaledb_information.hypertables
+		UNION ALL SELECT view_schema, view_name, 'continuous aggregate' FROM timescaledb_information.continuous_aggregates";
+    let Ok((rows, _)) = text_rows(client, sql, &[], 2 * OBJECT_LIMIT).await else { return Vec::new() };
+    let mut found = Vec::new();
+    for row in rows {
+        let (Some(Some(schema)), Some(Some(name)), Some(Some(role))) = (row.first(), row.get(1), row.get(2)) else { continue };
+        let (role, kind) = if role == "hypertable" { ("hypertable", "table") } else { ("continuous aggregate", "view") };
+        if objects.iter().any(|object| object.schema == *schema && object.name == *name && object.kind == kind) {
+            found.push(TimescaleObject { schema: schema.clone(), name: name.clone(), role });
+        }
+    }
+    found.sort_by(|a, b| (&a.schema, &a.name).cmp(&(&b.schema, &b.name)));
+    found
 }
 
 /// Objects per search page (`objectSearchPageSize`).

@@ -30,7 +30,7 @@ impl DatabasePage {
             let relations = session.catalog.relations.clone();
             let picker = object_picker(
                 &scope,
-                relations.iter().map(|relation| (&*relation.schema, &*relation.name, remote_kind_label(&relation.kind))),
+                relations.iter().map(|relation| (&*relation.schema, &*relation.name, session.catalog.kind_label(relation))),
                 session.catalog.more,
                 cx,
             );
