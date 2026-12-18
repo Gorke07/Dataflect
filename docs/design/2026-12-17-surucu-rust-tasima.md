@@ -668,7 +668,13 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   - TimescaleDB kendi olay tetikleyicilerini (`pg_event_trigger`) kuruyor, migration ise etkin olay tetikleyici
     görünce `event_triggers` ile duruyor. Uzantılı veritabanında migration bu yüzden hiç çalışmıyor; uzantının
     kendi tetikleyicilerini muaf tutmak güvenlik kuralını gevşetmek demek ve karar bekliyor.
-  - Hypertable ayarlarının (chunk aralığı, sıkıştırma) şemanın parçası sayılması henüz yapılmadı.
+  - **Yapıldı (ayarlar):** anlık görüntüde her hypertable'a ek tanım yönleri (facet) ekleniyor:
+    `timescale dimension <sütun>` (sıra, tür, sütun tipi, chunk aralığı ya da bölüm sayısı) ve
+    `timescale compression` (açık/kapalı, `segment_by`, `order_by`); değerleri öteki yönler gibi SHA-256 özeti.
+    Aynı ayarlı iki hypertable eşit, chunk aralığı değişen farklı görünüyor. Uygulama bilmediği yön adlarını
+    karşılaştırmada "Tanım" bölümünde adıyla gösterdiği için uygulamada değişiklik gerekmedi. Politikalar
+    (retention, sıkıştırma işleri) yön sayılmıyor; continuous aggregate'in tanımı hâlâ PostgreSQL'in görünüm tanımı
+    (iç materialization adını içeriyor, bu yüzden iki şemadaki aynı aggregate farklı görünür).
 - **Test.** Canlı testler Homebrew'un `timescaledb` paketini (`DATAFLECT_TEST_TIMESCALEDB` ile başka bir dizin)
   PostgreSQL'e kurmadan kullanıyor: geçici küme `extension_control_path` ve `dynamic_library_path` ile paketin kendi
   dizinlerini görüyor (PostgreSQL 18 gerekiyor), `shared_preload_libraries = 'timescaledb'` ve

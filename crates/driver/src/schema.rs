@@ -472,6 +472,16 @@ async fn postgres_native_schema(client: &tokio_postgres::Client, schema: &str, o
             table.facets.remove(&format!("constraint {constraint}"));
         }
     }
+    if !chunks.is_empty() {
+        for (name, facet, definition) in crate::timescale::schema_facets(client, schema).await? {
+            if let Some(table) = snapshot.tables.iter_mut().find(|table| table.object.name == name && table.object.kind == "table") {
+                table.facets.insert(facet, hex(&Sha256::digest(definition.as_bytes())));
+            }
+        }
+        if encoded_len(&snapshot)? > BYTE_LIMIT {
+            return Err(SchemaError::new(OVER_BYTES));
+        }
+    }
     if complete && standard_identifiers {
         snapshot.migration_relation_names = relation_names(client, schema).await?;
     }

@@ -314,3 +314,49 @@ pub(crate) async fn details(client: &tokio_postgres::Client, object: &Object) ->
     }
     Ok(Some(report))
 }
+
+/// The hypertable settings of a schema snapshot, as `(table, facet, definition)`: each dimension (its kind, column
+/// type and chunk interval or partition count, in order) and the compression settings. They then compare like any
+/// other definition, so two namespaces whose hypertables differ only in chunk interval or compression do not look
+/// the same. A part the server refuses is left out.
+pub(crate) async fn schema_facets(client: &tokio_postgres::Client, schema: &str) -> Result<Vec<(String, String, String)>, SchemaError> {
+    let mut facets = Vec::new();
+    if let Some((found, _)) = part(
+        client,
+        "SELECT d.hypertable_name, d.column_name, d.dimension_number::text, pg_catalog.lower(d.dimension_type), d.column_type::text,
+			COALESCE(d.time_interval::text, d.integer_interval::text), d.num_partitions::text
+		FROM timescaledb_information.dimensions d WHERE d.hypertable_schema=$1 ORDER BY 1, d.dimension_number",
+        &[schema],
+        crate::schema::RECORD_LIMIT,
+    )
+    .await?
+    {
+        for row in &found {
+            let field = |index: usize| row[index].as_deref().unwrap_or("");
+            let definition = format!("{} {} {} interval {} partitions {}", field(2), field(3), field(4), field(5), field(6));
+            facets.push((text(&row[0])?, format!("timescale dimension {}", text(&row[1])?), definition));
+        }
+    }
+    if let Some((found, _)) = part(
+        client,
+        "SELECT h.hypertable_name, pg_catalog.to_jsonb(h)->>'compression_enabled', s.segmentby, s.orderby
+		FROM timescaledb_information.hypertables h
+		LEFT JOIN timescaledb_information.hypertable_compression_settings s
+			ON s.hypertable=pg_catalog.format('%I.%I', h.hypertable_schema, h.hypertable_name)::pg_catalog.regclass
+		WHERE h.hypertable_schema=$1 ORDER BY 1",
+        &[schema],
+        crate::schema::RECORD_LIMIT,
+    )
+    .await?
+    {
+        for row in &found {
+            let definition = if row[1].as_deref() == Some("true") {
+                format!("on segment by {} order by {}", row[2].as_deref().unwrap_or(""), row[3].as_deref().unwrap_or(""))
+            } else {
+                "off".to_owned()
+            };
+            facets.push((text(&row[0])?, "timescale compression".to_owned(), definition));
+        }
+    }
+    Ok(facets)
+}

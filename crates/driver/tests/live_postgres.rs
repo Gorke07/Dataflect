@@ -4599,4 +4599,25 @@ fn timescaledb_schema_snapshots_leave_out_chunks() {
     assert_eq!(steps.as_array().map(Vec::len), Some(1), "{steps}");
     let reviewed = reply_of(&migration_run(&cluster, true, "native-migration-review", &migration_fields(&cluster, &steps, None), &[], None).stdout);
     assert_eq!(reviewed["native_migration_issue"]["code"], "event_triggers", "{reviewed}");
+
+    // Hypertable settings are definitions of the table: the same settings compare equal, a changed chunk interval
+    // does not. A plain table gets none.
+    let timescale = |snapshot: &serde_json::Value, name: &str| -> Vec<(String, String)> {
+        let table = snapshot.as_array().unwrap().iter().find(|table| table["object"]["name"] == name).unwrap();
+        table["facets"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.starts_with("timescale "))
+            .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+            .collect()
+    };
+    let settings = timescale(&target, "metrics");
+    assert_eq!(settings.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["timescale compression", "timescale dimension ts"]);
+    assert_eq!(timescale(&source, "metrics"), settings);
+    assert!(timescale(&target, "plain").is_empty() && timescale(&target, "metrics_hourly").is_empty());
+    cluster.psql_in("app", "SELECT set_chunk_time_interval('dst.metrics', interval '2 days')");
+    let changed = timescale(&migration_snapshot(&cluster, "dst"), "metrics");
+    assert_eq!(changed[0], settings[0]);
+    assert_ne!(changed[1], settings[1]);
 }
