@@ -852,6 +852,7 @@ mod tests {
             sorts: vec![BrowseSort { column: "label".into(), descending: true }],
             page: 2,
             search: Some("B%'_".into()),
+            ..BrowseRequest::default()
         };
         let mut request = Request::new("open-object", &endpoint, "fixture:password", None, Some(&table));
         request.browse = Some(&browse);

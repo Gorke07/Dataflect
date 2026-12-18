@@ -108,7 +108,7 @@ async fn run_postgres(source: &Source, format: Format, rows: Rows<'_>) -> Result
             if !relation_kind(&object.kind) || !browse::valid_column(&object.schema) || !browse::valid_column(&object.name) {
                 return Err(Issue::Failed);
             }
-            let settings = browse::settings(*browse)?;
+            let settings = browse::settings(*browse)?.without_cursor()?;
             if settings.page != 0 {
                 return Err(Issue::Failed);
             }

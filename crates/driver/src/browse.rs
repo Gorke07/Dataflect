@@ -13,6 +13,8 @@ pub(crate) const OBJECT_LIMIT: usize = 1000;
 pub(crate) const PAGE_SIZE: usize = 50;
 /// The last page an opened object can show (`maxBrowsePage`).
 const MAX_PAGE: u64 = 1_000_000;
+/// The longest time a cursor may carry, in bytes.
+const CURSOR_TIME_LIMIT: usize = 128;
 /// Row filters and sort columns per request (`dataFilterLimit`, `dataSortLimit`).
 const FILTER_LIMIT: usize = 5;
 const SORT_LIMIT: usize = 5;
@@ -62,6 +64,27 @@ pub struct Browse {
     pub(crate) sorts: Vec<BrowseSort>,
     pub(crate) page: i64,
     pub(crate) search: String,
+    /// Where the next page of a hypertable opened newest first starts: the `next` of the page before. The Go driver
+    /// had no such field.
+    pub(crate) after: Option<Cursor>,
+}
+
+/// A place in a hypertable read newest first: the time of the last row shown, as the server writes it, and how many
+/// rows with exactly that time were shown so far. The time column is not unique, so the next page starts at that
+/// time and skips those rows rather than reading only older ones.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cursor {
+    pub(crate) time: String,
+    pub(crate) skip: u64,
+}
+
+/// How a hypertable opened without sorts was read: newest first by its time column, with where the next page starts.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct TimeOrder {
+    pub(crate) column: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) next: Option<Cursor>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -301,6 +324,16 @@ pub(crate) struct Settings<'a> {
     pub(crate) sorts: Vec<(&'a str, bool)>,
     pub(crate) page: u64,
     pub(crate) search: &'a str,
+    pub(crate) after: Option<&'a Cursor>,
+    /// For a hypertable opened without sorts: its time column, read newest first and paged with `after`.
+    pub(crate) time: Option<&'a str>,
+}
+
+impl Settings<'_> {
+    /// Refuse a cursor where only page numbers are understood (exports, MySQL, SQL Server).
+    pub(crate) fn without_cursor(self) -> Result<Self, Issue> {
+        if self.after.is_some() { Err(Issue::Failed) } else { Ok(self) }
+    }
 }
 
 fn valid_term(term: &str) -> bool {
@@ -313,7 +346,7 @@ pub(crate) fn valid_column(name: &str) -> bool {
 
 /// Check the browse settings before connecting, as the Go driver does.
 pub(crate) fn settings(browse: Option<&Browse>) -> Result<Settings<'_>, Issue> {
-    let Some(browse) = browse else { return Ok(Settings { filters: Vec::new(), sorts: Vec::new(), page: 0, search: "" }) };
+    let Some(browse) = browse else { return Ok(Settings { filters: Vec::new(), sorts: Vec::new(), page: 0, search: "", after: None, time: None }) };
     let page = u64::try_from(browse.page).ok().filter(|page| *page <= MAX_PAGE).ok_or(Issue::Failed)?;
     if !valid_term(&browse.search) || browse.filters.len() > FILTER_LIMIT || browse.sorts.len() > SORT_LIMIT {
         return Err(Issue::Failed);
@@ -332,7 +365,17 @@ pub(crate) fn settings(browse: Option<&Browse>) -> Result<Settings<'_>, Issue> {
         }
         sorts.push((sort.column.as_str(), sort.descending));
     }
-    Ok(Settings { filters, sorts, page, search: &browse.search })
+    // A cursor continues the newest-first order, which only an open without sorts has.
+    if let Some(cursor) = &browse.after
+        && (!sorts.is_empty()
+            || cursor.time.is_empty()
+            || cursor.time.len() > CURSOR_TIME_LIMIT
+            || cursor.time.contains('\0')
+            || cursor.skip > MAX_PAGE * PAGE_SIZE as u64)
+    {
+        return Err(Issue::Failed);
+    }
+    Ok(Settings { filters, sorts, page, search: &browse.search, after: browse.after.as_ref(), time: None })
 }
 
 /// The columns of a relation, in order, with each one's position in the primary key or 0 (`listColumns`).
@@ -359,9 +402,24 @@ fn data_query<'a>(object: &Object, columns: &[(String, i64)], settings: &Setting
         }
         ordering.push(format!("{}{}", quote(column), if *descending { " DESC" } else { " ASC" }));
     }
-    let mut keys: Vec<&(String, i64)> =
-        columns.iter().filter(|(name, primary)| *primary > 0 && !settings.sorts.iter().any(|(column, _)| column == name)).collect();
+    if let Some(time) = settings.time {
+        if !settings.sorts.is_empty() || !known(time) {
+            return Err(Issue::Failed);
+        }
+        ordering.push(format!("{} DESC", quote(time)));
+    }
+    let mut keys: Vec<&(String, i64)> = columns
+        .iter()
+        .filter(|(name, primary)| *primary > 0 && !settings.sorts.iter().any(|(column, _)| column == name) && settings.time != Some(name.as_str()))
+        .collect();
     keys.sort_by_key(|(_, primary)| *primary);
+    // Rows sharing a time need one order across queries, or a cursor's skip would lose some and repeat others.
+    // Without a primary key, every column's text decides it; rows that tie on all of them look the same.
+    if let Some(time) = settings.time
+        && keys.is_empty()
+    {
+        ordering.extend(columns.iter().filter(|(name, _)| name != time).map(|(name, _)| format!("CAST({} AS text) COLLATE \"C\"", quote(name))));
+    }
     ordering.extend(keys.into_iter().map(|(name, _)| quote(name)));
 
     let mut params = Vec::new();
@@ -386,8 +444,27 @@ fn data_query<'a>(object: &Object, columns: &[(String, i64)], settings: &Setting
         filter.push_str(if filter.is_empty() { " WHERE " } else { " AND " });
         filter.push_str(&format!("({})", matches.join(" OR ")));
     }
+    // The page starts at the cursor's time, which is written as the server writes it and so read back by it.
+    if let (Some(time), Some(cursor)) = (settings.time, settings.after) {
+        params.push(cursor.time.as_str());
+        filter.push_str(if filter.is_empty() { " WHERE " } else { " AND " });
+        filter.push_str(&format!("{} <= ${}", quote(time), params.len()));
+    }
     let ordering = if ordering.is_empty() { String::new() } else { format!(" ORDER BY {}", ordering.join(", ")) };
-    Ok((format!("SELECT * FROM {}{filter}{ordering}", qualified(object)), params))
+    // The time of each row in the server's own text, after the relation's columns: the cell shown for it is
+    // formatted and may not read back as the same value.
+    // It is named apart from every column, or `ORDER BY` could not tell them apart.
+    let select = match settings.time {
+        Some(time) => {
+            let mut alias = String::from("dataflect_time");
+            while known(&alias) {
+                alias.push('_');
+            }
+            format!("*, CAST({} AS text) AS {}", quote(time), quote(&alias))
+        }
+        None => "*".to_owned(),
+    };
+    Ok((format!("SELECT {select} FROM {}{filter}{ordering}", qualified(object)), params))
 }
 
 /// The `SELECT` for the rows of `object` that match `settings`, without paging (`dataQuery`).
@@ -424,19 +501,82 @@ pub(crate) async fn require_visible(client: &tokio_postgres::Client, object: &Ob
     Ok(())
 }
 
-/// `open-object`: a page of a relation the user can read, in a read-only transaction.
-pub async fn open_object(source: &Source, object: &Object, browse: Option<&Browse>) -> Result<Grid, Issue> {
+/// The types a time dimension may have whose server text reads back as the same value.
+const TIME_TYPES: [&str; 6] = ["timestamp with time zone", "timestamp without time zone", "date", "smallint", "integer", "bigint"];
+
+/// The time column of a hypertable, when the database has TimescaleDB and `object` is one. A server that refuses the
+/// lookup, or a time column of another type, gives `None`: the object then opens as a plain table. Runs under a
+/// savepoint inside the open's read-only transaction.
+async fn time_column(client: &tokio_postgres::Client, object: &Object) -> Result<Option<String>, Issue> {
+    if object.kind != "table" {
+        return Ok(None);
+    }
+    let (found, _) = text_rows(client, "SELECT 1 FROM pg_catalog.pg_extension WHERE extname='timescaledb'", &[], 1).await?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    client.batch_execute("SAVEPOINT dataflect_time").await.map_err(session_issue)?;
+    let found = text_rows(
+        client,
+        "SELECT d.column_name, d.column_type::text FROM timescaledb_information.dimensions d
+		WHERE d.hypertable_schema=$1 AND d.hypertable_name=$2 AND pg_catalog.lower(d.dimension_type)='time'
+		ORDER BY d.dimension_number LIMIT 1",
+        &[&object.schema, &object.name],
+        1,
+    )
+    .await;
+    let Ok((rows, _)) = found else {
+        client.batch_execute("ROLLBACK TO SAVEPOINT dataflect_time").await.map_err(session_issue)?;
+        return Ok(None);
+    };
+    client.batch_execute("RELEASE SAVEPOINT dataflect_time").await.map_err(session_issue)?;
+    Ok(match rows.first().map(|row| (row.first(), row.get(1))) {
+        Some((Some(Some(column)), Some(Some(kind)))) if TIME_TYPES.contains(&kind.as_str()) => Some(column.clone()),
+        _ => None,
+    })
+}
+
+/// Where the page after this one starts: the last row's time, skipping the rows with that time shown so far. Only
+/// the first page and pages reached by a cursor know how many those are.
+fn next_cursor(grid: &Grid, times: &[Option<String>], settings: &Settings<'_>) -> Result<Option<Cursor>, Issue> {
+    if !grid.more_rows || settings.after.is_none() && settings.page != 0 {
+        return Ok(None);
+    }
+    // A hypertable's time column is never NULL.
+    let Some(Some(last)) = times.last() else { return Err(Issue::Failed) };
+    let shown = times.iter().rev().take_while(|time| time.as_deref() == Some(last.as_str())).count() as u64;
+    let before = settings.after.filter(|cursor| cursor.time == *last).map_or(0, |cursor| cursor.skip);
+    Ok(Some(Cursor { time: last.clone(), skip: before + shown }))
+}
+
+/// `open-object`: a page of a relation the user can read, in a read-only transaction. A hypertable opened without
+/// sorts is read newest first by its time column, and pages after the first start at a cursor instead of an
+/// `OFFSET` that would read every row before it.
+pub async fn open_object(source: &Source, object: &Object, browse: Option<&Browse>) -> Result<(Grid, Option<TimeOrder>), Issue> {
     let settings = settings(browse)?;
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
         client.batch_execute("begin read only").await.map_err(session_issue)?;
         require_visible(client, object).await?;
+        let time = if settings.sorts.is_empty() { time_column(client, object).await? } else { None };
+        if settings.after.is_some() && time.is_none() {
+            return Err(Issue::Failed);
+        }
+        let settings = Settings { filters: settings.filters.clone(), sorts: settings.sorts.clone(), time: time.as_deref(), ..settings };
         let (sql, params) = relation_select(client, object, &settings).await?;
-        let sql = format!("{sql} LIMIT {} OFFSET {}", PAGE_SIZE + 1, settings.page * PAGE_SIZE as u64);
+        let offset = settings.after.map_or(settings.page * PAGE_SIZE as u64, |cursor| cursor.skip);
+        let sql = format!("{sql} LIMIT {} OFFSET {offset}", PAGE_SIZE + 1);
         let params: Vec<Option<&str>> = params.into_iter().map(Some).collect();
-        let grid = postgres::collect_grid(client, &sql, &params, PAGE_SIZE, None).await?;
+        let reply = match &time {
+            None => (postgres::collect_grid(client, &sql, &params, PAGE_SIZE, None).await?, None),
+            Some(column) => {
+                let (grid, times) = postgres::collect_grid_with_trailing(client, &sql, &params, PAGE_SIZE).await?;
+                let next = next_cursor(&grid, &times, &settings)?;
+                (grid, Some(TimeOrder { column: column.clone(), next }))
+            }
+        };
         let _ = client.batch_execute("rollback").await;
-        Ok(grid)
+        Ok(reply)
     })
     .await
 }
@@ -450,6 +590,45 @@ mod tests {
     }
 
     #[test]
+    fn hypertables_read_newest_first_from_a_cursor() {
+        let browse = |json: &str| serde_json::from_str::<Browse>(json).unwrap();
+        let keyed = [("id".to_owned(), 2), ("ts".to_owned(), 1), ("dataflect_time".to_owned(), 0)];
+        let cursor = browse(r#"{"page":3,"filters":[{"column":"id","value":"7"}],"after":{"time":"2026-01-01 11:00:00+00","skip":4}}"#);
+        let mut timed = settings(Some(&cursor)).unwrap();
+        timed.time = Some("ts");
+        let (sql, params) = data_query(&object(), &keyed, &timed).unwrap();
+        assert_eq!(
+            sql,
+            r#"SELECT *, CAST("ts" AS text) AS "dataflect_time_" FROM "app"."Or""ders" WHERE strpos(lower(CAST("id" AS TEXT)),lower($1))>0 AND "ts" <= $2 ORDER BY "ts" DESC, "id""#
+        );
+        assert_eq!(params, ["7", "2026-01-01 11:00:00+00"]);
+
+        // Without a primary key every other column breaks ties between rows with the same time.
+        let bare = [("ts".to_owned(), 0), ("device".to_owned(), 0)];
+        let mut first = settings(None).unwrap();
+        first.time = Some("ts");
+        assert_eq!(
+            data_query(&object(), &bare, &first).unwrap().0,
+            r#"SELECT *, CAST("ts" AS text) AS "dataflect_time" FROM "app"."Or""ders" ORDER BY "ts" DESC, CAST("device" AS text) COLLATE "C""#
+        );
+        first.time = Some("missing");
+        assert!(data_query(&object(), &bare, &first).is_err());
+
+        // A cursor needs an open without sorts and a sane time; only the newest-first open accepts it.
+        for refused in [
+            r#"{"sorts":[{"column":"a"}],"after":{"time":"x","skip":0}}"#,
+            r#"{"after":{"time":"","skip":0}}"#,
+            r#"{"after":{"time":"a\u0000b","skip":0}}"#,
+            r#"{"after":{"time":"x","skip":50000001}}"#,
+        ] {
+            assert!(settings(Some(&browse(refused))).is_err(), "{refused}");
+        }
+        assert!(serde_json::from_str::<Browse>(r#"{"after":{"time":"x","skip":0,"more":1}}"#).is_err());
+        assert!(settings(Some(&cursor)).unwrap().without_cursor().is_err());
+        assert!(settings(Some(&browse(r#"{"page":2}"#))).unwrap().without_cursor().is_ok());
+    }
+
+    #[test]
     fn pages_are_ordered_by_sorts_then_the_primary_key() {
         let columns = vec![("id".to_owned(), 2), ("name".to_owned(), 0), ("tenant".to_owned(), 1)];
         let plain = settings(None).unwrap();
@@ -459,6 +638,7 @@ mod tests {
             sorts: vec![BrowseSort { column: "id".into(), descending: true }],
             page: 2,
             search: "x".into(),
+            after: None,
         };
         let (sql, params) = data_query(&object(), &columns, &settings(Some(&browse)).unwrap()).unwrap();
         assert_eq!(
@@ -498,6 +678,7 @@ mod tests {
             sorts: vec![BrowseSort { column: "title".into(), descending: false }, BrowseSort { column: "tag".into(), descending: true }],
             page: 9,
             search: String::new(),
+            after: None,
         };
         let mut settings = settings(Some(&browse)).unwrap();
         assert_eq!(settings.page, 9);

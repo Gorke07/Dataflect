@@ -1296,7 +1296,7 @@ impl DatabasePage {
         let (endpoint, ca, password) = (session.endpoint.clone(), session.ca.clone(), session.password.clone());
         let (id, token) = self.postgres.start_work(WorkKind::Reading);
         let task = cx.background_spawn(async move {
-            let result = driver::browse_object(endpoint, password, ca.as_deref(), &relation, &request, &token);
+            let result = driver::browse_object_ordered(endpoint, password, ca.as_deref(), &relation, &request, &token);
             (relation, request, result)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1306,7 +1306,7 @@ impl DatabasePage {
                     return;
                 }
                 match result {
-                    Ok(preview) => {
+                    Ok((preview, time_order)) => {
                         if let Some(session) = page
                             .postgres
                             .session
@@ -1314,7 +1314,7 @@ impl DatabasePage {
                             .filter(|session| (session.connection_id(), session.data.id) == owner && session.data.selected.as_ref() == Some(&relation))
                         {
                             session.set_preview(preview);
-                            session.data.browse.request = request;
+                            session.data.browse.request = driver::BrowseRequest { time_order, ..request };
                         }
                     }
                     Err(error) => page.postgres.notice = Some(Notice::Failed(error)),

@@ -1886,7 +1886,7 @@ pub(crate) async fn require_visible(conn: &mut Conn, object: &crate::browse::Obj
 /// `open-object` for MySQL and MariaDB (`browse`): a page of a table or view in a read-only transaction.
 pub async fn open_object(source: &Source, object: &crate::browse::Object, browse: Option<&crate::browse::Browse>) -> Result<crate::postgres::Grid, Issue> {
     use crate::browse::PAGE_SIZE;
-    let settings = crate::browse::settings(browse)?;
+    let settings = crate::browse::settings(browse)?.without_cursor()?;
     with_conn(source, OPERATION_BUDGET, async |conn: &mut Conn| {
         conn.exec("START TRANSACTION READ ONLY").await?;
         require_visible(conn, object).await?;

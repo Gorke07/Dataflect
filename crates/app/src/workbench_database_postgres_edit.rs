@@ -299,8 +299,8 @@ impl DatabasePage {
                     Err(EditError::OutcomeUnknown) => audit::Outcome::Unknown,
                 },
             );
-            let refresh =
-                matches!(result, Ok(Ok(()))).then(|| driver::browse_object(profile.endpoint, password, profile.ca.as_deref(), &relation, &request, &token));
+            let refresh = matches!(result, Ok(Ok(())))
+                .then(|| driver::browse_object_ordered(profile.endpoint, password, profile.ca.as_deref(), &relation, &request, &token));
             (relation, review, result, refresh)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -316,8 +316,9 @@ impl DatabasePage {
                         if session.endpoint.engine == Engine::SqlServer {
                             session.invalidate_written_table(&relation);
                         }
-                        if let Some(Ok(preview)) = refresh {
+                        if let Some(Ok((preview, time_order))) = refresh {
                             session.set_preview(preview);
+                            session.data.browse.request.time_order = time_order;
                             page.postgres.notice = Some(Notice::EditApplied);
                         } else {
                             session.data.preview = None;
@@ -366,7 +367,7 @@ impl DatabasePage {
         let request = session.data.browse.request.clone();
         let (endpoint, ca, password) = (session.endpoint.clone(), session.ca.clone(), session.password.clone());
         let (id, token) = self.postgres.start_work(WorkKind::ReconcilingEdits);
-        let task = cx.background_spawn(async move { driver::browse_object(endpoint, password, ca.as_deref(), &relation, &request, &token) });
+        let task = cx.background_spawn(async move { driver::browse_object_ordered(endpoint, password, ca.as_deref(), &relation, &request, &token) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |page, _, cx| {
@@ -375,8 +376,9 @@ impl DatabasePage {
                 }
                 let Some(session) = page.postgres.session.as_mut().filter(|session| session.data_identity() == owner) else { return };
                 match result {
-                    Ok(preview) => {
+                    Ok((preview, time_order)) => {
                         session.set_preview(preview);
+                        session.data.browse.request.time_order = time_order;
                         session.data.edit.unknown_reloaded = true;
                     }
                     Err(_) => page.postgres.notice = Some(Notice::EditOutcomeUnknown),

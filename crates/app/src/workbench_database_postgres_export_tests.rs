@@ -63,6 +63,7 @@ fn native_workspace_exports_filtered_rows_and_last_sql(cx: &mut gpui::TestAppCon
             .map(|(column, descending)| BrowseSort { column: column.into(), descending })
             .collect(),
         page: 1,
+        ..BrowseRequest::default()
     };
     let load = |cx: &mut gpui::VisualTestContext, suffix, kind: &str| {
         let name = fixture(suffix);

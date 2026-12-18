@@ -505,6 +505,8 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     grid: Option<crate::postgres::Grid>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    time_order: Option<crate::browse::TimeOrder>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     query_script: Option<Vec<crate::script::ScriptResult>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_read_issue: Option<Issue>,
@@ -839,13 +841,13 @@ pub async fn run(request: &Request) -> Reply {
         "open-object" => {
             let object = request.object.clone().unwrap_or_default();
             match if request.source.engine == "mysql" {
-                crate::mysql::open_object(&request.source, &object, request.browse.as_ref()).await
+                crate::mysql::open_object(&request.source, &object, request.browse.as_ref()).await.map(|grid| (grid, None))
             } else if request.source.engine == "sqlserver" {
-                crate::sqlserver::open_object(&request.source, &object, request.browse.as_ref()).await
+                crate::sqlserver::open_object(&request.source, &object, request.browse.as_ref()).await.map(|grid| (grid, None))
             } else {
                 crate::browse::open_object(&request.source, &object, request.browse.as_ref()).await
             } {
-                Ok(grid) => Reply { grid: Some(grid), ..Reply::default() },
+                Ok((grid, time_order)) => Reply { grid: Some(grid), time_order, ..Reply::default() },
                 Err(issue) => Reply::read_issue(issue),
             }
         }

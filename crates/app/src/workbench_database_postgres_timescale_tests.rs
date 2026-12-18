@@ -1,4 +1,5 @@
-//! The structure view of a TimescaleDB hypertable and continuous aggregate, against an isolated companion.
+//! A TimescaleDB hypertable's newest-first pages, and the structure view of a hypertable and continuous aggregate,
+//! against an isolated companion.
 
 #![cfg(unix)]
 
@@ -37,6 +38,14 @@ fn timescale_structure_shows_hypertable_and_continuous_aggregate_details() {
     fs::copy(executable, &staged).expect("stage the test beside its isolated companion");
     fs::write(fixture.path().join("hypertable.json"), format!("{}\n", HYPERTABLE.replace('\n', ""))).unwrap();
     fs::write(fixture.path().join("aggregate.json"), format!("{}\n", AGGREGATE.replace('\n', ""))).unwrap();
+    // The first page ends inside a run of equal times; the driver says where the next one starts.
+    let row = |index: usize| format!(r#"[{{"kind":"text","text":"T{index}"}},{{"kind":"text","text":"{}"}}]"#, index % 4);
+    let page = |rows: std::ops::Range<usize>, more: bool, order: &str| {
+        let rows = rows.map(row).collect::<Vec<_>>().join(",");
+        format!(r#"{{"grid":{{"columns":["ts","device"],"rows":[{rows}],"more_rows":{more},"hidden_columns":0}},"time_order":{order}}}"#) + "\n"
+    };
+    fs::write(fixture.path().join("page0.json"), page(0..50, true, r#"{"column":"ts","next":{"time":"T49","skip":4}}"#)).unwrap();
+    fs::write(fixture.path().join("page1.json"), page(50..53, false, r#"{"column":"ts"}"#)).unwrap();
     let companion = fixture.path().join("dataflect-database-driver");
     fs::write(
         &companion,
@@ -51,7 +60,13 @@ case "$2" in
   verify-profile) printf '{"profile_verified":true}\n' ;;
   objects) printf '{"objects":[{"schema":"public","name":"metrics","kind":"table"},{"schema":"public","name":"metrics_hourly","kind":"view"}],"more_objects":false}\n' ;;
   sql-catalog) printf '{"sql_catalog":{"tables":[],"truncated":false}}\n' ;;
-  open-object) printf '{"grid":{"columns":["ts"],"rows":[],"more_rows":false,"hidden_columns":0}}\n' ;;
+  open-object)
+    case "$request" in
+      *'"name":"metrics","kind":"table"'*'"page":1,"after":{"time":"T49","skip":4}}'*) /bin/cat "$directory/page1.json" ;;
+      *'"name":"metrics","kind":"table"'*'"browse"'*) exit 1 ;;
+      *'"name":"metrics","kind":"table"'*) /bin/cat "$directory/page0.json" ;;
+      *) printf '{"grid":{"columns":["ts"],"rows":[],"more_rows":false,"hidden_columns":0}}\n' ;;
+    esac ;;
   relation-structure)
     case "$request" in
       *'"name":"metrics","kind":"table"'*) /bin/cat "$directory/hypertable.json" ;;
@@ -114,6 +129,33 @@ fn timescale_structure_view(cx: &mut gpui::TestAppContext) {
         }
         assert!(cx.debug_bounds("postgres-structure").is_some(), "the structure of {name} is painted");
     };
+
+    // The hypertable's data reads newest first; Next sends the cursor the first page gave, Previous drops it.
+    let relation = driver::RemoteRelation { schema: "public".into(), name: "metrics".into(), kind: "table".into() };
+    page.update_in(cx, |page, window, cx| page.open_postgres_relation(relation, window, cx));
+    cx.run_until_parked();
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        page.read_with(cx, |page, _| {
+            let session = page.postgres.session.as_ref().unwrap();
+            let preview = session.data.preview.as_ref().expect("hypertable rows");
+            (session.data.browse.request.page, preview.rows.len(), preview.rows[0][0].clone())
+        })
+    };
+    let text = |value: &str| Cell::Text { value: value.into(), complete: true };
+    assert_eq!(shown(cx), (0, 50, text("T0")));
+    let tree = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx)).to_tree();
+    let header = &tree.nodes.iter().find(|(_, node)| node.role() == accesskit::Role::ColumnHeader && node.label() == Some("ts")).expect("ts header").1;
+    assert_eq!(header.description(), Some("Newest first · Sort by column"));
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not painted"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx, "postgres-page-next");
+    assert_eq!(shown(cx), (1, 3, text("T50")));
+    assert!(page.read_with(cx, |page, _| page.postgres.notice.is_none()));
+    click(cx, "postgres-page-previous");
+    assert_eq!(shown(cx), (0, 50, text("T0")));
 
     open(cx, "metrics", "table");
     assert_eq!(label(&workbench, cx, "TimescaleDB").as_deref(), Some("TimescaleDB"));

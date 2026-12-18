@@ -4413,3 +4413,114 @@ fn timescaledb_structure_covers_integer_time_empty_and_stacked_aggregates() {
     assert_eq!(weekly["source"], serde_json::json!({"schema": "public", "name": "daily", "kind": "view"}));
     assert!(weekly["query"]["text"].as_str().unwrap().contains("FROM public.daily"), "{weekly}");
 }
+
+/// Every page of a hypertable opened without sorts, newest first, following each reply's cursor: the rows of each
+/// page as the text of their columns, with the time order the last reply named.
+fn time_pages(cluster: &Cluster, user: &str, object: serde_json::Value, filters: serde_json::Value) -> (Vec<Vec<Vec<String>>>, Vec<serde_json::Value>) {
+    let (mut pages, mut cursors) = (Vec::new(), vec![serde_json::Value::Null]);
+    loop {
+        let mut browse = serde_json::json!({"filters": filters, "page": pages.len()});
+        if let Some(cursor) = cursors.last().filter(|cursor| !cursor.is_null()) {
+            browse["after"] = cursor.clone();
+        }
+        let reply = rust_only(cluster, user, "app", "open-object", serde_json::json!({"object": object, "browse": browse}));
+        let rows = reply["grid"]["rows"].as_array().unwrap_or_else(|| panic!("{reply}"));
+        pages.push(rows.iter().map(|row| row.as_array().unwrap().iter().map(|cell| cell["text"].as_str().unwrap().to_owned()).collect()).collect());
+        let next = &reply["time_order"]["next"];
+        assert_eq!(next.is_null(), !reply["grid"]["more_rows"].as_bool().unwrap(), "{reply}");
+        if next.is_null() {
+            return (pages, cursors);
+        }
+        cursors.push(next.clone());
+    }
+}
+
+/// A hypertable opened without sorts reads newest first, and each page after the first starts at the cursor the one
+/// before returned: rows sharing a time across a page boundary are neither lost nor repeated, with or without a
+/// primary key, with compressed chunks, an integer time column and a filter. Plain tables, sorted opens and other
+/// engines keep page numbers.
+#[test]
+fn timescaledb_hypertables_open_newest_first_with_cursor_pages() {
+    let _replies = common::replies();
+    let Some(cluster) = Cluster::start_timescale() else { return };
+    for sql in [
+        "CREATE ROLE reader LOGIN PASSWORD 'secret'",
+        "CREATE EXTENSION timescaledb",
+        // Seven rows share each hour, so page boundaries (every 50 rows) fall inside a run of equal times.
+        "CREATE TABLE public.metrics (ts timestamptz NOT NULL, device int, value int)",
+        "SELECT create_hypertable('public.metrics', by_range('ts', interval '3 hours'))",
+        "INSERT INTO public.metrics SELECT '2026-01-01 00:00+00'::timestamptz + (x / 7) * interval '1 hour', x % 4, x FROM generate_series(0, 129) x",
+        "ALTER TABLE public.metrics SET (timescaledb.compress, timescaledb.compress_segmentby = 'device')",
+        "SELECT count(compress_chunk(c)) FROM show_chunks('public.metrics', older_than => '2026-01-01 09:00+00'::timestamptz) c",
+        "CREATE TABLE public.ticks (t bigint NOT NULL, v int NOT NULL, PRIMARY KEY (v, t))",
+        "SELECT create_hypertable('public.ticks', by_range('t', 10))",
+        "INSERT INTO public.ticks SELECT x / 3, x FROM generate_series(0, 119) x",
+        "CREATE TABLE public.plain (id int PRIMARY KEY)",
+        "INSERT INTO public.plain SELECT generate_series(1, 60)",
+        "GRANT SELECT ON ALL TABLES IN SCHEMA public TO reader",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let metrics = serde_json::json!({"schema": "public", "name": "metrics", "kind": "table"});
+
+    let (pages, cursors) = time_pages(&cluster, "postgres", metrics.clone(), serde_json::json!([]));
+    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [50, 50, 30]);
+    // A user with only SELECT reads the same pages: finding the time column needs no more than that.
+    assert_eq!(time_pages(&cluster, "reader", metrics.clone(), serde_json::json!([])), (pages.clone(), cursors.clone()));
+    let rows: Vec<&Vec<String>> = pages.iter().flatten().collect();
+    let times: Vec<&str> = rows.iter().map(|row| row[0].as_str()).collect();
+    assert!(times.windows(2).all(|pair| pair[0] >= pair[1]), "{times:?}");
+    assert_eq!(times[0], "2026-01-01T21:00:00+03:00");
+    let mut values: Vec<i64> = rows.iter().map(|row| row[2].parse().unwrap()).collect();
+    values.sort_unstable();
+    assert_eq!(values, (0..130).collect::<Vec<_>>());
+    // Row 50 is the fourth of the seven at 11:00 UTC (rows 126..129 at 18:00 come first, then six full hours).
+    assert_eq!(cursors[1], serde_json::json!({"time": "2026-01-01 14:00:00+03", "skip": 4}));
+    assert_eq!(cursors[2], serde_json::json!({"time": "2026-01-01 07:00:00+03", "skip": 5}));
+
+    // Going back to a page with its cursor gives the same rows.
+    let again = rust_only(&cluster, "postgres", "app", "open-object", serde_json::json!({"object": metrics, "browse": {"page": 1, "after": cursors[1]}}));
+    let again: Vec<Vec<String>> = again["grid"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row.as_array().unwrap().iter().map(|cell| cell["text"].as_str().unwrap().to_owned()).collect())
+        .collect();
+    assert_eq!(again, pages[1]);
+
+    // A filter narrows the rows and the cursor still pages them.
+    let (pages, _) = time_pages(&cluster, "postgres", metrics.clone(), serde_json::json!([{"column": "value", "value": "1"}]));
+    let mut values: Vec<i64> = pages.iter().flatten().map(|row| row[2].parse().unwrap()).collect();
+    values.sort_unstable();
+    assert_eq!(values, (0..130).filter(|x: &i64| x.to_string().contains('1')).collect::<Vec<_>>());
+
+    // An integer time column, with the time left out of the primary-key tie break.
+    let ticks = serde_json::json!({"schema": "public", "name": "ticks", "kind": "table"});
+    let (pages, cursors) = time_pages(&cluster, "postgres", ticks, serde_json::json!([]));
+    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [50, 50, 20]);
+    let flat: Vec<(i64, i64)> = pages.iter().flatten().map(|row| (row[0].parse().unwrap(), row[1].parse().unwrap())).collect();
+    let mut want: Vec<(i64, i64)> = (0..120).map(|x| (x / 3, x)).collect();
+    want.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    assert_eq!(flat, want);
+    assert_eq!(cursors[1], serde_json::json!({"time": "23", "skip": 2}));
+
+    // A plain table and a sorted hypertable keep page numbers and name no time order.
+    let plain = rust_only(&cluster, "postgres", "app", "open-object", serde_json::json!({"object": {"schema": "public", "name": "plain", "kind": "table"}}));
+    assert!(plain.get("time_order").is_none(), "{plain}");
+    assert_eq!(plain["grid"]["rows"][0][0]["text"], "1");
+    let sorted =
+        rust_only(&cluster, "postgres", "app", "open-object", serde_json::json!({"object": metrics, "browse": {"sorts": [{"column": "value"}], "page": 1}}));
+    assert!(sorted.get("time_order").is_none(), "{sorted}");
+    assert_eq!(sorted["grid"]["rows"][0][2]["text"], "50");
+
+    // A cursor is refused with sorts, and where there is no time order to continue.
+    let cursor = serde_json::json!({"time": "2026-01-01 11:00:00+00", "skip": 4});
+    for (object, browse) in [
+        (metrics.clone(), serde_json::json!({"sorts": [{"column": "value"}], "after": cursor})),
+        (serde_json::json!({"schema": "public", "name": "plain", "kind": "table"}), serde_json::json!({"after": cursor})),
+        (metrics.clone(), serde_json::json!({"after": {"time": "", "skip": 0}})),
+    ] {
+        let refused = rust_only(&cluster, "postgres", "app", "open-object", serde_json::json!({"object": object, "browse": browse}));
+        assert!(refused.get("grid").is_none() && refused.get("native_read_issue").is_some(), "{refused}");
+    }
+}

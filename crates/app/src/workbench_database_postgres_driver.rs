@@ -352,19 +352,83 @@ pub(super) fn open_object(
     browse_object(endpoint, password, ca, relation, &BrowseRequest::default(), cancellation)
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BrowseRequest {
     pub(super) filters: Vec<BrowseFilter>,
     pub(super) sorts: Vec<BrowseSort>,
     pub(super) page: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) search: Option<String>,
+    /// For a PostgreSQL hypertable read newest first: `cursors[n]` is where page `n + 1` starts, as the reply for
+    /// page `n` gave it. Only the cursor of the page asked for is sent, so a request reset to page 0 sends none.
+    pub(super) cursors: Vec<Option<TimeCursor>>,
+    /// What the reply for this request said about the newest-first order: the time column and the next cursor.
+    pub(super) time_order: Option<TimeOrder>,
 }
 
 impl BrowseRequest {
     fn has_rules(&self) -> bool {
         self.search.is_some() || !self.filters.is_empty() || !self.sorts.is_empty()
     }
+
+    /// The cursor the driver continues from for this page.
+    fn after(&self) -> Option<&TimeCursor> {
+        self.page.checked_sub(1).and_then(|index| self.cursors.get(index)).and_then(Option::as_ref)
+    }
+
+    /// The request for the page after this one, starting at the cursor this page's reply gave, if any.
+    pub(super) fn next_page(&self) -> Self {
+        let mut next = self.clone();
+        next.cursors.truncate(self.page);
+        next.cursors.resize(self.page, None);
+        next.cursors.push(self.time_order.as_ref().and_then(|order| order.next.clone()));
+        next.page += 1;
+        next.time_order = None;
+        next
+    }
+
+    /// The request for the page before this one, which starts at the cursor kept for it.
+    pub(super) fn previous_page(&self) -> Self {
+        Self { page: self.page.saturating_sub(1), time_order: None, ..self.clone() }
+    }
+
+    /// The column read newest first when no sort is set.
+    pub(super) fn time_column(&self) -> Option<&str> {
+        self.time_order.as_ref().filter(|_| self.sorts.is_empty()).map(|order| order.column.as_str())
+    }
+}
+
+impl Serialize for BrowseRequest {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let after = self.after();
+        let mut fields = serializer.serialize_struct("BrowseRequest", 3 + usize::from(self.search.is_some()) + usize::from(after.is_some()))?;
+        fields.serialize_field("filters", &self.filters)?;
+        fields.serialize_field("sorts", &self.sorts)?;
+        fields.serialize_field("page", &self.page)?;
+        if let Some(search) = &self.search {
+            fields.serialize_field("search", search)?;
+        }
+        if let Some(after) = after {
+            fields.serialize_field("after", after)?;
+        }
+        fields.end()
+    }
+}
+
+/// Where the next page of a hypertable read newest first starts, as the driver gave it. The app keeps it as is.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TimeCursor {
+    time: String,
+    skip: u64,
+}
+
+/// A hypertable opened without sorts is read newest first by this column.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TimeOrder {
+    pub(super) column: String,
+    #[serde(default)]
+    next: Option<TimeCursor>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -387,13 +451,37 @@ pub(super) fn browse_object(
     browse: &BrowseRequest,
     cancellation: &QueryCancellation,
 ) -> Result<Preview, ProbeError> {
+    browse_object_ordered(endpoint, password, ca, relation, browse, cancellation).map(|(preview, _)| preview)
+}
+
+/// [`browse_object`] with what the driver said about reading a hypertable newest first.
+pub(super) fn browse_object_ordered(
+    endpoint: Endpoint,
+    password: String,
+    ca: Option<&str>,
+    relation: &RemoteRelation,
+    browse: &BrowseRequest,
+    cancellation: &QueryCancellation,
+) -> Result<(Preview, Option<TimeOrder>), ProbeError> {
     if !valid_relation(endpoint.engine, relation) {
         return Err(ProbeError::InvalidResponse);
     }
+    let engine = endpoint.engine;
     let mut request = Request::new("open-object", &endpoint, &password, ca, Some(relation));
     request.browse = (browse.has_rules() || browse.page != 0).then_some(browse);
     let reply: GridReply = run(request, cancellation, GRID_RESPONSE_BYTES)?;
-    reply.grid.into_preview(PAGE_ROWS, false)
+    let preview = reply.grid.into_preview(PAGE_ROWS, false)?;
+    let time_order = checked_time_order(engine, browse, &preview, reply.time_order)?;
+    Ok((preview, time_order))
+}
+
+/// Only PostgreSQL reads a hypertable newest first, only without sorts, and a cursor only comes with more rows. The
+/// time column may be past the columns the grid shows; its header then has no arrow.
+fn checked_time_order(engine: Engine, browse: &BrowseRequest, preview: &Preview, order: Option<TimeOrder>) -> Result<Option<TimeOrder>, ProbeError> {
+    match order {
+        Some(order) if engine != Engine::Postgres || !browse.sorts.is_empty() || order.next.is_some() && !preview.more_rows => Err(ProbeError::InvalidResponse),
+        order => Ok(order),
+    }
 }
 
 #[cfg(test)]
@@ -1065,6 +1153,8 @@ impl SqlCatalog {
 #[serde(deny_unknown_fields)]
 struct GridReply {
     grid: Grid,
+    #[serde(default)]
+    time_order: Option<TimeOrder>,
 }
 
 #[derive(Deserialize)]

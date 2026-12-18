@@ -313,15 +313,19 @@ pub(super) fn header(
     let sort = state.request.sorts.iter().enumerate().find(|(_, sort)| sort.column == name);
     let enabled = available && (sort.is_some() || state.request.sorts.len() < MAX_SORTS);
     let key = format!("postgres-browse-column-{index}");
+    // A hypertable opened without sorts is read newest first by its time column.
+    let newest = sort.is_none() && state.request.time_column() == Some(name);
     let title = sort.map_or_else(
-        || safe_name.clone(),
+        || if newest { format!("{safe_name} ↓") } else { safe_name.clone() },
         |(order, sort)| {
             let arrow = if sort.descending { "↓" } else { "↑" };
             if state.request.sorts.len() == 1 { format!("{safe_name} {arrow}") } else { format!("{safe_name} {arrow}{}", order + 1) }
         },
     );
-    let description =
-        sort.map_or_else(|| t("Sort by column").to_owned(), |(order, sort)| tf("Sort priority {} · {}", &[&(order + 1), &direction_label(sort.descending)]));
+    let description = sort.map_or_else(
+        || if newest { t("Newest first · Sort by column") } else { t("Sort by column") }.to_owned(),
+        |(order, sort)| tf("Sort priority {} · {}", &[&(order + 1), &direction_label(sort.descending)]),
+    );
     let intent = BrowseIntent { target: BrowseTarget::Server(target), applied: state.request.clone(), focus: focus.clone() };
     let filter_key = format!("postgres-filter-column-{index}");
     let filter = if available {
@@ -552,13 +556,11 @@ impl DatabasePage {
         let Some(preview) = intent.preview(self, cx) else { return };
         match action {
             Toolbar::Previous if intent.applied.page > 0 => {
-                let mut request = intent.applied.clone();
-                request.page -= 1;
+                let request = intent.applied.previous_page();
                 intent.submit(self, request, window, cx);
             }
             Toolbar::Next if preview.more_rows && intent.applied.page < MAX_PAGE => {
-                let mut request = intent.applied.clone();
-                request.page += 1;
+                let request = intent.applied.next_page();
                 intent.submit(self, request, window, cx);
             }
             Toolbar::Filter => self.choose_browse_rule(intent, Edit::Filter, window, cx),
@@ -969,6 +971,7 @@ fn sqlite_rules(request: &database::BrowseRequest) -> BrowseRequest {
             .iter()
             .map(|sort| BrowseSort { column: sort.column.clone(), descending: sort.direction == database::SortDirection::Descending })
             .collect(),
+        ..BrowseRequest::default()
     }
 }
 
@@ -1186,6 +1189,7 @@ mod tests {
             search: Some("s".into()),
             filters: vec![filter("a"), filter("b")],
             sorts: vec![BrowseSort { column: "a".into(), descending: true }],
+            ..BrowseRequest::default()
         };
         let removed = without_rule(&applied, Some(0)).unwrap();
         assert_eq!((removed.page, removed.filters, removed.search.as_deref()), (0, vec![filter("b")], Some("s")));
@@ -1230,6 +1234,7 @@ mod tests {
             sorts: vec![BrowseSort { column: "label".into(), descending: true }],
             page: 2,
             search: Some("Part".into()),
+            ..BrowseRequest::default()
         };
         let preview = |text: &str| Preview {
             columns: vec!["label".into()],

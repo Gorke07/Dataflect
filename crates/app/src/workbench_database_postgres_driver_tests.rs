@@ -360,3 +360,57 @@ fn child_probe_obeys_deadline_and_cancellation() {
         assert_eq!(run_with_driver(&driver, request(), &cancellation, Duration::from_secs(2), PROBE_RESPONSE_BYTES), Err(ProbeError::Cancelled));
     });
 }
+
+#[test]
+fn hypertable_pages_send_the_cursor_of_the_page_asked_for() {
+    let parse = |json: &str| parse_response::<GridReply>(json.as_bytes(), GRID_RESPONSE_BYTES).unwrap();
+    let rows = vec![r#"[{"kind":"text","text":"x"},{"kind":"text","text":"1"}]"#; PAGE_ROWS].join(",");
+    let reply = parse(&format!(
+        r#"{{"grid":{{"columns":["ts","v"],"rows":[{rows}],"more_rows":true,"hidden_columns":0}},
+            "time_order":{{"column":"ts","next":{{"time":"2026-01-01 11:00:00+00","skip":4}}}}}}"#
+    ));
+    let preview = reply.grid.into_preview(PAGE_ROWS, false).unwrap();
+    let first = BrowseRequest::default();
+    let order = checked_time_order(Engine::Postgres, &first, &preview, reply.time_order).unwrap().unwrap();
+    let first = BrowseRequest { time_order: Some(order), ..first };
+    assert_eq!(first.time_column(), Some("ts"));
+    assert_eq!(serde_json::to_value(&first).unwrap(), serde_json::json!({"filters": [], "sorts": [], "page": 0}));
+
+    // The next page carries the cursor the first page's reply gave; going back drops it again.
+    let second = first.next_page();
+    assert_eq!(
+        serde_json::to_value(&second).unwrap(),
+        serde_json::json!({"filters": [], "sorts": [], "page": 1, "after": {"time": "2026-01-01 11:00:00+00", "skip": 4}})
+    );
+    assert_eq!(second.time_column(), None, "known again once the reply comes");
+    let third = BrowseRequest { time_order: Some(TimeOrder { column: "ts".into(), next: None }), ..second.clone() }.next_page();
+    assert_eq!(third.page, 2);
+    assert!(serde_json::to_value(&third).unwrap().get("after").is_none(), "a page without a cursor uses its number");
+    assert_eq!(serde_json::to_value(third.previous_page()).unwrap(), serde_json::to_value(&second).unwrap());
+    assert_eq!(serde_json::to_value(second.previous_page()).unwrap(), serde_json::json!({"filters": [], "sorts": [], "page": 0}));
+
+    // A request reset to page 0, as a new filter or sort does, sends no cursor even with the stack kept.
+    let reset = BrowseRequest { page: 0, search: Some("a".into()), ..second.clone() };
+    assert_eq!(serde_json::to_value(&reset).unwrap(), serde_json::json!({"filters": [], "sorts": [], "page": 0, "search": "a"}));
+    // With a sort the time order no longer applies.
+    let sorted = BrowseRequest { sorts: vec![BrowseSort { column: "v".into(), descending: false }], ..first.clone() };
+    assert_eq!(sorted.time_column(), None);
+
+    // A time order is refused from another engine, with sorts, or with a cursor and no more rows. A time column
+    // past the shown columns is kept: the page still opens, without an arrow.
+    let order = |next: bool| Some(TimeOrder { column: "ts".into(), next: next.then(|| TimeCursor { time: "x".into(), skip: 0 }) });
+    assert!(checked_time_order(Engine::Mysql, &BrowseRequest::default(), &preview, order(true)).is_err());
+    assert!(checked_time_order(Engine::Postgres, &sorted, &preview, order(true)).is_err());
+    let hidden = Some(TimeOrder { column: "past_the_shown_columns".into(), next: Some(TimeCursor { time: "x".into(), skip: 1 }) });
+    assert_eq!(checked_time_order(Engine::Postgres, &BrowseRequest::default(), &preview, hidden.clone()).unwrap(), hidden);
+    let last = Preview { more_rows: false, ..preview.clone() };
+    assert!(checked_time_order(Engine::Postgres, &BrowseRequest::default(), &last, order(true)).is_err());
+    assert_eq!(checked_time_order(Engine::Postgres, &BrowseRequest::default(), &last, order(false)).unwrap(), order(false));
+    assert!(
+        parse_response::<GridReply>(
+            br#"{"grid":{"columns":[],"rows":[],"more_rows":false,"hidden_columns":0},"time_order":{"column":"ts","extra":1}}"#,
+            GRID_RESPONSE_BYTES
+        )
+        .is_err()
+    );
+}

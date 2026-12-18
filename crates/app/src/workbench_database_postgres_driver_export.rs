@@ -401,6 +401,7 @@ mod tests {
             sorts: vec![BrowseSort { column: "id".into(), descending: true }],
             page: 0,
             search: Some("search%_".into()),
+            ..BrowseRequest::default()
         };
         let relation = RemoteRelation { schema: "Odd.name".into(), name: "a\"b".into(), kind: "table".into() };
         let source = ExportSource::Relation { relation: &relation, browse: &browse };

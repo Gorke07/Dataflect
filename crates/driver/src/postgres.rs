@@ -390,17 +390,45 @@ pub(crate) async fn collect_prepared(
     limit: usize,
     byte_limit: Option<usize>,
 ) -> Result<Grid, Issue> {
+    collect_rows(client, statement, params, limit, byte_limit, false).await.map(|(grid, _)| grid)
+}
+
+/// [`collect_grid`] for a statement whose last column is text kept out of the grid, such as the time of each row
+/// of a hypertable read newest first. Returns that column for the rows in the grid.
+pub(crate) async fn collect_grid_with_trailing(
+    client: &tokio_postgres::Client,
+    sql: &str,
+    params: &[Option<&str>],
+    limit: usize,
+) -> Result<(Grid, Vec<Option<String>>), Issue> {
+    let statement = client.prepare(sql).await.map_err(session_issue)?;
+    collect_rows(client, &statement, params, limit, None, true).await
+}
+
+async fn collect_rows(
+    client: &tokio_postgres::Client,
+    statement: &tokio_postgres::Statement,
+    params: &[Option<&str>],
+    limit: usize,
+    byte_limit: Option<usize>,
+    trailing: bool,
+) -> Result<(Grid, Vec<Option<String>>), Issue> {
     // pgx refuses to run a statement with a different number of arguments than it has parameters.
     if statement.params().len() != params.len() {
         return Err(Issue::Failed);
     }
-    let columns = statement.columns();
+    let all = statement.columns();
+    let columns = &all[..all.len().saturating_sub(usize::from(trailing))];
     if columns.is_empty() {
         // "This statement did not return any columns."
         return Err(Issue::Failed);
     }
     let types: Vec<u32> = columns.iter().map(|column| column.type_().oid()).collect();
-    let formats: Vec<i16> = types.iter().map(|&oid| values::result_format(oid)).collect();
+    let mut formats: Vec<i16> = types.iter().map(|&oid| values::result_format(oid)).collect();
+    if trailing {
+        formats.push(0);
+    }
+    let mut kept = Vec::new();
     let visible = columns.len().min(COLUMN_LIMIT);
     let mut grid = Grid {
         columns: columns[..visible].iter().map(|column| column.name().to_owned()).collect(),
@@ -442,9 +470,13 @@ pub(crate) async fn collect_prepared(
             }
             *remaining -= cost;
         }
+        if trailing {
+            let raw: Raw = row.try_get(columns.len()).map_err(session_issue)?;
+            kept.push(raw.0.map(|text| String::from_utf8(text.to_vec())).transpose().map_err(|_| Issue::Failed)?);
+        }
         grid.rows.push(cells);
     }
-    Ok(grid)
+    Ok((grid, kept))
 }
 
 /// A workspace query or plan request (`runQueryRequest`): the editor's text, the statement at the cursor when one is

@@ -1210,6 +1210,7 @@ fn native_server_document_tabs_preserve_live_browse_and_sql(cx: &mut gpui::TestA
             .map(|(column, descending)| driver::BrowseSort { column: column.into(), descending })
             .collect(),
         page: 0,
+        ..driver::BrowseRequest::default()
     };
     page.update_in(cx, |page, window, cx| page.request_postgres_browse(identity, data_id, request.clone(), window, cx));
     cx.run_until_parked();

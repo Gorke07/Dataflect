@@ -343,7 +343,7 @@ impl DatabasePage {
                 },
             );
             let refresh = matches!(result, Ok(Ok(_)))
-                .then(|| driver::browse_object(target.profile.endpoint, password, target.profile.ca.as_deref(), &target.relation, &browse, &token));
+                .then(|| driver::browse_object_ordered(target.profile.endpoint, password, target.profile.ca.as_deref(), &target.relation, &browse, &token));
             (review, result, refresh)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -359,8 +359,9 @@ impl DatabasePage {
                         let copied = flow.file.is_sqlite_snapshot();
                         page.postgres.import = None;
                         let refreshed = matches!(refresh, Some(Ok(_)));
-                        if let Some(Ok(preview)) = refresh {
+                        if let Some(Ok((preview, time_order))) = refresh {
                             session.set_preview(preview);
+                            session.data.browse.request.time_order = time_order;
                             window.focus(&page.toolbar_focus[ToolbarAction::ExportRemote as usize]);
                         }
                         if copied {

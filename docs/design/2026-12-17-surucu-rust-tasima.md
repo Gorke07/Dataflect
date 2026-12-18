@@ -624,6 +624,35 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
 - **Tablo açma.** Hypertable açılırken varsayılan sıralama zaman sütununa göre azalan olmalı (en yeni veri önce),
   sayfa sorgusu chunk budamasından yararlanmalı. `OFFSET` ile derin sayfalama büyük tablolarda yavaş; zaman
   aralığına göre (keyset) sayfalama gerekiyor.
+  **Yapıldı:** sıralamasız açılan bir hypertable (tür `table`, ilk zaman boyutu `timestamptz`, `timestamp`, `date`
+  ya da tamsayı) zaman sütununa göre azalan okunuyor; eşitlik bozucu birincil anahtar (zaman sütunu hariç), anahtar
+  yoksa öteki her sütunun metni (`CAST(... AS text) COLLATE "C"`). Anahtarsız tabloda eşit zamanlı satırların sırası
+  sorgudan sorguya değişiyordu ve canlı test bir satırı kaybedip birini iki kez gösterdi; her sütunda eşit satırlar
+  zaten aynı görünüyor. Zaman sütunu `timescaledb_information.dimensions`'tan, açmanın salt okunur işleminde bir
+  savepoint altında okunuyor; okunamazsa nesne sıradan tablo gibi açılıyor. Uzantısı olmayan veritabanında her
+  sıralamasız tablo açılışına bir katalog sorgusu ekleniyor.
+  - Yanıta `time_order` (`column`, varsa `next`) ekleniyor. İmleç `{time, skip}`: sayfanın son satırının zamanı,
+    sunucunun kendi metniyle (sorguya `CAST(zaman AS text)` sütunu ekleniyor ve ızgaradan çıkarılıyor; görüntülenen
+    hücre biçimlendiği için geri okunamaz), ve o zamanla şimdiye kadar gösterilen satır sayısı. Sonraki sayfa
+    `zaman <= $imleç ... LIMIT 51 OFFSET skip`; `skip` en fazla bir eşit zaman grubu kadar büyüyor.
+  - İstekteki `after` yalnız sıralamasız açılışta geçerli; sıralama varsa, nesne hypertable değilse ya da imleç
+    bozuksa istek reddediliyor. Dışa aktarma, MySQL ve SQL Server imleci reddediyor. İmleçsiz sayfa numarası
+    (`page > 0`) eski `OFFSET` yoluyla ve `next` olmadan sunuluyor.
+  - Uygulama imleçleri istekte sayfa başına bir yığında tutuyor ve yalnız istenen sayfanınkini gönderiyor; sayfayı
+    0'a döndüren her kural değişikliği bu yüzden imleci de bırakıyor. Önceki, o sayfa için saklanan imleci kullanıyor.
+    Zaman sütununun başlığında `↓` ve "En yeni önce" açıklaması görünüyor. Düzenleme ve içe aktarma sonrası yenileme
+    yeni `time_order`'ı saklıyor.
+  - `EXPLAIN ANALYZE` (2 milyon satır; imleç 1 milyon satır derinde, `OFFSET` aynı derinlikte):
+    - haftalık chunk, sıkıştırılmamış: ilk sayfa 0,3 ms, imleç 0,07 ms, `OFFSET` 195 ms;
+    - haftalık chunk, sıkıştırılmış: ilk sayfa 18 ms, imleç 37 ms (chunk açılıp sıralanıyor), `OFFSET` 123 ms;
+    - saatlik chunk, 556 chunk (yarısı sıkıştırılmış): ilk sayfa 0,5 ms, imleç 1,6–3,5 ms, `OFFSET 500000` 84 ms;
+    - 3000 chunk, 300 bin satır: ilk sayfa 0,3 ms, imleç 2 ms ama planlama 85 ms; `OFFSET 150000` 199 ms.
+    İmlecin dışındaki chunk'lar çalışmıyor; zaman üzerinde hazır sıra ile artımlı sıralama kullanılıyor.
+  - Zaman sütunu ızgaranın gösterdiği 32 sütunun dışındaysa sayfa yine açılıyor, yalnız başlıkta ok görünmüyor.
+  - Protokol numarası (32) değişmedi: sürücü uygulamanın kendi dosyasının yanından çalıştırılıyor, ikisi hep aynı
+    derlemeden geliyor; `timescale` bölümü eklenirken de değişmemişti.
+  - Sıralama değişmeden kalırsa sayfa geçişleri arasında eklenen ya da silinen satırlar `OFFSET`'te olduğu gibi
+    kaydırma yapabilir; imleç yalnız aynı zamanlı grubun içinde sayıyor.
 - **Sorgu editörü.** `time_bucket`, `first`/`last` ve hyperfunction'lar için tamamlama; plan görünümünde hariç tutulan
   chunk'ların gösterilmesi.
 - **Şema anlık görüntüsü ve migration.** Chunk'lar ve iç nesneler karşılaştırmanın dışında kalmalı; hypertable

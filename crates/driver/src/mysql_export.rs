@@ -257,7 +257,7 @@ pub(crate) async fn run(source: &Source, format: Format, rows: Rows<'_>) -> Resu
             if !matches!(object.kind.as_str(), "table" | "view") || !crate::browse::valid_column(&object.schema) || !crate::browse::valid_column(&object.name) {
                 return Err(Exit::Failure);
             }
-            let settings = crate::browse::settings(*browse)?;
+            let settings = crate::browse::settings(*browse)?.without_cursor().map_err(|_| Exit::Failure)?;
             if settings.page != 0 {
                 return Err(Exit::Failure);
             }

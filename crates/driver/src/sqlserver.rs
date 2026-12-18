@@ -669,7 +669,7 @@ pub(crate) async fn open_object(
 ) -> Result<crate::postgres::Grid, Issue> {
     with_session(source, "open-object", async |session, _| {
         if let Some(browse) = browse
-            && (!(0..=1_000_000).contains(&browse.page) || browse.filters.len() > 5 || browse.sorts.len() > 5)
+            && (!(0..=1_000_000).contains(&browse.page) || browse.filters.len() > 5 || browse.sorts.len() > 5 || browse.after.is_some())
         {
             return Err(Issue::Failed.into());
         }
