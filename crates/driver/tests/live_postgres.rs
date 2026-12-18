@@ -4642,3 +4642,44 @@ fn timescaledb_schema_snapshots_leave_out_chunks() {
     assert_eq!(changed[0], settings[0]);
     assert_ne!(changed[1], settings[1]);
 }
+
+/// A TimescaleDB part that runs past its 2-second limit is left out and the rest of the structure report still
+/// comes: another session holds a chunk under an exclusive lock, so reading the hypertable's size waits.
+#[test]
+fn timescaledb_structure_leaves_out_a_part_past_its_time_limit() {
+    let _replies = common::replies();
+    let Some(cluster) = Cluster::start_timescale() else { return };
+    for sql in [
+        "CREATE EXTENSION timescaledb",
+        "CREATE TABLE public.metrics (ts timestamptz NOT NULL, v int)",
+        "SELECT create_hypertable('public.metrics', by_range('ts', interval '1 day'))",
+        "INSERT INTO public.metrics SELECT '2026-01-01 00:00+00'::timestamptz + x * interval '1 hour', x FROM generate_series(0, 47) x",
+    ] {
+        cluster.psql_in("app", sql);
+    }
+    let object = serde_json::json!({"object": {"schema": "public", "name": "metrics", "kind": "table"}});
+    let free = rust_only(&cluster, "postgres", "app", "relation-structure", object.clone())["structure"]["timescale"].clone();
+    assert!(free["total_bytes"].as_i64().is_some(), "{free}");
+
+    let mut holder = Command::new(cluster.bin.join("psql"))
+        .env("PGPASSWORD", "secret")
+        .args(["-X", "-v", "ON_ERROR_STOP=1", "-h"])
+        .arg(cluster.dir.path())
+        .args(["-p", &cluster.port.to_string(), "-U", "postgres", "-d", "app", "-c"])
+        .arg("BEGIN; LOCK TABLE _timescaledb_internal._hyper_1_1_chunk IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Wait until the lock is held.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let started = std::time::Instant::now();
+    let reply = rust_only(&cluster, "postgres", "app", "relation-structure", object);
+    let elapsed = started.elapsed();
+    let _ = holder.kill();
+    let _ = holder.wait();
+    let details = &reply["structure"]["timescale"];
+    assert!(details["total_bytes"].is_null(), "{reply}");
+    assert_eq!(details["dimensions"], free["dimensions"], "{reply}");
+    assert!(reply["structure"]["columns"].as_array().is_some_and(|columns| columns.len() == 2), "{reply}");
+    assert!(elapsed < std::time::Duration::from_secs(6), "{elapsed:?}");
+}
