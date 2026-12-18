@@ -31,12 +31,17 @@ fn object_list_source() -> &'static str {
 /// Relations TimescaleDB keeps for itself, left out of the object list and search when the extension is installed:
 /// everything in a schema the extension owns, and chunks and compressed chunks in a hypertable's chunk schema. The
 /// catalog is read through `to_jsonb` because its columns change between TimescaleDB releases; a missing column hides
-/// nothing rather than failing the list. Chunks can still be opened by name.
-const TIMESCALE_INTERNAL: &str = "NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+/// nothing rather than failing the list. Chunks can still be opened by name. The schema snapshot uses the same two
+/// parts.
+///
+/// Not a schema the TimescaleDB extension owns (namespace `n`).
+pub(crate) const TIMESCALE_SCHEMA: &str = "NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
 		JOIN pg_catalog.pg_extension e ON e.oid=d.refobjid AND e.extname='timescaledb'
 		WHERE d.classid='pg_catalog.pg_namespace'::pg_catalog.regclass AND d.objid=n.oid
-		AND d.refclassid='pg_catalog.pg_extension'::pg_catalog.regclass AND d.deptype='e')
-	AND NOT EXISTS (SELECT 1 FROM _timescaledb_catalog.hypertable h
+		AND d.refclassid='pg_catalog.pg_extension'::pg_catalog.regclass AND d.deptype='e')";
+
+/// Not a chunk or compressed chunk of a hypertable (relation `c` in namespace `n`).
+pub(crate) const TIMESCALE_CHUNK: &str = "NOT EXISTS (SELECT 1 FROM _timescaledb_catalog.hypertable h
 		WHERE pg_catalog.to_jsonb(h)->>'associated_schema_name'=n.nspname
 		AND pg_catalog.starts_with(c.relname::text,(pg_catalog.to_jsonb(h)->>'associated_table_prefix')||'_')
 		AND c.relname::text ~ '_chunk(_compressed)?$')";
@@ -44,7 +49,7 @@ const TIMESCALE_INTERNAL: &str = "NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend
 /// The object list as a relation, without TimescaleDB's own relations when the extension is in the database.
 pub(crate) async fn listed_source(client: &tokio_postgres::Client) -> Result<std::borrow::Cow<'static, str>, Issue> {
     let (rows, _) = text_rows(client, "SELECT 1 FROM pg_catalog.pg_extension WHERE extname='timescaledb'", &[], 1).await?;
-    Ok(if rows.is_empty() { object_list_source().into() } else { format!("{} AND {TIMESCALE_INTERNAL}", object_list_source()).into() })
+    Ok(if rows.is_empty() { object_list_source().into() } else { format!("{} AND {TIMESCALE_SCHEMA}\n\tAND {TIMESCALE_CHUNK}", object_list_source()).into() })
 }
 
 /// A catalog object (`object`).

@@ -3024,9 +3024,15 @@ fn migration_snapshot(cluster: &Cluster, schema: &str) -> serde_json::Value {
 
 /// The steps the app derives from both snapshots for `tables`: each column the source table has after the target's.
 fn migration_steps(cluster: &Cluster, tables: &[&str]) -> serde_json::Value {
-    use sha2::Digest;
     cluster.reset_app();
-    let (source, target) = (migration_snapshot(cluster, "src"), migration_snapshot(cluster, "dst"));
+    steps_between(&migration_snapshot(cluster, "src"), &migration_snapshot(cluster, "dst"), tables)
+}
+
+/// The steps for `tables` between the table lists of two snapshots: each column the source table has after the
+/// target's.
+fn steps_between(source: &serde_json::Value, target: &serde_json::Value, tables: &[&str]) -> serde_json::Value {
+    use sha2::Digest;
+    let (source, target) = (source.clone(), target.clone());
     let find = |snapshot: &serde_json::Value, name: &str| snapshot.as_array().unwrap().iter().find(|table| table["object"]["name"] == name).cloned();
     let witness = |proof: &serde_json::Value| {
         let mut hash = sha2::Sha256::new();
@@ -4523,4 +4529,74 @@ fn timescaledb_hypertables_open_newest_first_with_cursor_pages() {
         let refused = rust_only(&cluster, "postgres", "app", "open-object", serde_json::json!({"object": object, "browse": browse}));
         assert!(refused.get("grid").is_none() && refused.get("native_read_issue").is_some(), "{refused}");
     }
+}
+
+/// TimescaleDB's own schemas stay out of the schema names, and a snapshot leaves out the chunks and compressed chunks
+/// a hypertable keeps in the user's schema, also for a user with only SELECT. A plain table beside hypertables keeps
+/// its append proof; a hypertable, a parent of its chunks, gets none, as any table with inheritance. TimescaleDB's
+/// own event triggers still stop a migration.
+#[test]
+fn timescaledb_schema_snapshots_leave_out_chunks() {
+    let _replies = common::replies();
+    let Some(cluster) = Cluster::start_timescale() else { return };
+    let hypertable = |schema: &str, extra: &str| {
+        [
+            format!("CREATE TABLE {schema}.metrics (ts timestamptz NOT NULL, device int, value float8{extra})"),
+            format!("SELECT create_hypertable('{schema}.metrics', 'ts', associated_schema_name => '{schema}', chunk_time_interval => interval '1 day')"),
+            format!(
+                "INSERT INTO {schema}.metrics (ts, device, value) SELECT '2026-01-01 00:00+00'::timestamptz + x * interval '1 hour', x % 4, x FROM generate_series(0, 95) x"
+            ),
+            format!("ALTER TABLE {schema}.metrics SET (timescaledb.compress, timescaledb.compress_segmentby = 'device')"),
+            format!("SELECT count(compress_chunk(c)) FROM show_chunks('{schema}.metrics', older_than => '2026-01-03 00:00+00'::timestamptz) c"),
+        ]
+    };
+    let mut statements = vec!["CREATE ROLE reader LOGIN PASSWORD 'secret'".to_owned(), "CREATE EXTENSION timescaledb".to_owned()];
+    statements.extend(["CREATE SCHEMA src", "CREATE SCHEMA dst"].map(str::to_owned));
+    statements.extend(hypertable("src", ", note text"));
+    statements.extend(hypertable("dst", ""));
+    statements.extend(
+        [
+            "CREATE MATERIALIZED VIEW dst.metrics_hourly WITH (timescaledb.continuous) AS \
+             SELECT time_bucket('1 hour', ts) AS bucket, device, avg(value) FROM dst.metrics GROUP BY 1, 2 WITH NO DATA",
+            "CREATE TABLE src.plain (id int PRIMARY KEY, note int)",
+            "CREATE TABLE dst.plain (id int PRIMARY KEY)",
+            "GRANT USAGE ON SCHEMA src, dst TO reader",
+            "GRANT SELECT ON ALL TABLES IN SCHEMA src, dst TO reader",
+        ]
+        .map(str::to_owned),
+    );
+    for sql in &statements {
+        cluster.psql_in("app", sql);
+    }
+    let tables = |snapshot: &serde_json::Value| -> Vec<String> {
+        snapshot["tables"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{snapshot}"))
+            .iter()
+            .map(|table| format!("{} {}", table["object"]["name"].as_str().unwrap(), table["object"]["kind"].as_str().unwrap()))
+            .collect()
+    };
+    for user in ["postgres", "reader"] {
+        let names = rust_only(&cluster, user, "app", "native-schema-names", serde_json::json!({}));
+        assert_eq!(names["schema_names"], serde_json::json!(["dst", "public", "src"]), "{user}");
+        let snapshot = rust_only(&cluster, user, "app", "native-schema-snapshot", serde_json::json!({"schema_name": "dst"}))["snapshot"].clone();
+        assert_eq!(tables(&snapshot), ["metrics table", "metrics_hourly view", "plain table"], "{user}");
+        assert_eq!(snapshot["scope_complete"], true, "{user}");
+        assert_eq!(snapshot["namespaces"], serde_json::json!(["dst", "public", "src"]), "{user}");
+        // An internal schema can no longer be chosen.
+        let internal = rust_only(&cluster, user, "app", "native-schema-snapshot", serde_json::json!({"schema_name": "_timescaledb_internal"}));
+        assert!(internal.get("snapshot").is_none(), "{internal}");
+    }
+
+    let source = migration_snapshot(&cluster, "src");
+    let target = migration_snapshot(&cluster, "dst");
+    let proof = |snapshot: &serde_json::Value, name: &str| {
+        snapshot.as_array().unwrap().iter().find(|table| table["object"]["name"] == name).map(|table| table["migration_append"].clone()).unwrap()
+    };
+    assert!(proof(&source, "metrics").is_null() && proof(&target, "metrics").is_null());
+    assert!(!proof(&source, "plain").is_null() && !proof(&target, "plain").is_null());
+    let steps = steps_between(&source, &target, &["plain"]);
+    assert_eq!(steps.as_array().map(Vec::len), Some(1), "{steps}");
+    let reviewed = reply_of(&migration_run(&cluster, true, "native-migration-review", &migration_fields(&cluster, &steps, None), &[], None).stdout);
+    assert_eq!(reviewed["native_migration_issue"]["code"], "event_triggers", "{reviewed}");
 }

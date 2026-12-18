@@ -160,8 +160,9 @@ fn quote(name: &str) -> String {
 
 /// The namespaces the user can use, by byte order (`nativeSchemaNames`).
 async fn namespace_names(client: &tokio_postgres::Client) -> Result<Vec<String>, SchemaError> {
+    let hidden = if timescale(client).await? { format!(" AND {}", crate::browse::TIMESCALE_SCHEMA) } else { String::new() };
     let statement = format!(
-        "SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE {} ORDER BY n.nspname::text COLLATE pg_catalog.\"C\" LIMIT {}",
+        "SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE {}{hidden} ORDER BY n.nspname::text COLLATE pg_catalog.\"C\" LIMIT {}",
         sql::NATIVE_SCHEMA_VISIBLE,
         OBJECT_LIMIT + 1
     );
@@ -349,6 +350,14 @@ pub async fn schema_snapshot(source: &Source, schema: &str) -> Result<Snapshot, 
     .await
 }
 
+/// Whether the database has TimescaleDB, whose own schemas, chunks and compressed chunks the schema names and
+/// snapshots leave out: they are not part of the user's schema, and a hypertable's chunks alone can pass the object
+/// limit. The Go driver had no such filter.
+async fn timescale(client: &tokio_postgres::Client) -> Result<bool, SchemaError> {
+    let (found, _) = rows(client, "SELECT 1 FROM pg_catalog.pg_extension WHERE extname='timescaledb'", &[], 1).await?;
+    Ok(!found.is_empty())
+}
+
 /// `readNativeSchemaInTx`.
 pub(crate) async fn snapshot_in_transaction(client: &tokio_postgres::Client, schema: &str) -> Result<Snapshot, SchemaError> {
     execute(client, "SET LOCAL search_path TO pg_catalog").await?;
@@ -356,9 +365,10 @@ pub(crate) async fn snapshot_in_transaction(client: &tokio_postgres::Client, sch
     if !namespaces.iter().any(|name| name == schema) {
         return Err(SchemaError::new("The selected namespace is no longer available with the same name."));
     }
+    let chunks = if timescale(client).await? { format!(" AND {}", crate::browse::TIMESCALE_CHUNK) } else { String::new() };
     let key = |expression: &str| format!("CAST({expression} AS text) COLLATE \"C\"");
     let statement = format!(
-        "SELECT object_schema,object_name,object_kind FROM ({}) AS candidate WHERE {}={} ORDER BY {} LIMIT {}",
+        "SELECT object_schema,object_name,object_kind FROM ({}{chunks}) AS candidate WHERE {}={} ORDER BY {} LIMIT {}",
         sql::OBJECT_LIST_SOURCE,
         key("object_schema"),
         key("$1"),
@@ -376,7 +386,7 @@ pub(crate) async fn snapshot_in_transaction(client: &tokio_postgres::Client, sch
     if objects.iter().any(|object| object.schema != schema || !valid_name(&object.name)) {
         return Err(SchemaError::new("The catalog returned ambiguous namespace or object metadata."));
     }
-    let (snapshot, complete) = postgres_native_schema(client, schema, objects).await?;
+    let (snapshot, complete) = postgres_native_schema(client, schema, objects, &chunks).await?;
     finish(snapshot, schema, namespaces, complete)
 }
 
@@ -409,11 +419,12 @@ pub(crate) fn drop_migration_indexes(snapshot: &mut Snapshot) {
 }
 
 /// `readPostgresNativeSchema`: the snapshot and whether every relation in the namespace is readable.
-async fn postgres_native_schema(client: &tokio_postgres::Client, schema: &str, objects: Vec<Object>) -> Result<(Snapshot, bool), SchemaError> {
+/// `chunks` leaves TimescaleDB's chunks out of whether every relation is readable, as it does out of `objects`.
+async fn postgres_native_schema(client: &tokio_postgres::Client, schema: &str, objects: Vec<Object>, chunks: &str) -> Result<(Snapshot, bool), SchemaError> {
     let statement = format!(
         "SELECT NOT EXISTS (
 		SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-		WHERE n.nspname::text COLLATE \"C\"=$1 AND {} AND NOT pg_catalog.has_table_privilege(c.oid,'SELECT')),
+		WHERE n.nspname::text COLLATE \"C\"=$1 AND {}{chunks} AND NOT pg_catalog.has_table_privilege(c.oid,'SELECT')),
 		pg_catalog.current_setting('max_identifier_length')::int>=63",
         sql::VISIBLE_SCHEMA
     );

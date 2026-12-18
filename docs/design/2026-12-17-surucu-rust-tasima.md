@@ -657,6 +657,18 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   chunk'ların gösterilmesi.
 - **Şema anlık görüntüsü ve migration.** Chunk'lar ve iç nesneler karşılaştırmanın dışında kalmalı; hypertable
   ayarları (chunk aralığı, sıkıştırma ayarları) şemanın parçası sayılmalı.
+  **Yapıldı (chunk'lar):** uzantı veritabanında varsa şema adları (`native-schema-names`, anlık görüntünün
+  `namespaces`'ı) uzantının sahip olduğu şemaları göstermiyor, anlık görüntü de nesne listesindeki chunk filtresini
+  kullanıyor: chunk'lar ve sıkıştırılmış chunk'lar ne tablolarda ne 1000 nesnelik sınırda ne de şemanın tam
+  okunabildiği denetiminde (`scope_complete`) sayılıyor. Filtre browse ile aynı iki parça (`TIMESCALE_SCHEMA`,
+  `TIMESCALE_CHUNK`). Index adı çakışma listesi (`migration_relation_names`) chunk adlarını görmeye devam ediyor:
+  onlar gerçek ilişkiler. Uzantısız veritabanında yanıt aynı, bir katalog sorgusu ekleniyor.
+  - Migration bugün hypertable'a sütun eklemiyor: ekleme kanıtı kalıtımı olan her tabloyu reddediyor ve hypertable
+    chunk'larının ebeveyni. Bu Go'dan kalma kural değişmedi.
+  - TimescaleDB kendi olay tetikleyicilerini (`pg_event_trigger`) kuruyor, migration ise etkin olay tetikleyici
+    görünce `event_triggers` ile duruyor. Uzantılı veritabanında migration bu yüzden hiç çalışmıyor; uzantının
+    kendi tetikleyicilerini muaf tutmak güvenlik kuralını gevşetmek demek ve karar bekliyor.
+  - Hypertable ayarlarının (chunk aralığı, sıkıştırma) şemanın parçası sayılması henüz yapılmadı.
 - **Test.** Canlı testler Homebrew'un `timescaledb` paketini (`DATAFLECT_TEST_TIMESCALEDB` ile başka bir dizin)
   PostgreSQL'e kurmadan kullanıyor: geçici küme `extension_control_path` ve `dynamic_library_path` ile paketin kendi
   dizinlerini görüyor (PostgreSQL 18 gerekiyor), `shared_preload_libraries = 'timescaledb'` ve
