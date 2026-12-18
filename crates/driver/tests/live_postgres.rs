@@ -578,10 +578,18 @@ fn timescaledb_internals_stay_out_of_the_object_list() {
         let found = rust_only(&cluster, user, "app", "search-objects", serde_json::json!({"object_search": {"query": "", "schema": "chunks"}}));
         assert_eq!(names(&found), ["chunks._hyper_note table"], "{user}");
     }
-    let chunk = rust_only(&cluster, "postgres", "app", "lookup-object", serde_json::json!({"object": {"schema": "chunks", "name": "_hyper_2_5_chunk"}}));
-    assert_eq!(names(&chunk), ["chunks._hyper_2_5_chunk table"]);
-    let opened =
-        rust_only(&cluster, "postgres", "app", "open-object", serde_json::json!({"object": {"schema": "chunks", "name": "_hyper_2_5_chunk", "kind": "table"}}));
+    // Chunk numbers differ between TimescaleDB releases: ask for the uncompressed chunk with the newest day.
+    let named = rust_only(
+        &cluster,
+        "postgres",
+        "app",
+        "query",
+        serde_json::json!({"sql": "SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_inherits i ON i.inhrelid = c.oid WHERE n.nspname = 'chunks' AND i.inhparent = 'public.events'::regclass ORDER BY c.relname DESC LIMIT 1"}),
+    );
+    let name = named["grid"]["rows"][0][0]["text"].as_str().unwrap_or_else(|| panic!("{named}")).to_owned();
+    let chunk = rust_only(&cluster, "postgres", "app", "lookup-object", serde_json::json!({"object": {"schema": "chunks", "name": name}}));
+    assert_eq!(names(&chunk), [format!("chunks.{name} table")]);
+    let opened = rust_only(&cluster, "postgres", "app", "open-object", serde_json::json!({"object": {"schema": "chunks", "name": name, "kind": "table"}}));
     assert_eq!(opened["grid"]["rows"].as_array().unwrap().len(), 24, "{opened}");
 }
 

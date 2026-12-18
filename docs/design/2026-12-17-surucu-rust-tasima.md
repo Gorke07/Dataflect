@@ -687,8 +687,10 @@ Rust'ta eklenecek. Bugünkü durumda görülen sorunlar ve plan:
   PostgreSQL'e kurmadan kullanıyor: geçici küme `extension_control_path` ve `dynamic_library_path` ile paketin kendi
   dizinlerini görüyor (PostgreSQL 18 gerekiyor), `shared_preload_libraries = 'timescaledb'` ve
   `timescaledb.telemetry_level = off` ile başlıyor. Paket yoksa test atlanıyor. Bu testler Go'da hiç olmayan davranışı
-  sınadığı için kayıtlı Go yanıtlarıyla değil, sabit beklentilerle karşılaştırılıyor. Sabit beklentiler (chunk adları ve sayıları, varsayılan
-  aralıklar) TimescaleDB 2.32.3 ile alındı; başka bir sürümde değişebilir.
+  sınadığı için kayıtlı Go yanıtlarıyla değil, sabit beklentilerle karşılaştırılıyor. Sabit beklentiler (chunk sayıları, varsayılan
+  aralıklar) TimescaleDB 2.32.3 ile alındı. Testler PostgreSQL 18'i destekleyen ilk sürüm olan 2.23.0 ile de
+  (kaynaktan derlenip `DATAFLECT_TEST_TIMESCALEDB` ile verilerek) geçiyor; chunk numaraları sürümler arasında
+  değiştiği için testler chunk adını sabit yazmak yerine sunucudan soruyor.
 
 ## Kitaplıklar
 
