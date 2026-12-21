@@ -72,10 +72,11 @@ enum Outcome {
 
 impl Flow {
     pub(super) fn new(pair: Pair, source_schema: String, target_schema: String, previous: Option<PreviousProgress>) -> Option<Self> {
-        if pair.source_profile.is_none() || edit::write_profile(&pair.target.profile).is_none() {
+        if pair.source_profile.is_none() || edit::sql_write_profile(&pair.target.profile).is_none() {
             return None;
         }
-        if pair.target_login.endpoint.engine == Engine::Mysql
+        // The MySQL and SQL Server drivers migrate only between direct connections.
+        if pair.target_login.endpoint.engine != Engine::Postgres
             && (pair.source_login.endpoint.ssh_bastion.is_some() || pair.target_login.endpoint.ssh_bastion.is_some())
         {
             return None;
@@ -87,7 +88,7 @@ impl Flow {
     pub(super) fn eligible(&self, policy: &policy::Policy) -> bool {
         self.scope.as_ref().is_some_and(|scope| {
             let profile = &scope.pair.target.profile;
-            policy.allows_for(&profile.endpoint, profile.environment)
+            policy.allows_sql_write(&profile.endpoint, profile.environment)
         })
     }
 
@@ -139,14 +140,16 @@ impl DatabasePage {
         reset_report_scroll(report, window);
         let (work, token) = self.postgres.start_work(WorkKind::ReviewingSchemaMigration);
         let task = cx.background_spawn(async move {
+            let engine = scope.pair.target_login.endpoint.engine;
             let result = scope.pair.ensure_current().map_err(|error| Outcome::Blocked(error.notice().label().to_owned())).and_then(|()| {
-                let (_, env) = edit::write_profile(&scope.pair.target.profile).ok_or_else(policy_blocked)?;
-                if !policy::Policy::read().allows_for(&scope.pair.target.profile.endpoint, scope.pair.target.profile.environment) {
+                let (_, env) = edit::sql_write_profile(&scope.pair.target.profile).ok_or_else(policy_blocked)?;
+                if !scope.pair.target.store.allows_sql_write(&scope.pair.target.profile) {
                     return Err(policy_blocked());
                 }
                 let mut receipts = Vec::with_capacity(scope.groups.len());
                 for steps in &scope.groups {
-                    let receipt = driver::review_migration(scope.source(), scope.target(), env, steps, &token).map_err(Outcome::review_error)?;
+                    let receipt =
+                        driver::review_migration(scope.source(), scope.target(), env, steps, &token).map_err(|error| Outcome::review_error(engine, error))?;
                     scope.pair.ensure_current().map_err(|error| Outcome::Blocked(error.notice().label().to_owned()))?;
                     receipts.push(receipt);
                 }
@@ -244,7 +247,9 @@ impl DatabasePage {
 }
 
 fn apply(scope: &Scope, receipts: &[ReviewedMigration], token: &QueryCancellation, mut checkpointed: impl FnMut(usize, progress::State)) -> Finished {
-    if scope.pair.target_login.endpoint.engine == Engine::Postgres
+    let engine = scope.pair.target_login.endpoint.engine;
+    // PostgreSQL and SQL Server apply the whole review in one transaction and return one receipt.
+    if matches!(engine, Engine::Postgres | Engine::SqlServer)
         && let [review] = receipts
     {
         return Finished::new(apply_one(scope, review, token));
@@ -266,7 +271,7 @@ fn apply(scope: &Scope, receipts: &[ReviewedMigration], token: &QueryCancellatio
     let mut applied = 0;
     for (index, (group, review)) in groups.iter_mut().zip(receipts).enumerate() {
         if token.is_cancelled() {
-            return Finished { outcome: Outcome::issue(MigrationIssue::Cancelled), groups };
+            return Finished { outcome: Outcome::issue(engine, MigrationIssue::Cancelled), groups };
         }
         if run.set(index, progress::State::Started).is_err() {
             return Finished { outcome: progress_unavailable(), groups };
@@ -293,12 +298,12 @@ fn apply(scope: &Scope, receipts: &[ReviewedMigration], token: &QueryCancellatio
 }
 
 fn apply_one(scope: &Scope, review: &ReviewedMigration, token: &QueryCancellation) -> Outcome {
-    let Some((profile, environment)) = edit::write_profile(&scope.pair.target.profile) else { return policy_blocked() };
+    let Some((profile, environment)) = edit::sql_write_profile(&scope.pair.target.profile) else { return policy_blocked() };
     let result = edit::audit_approved_write(
         audit::Operation::Migration,
         &profile,
         || {
-            scope.pair.target.store.with_current_profile(&profile, || {
+            scope.pair.target.store.with_current_sql_write_profile(&profile, || {
                 scope.pair.ensure_current().ok()?;
                 Some(driver::apply_migration(scope.source(), scope.target(), environment, review, token))
             })
@@ -315,7 +320,7 @@ fn apply_one(scope: &Scope, review: &ReviewedMigration, token: &QueryCancellatio
         Ok(Some(Ok(count))) => Outcome::Applied(count),
         Ok(Some(Err(MigrationApplyError::NotStarted(error)))) => Outcome::Blocked(Notice::Failed(error).label().to_owned()),
         Ok(Some(Err(MigrationApplyError::Conflict))) => Outcome::Conflict,
-        Ok(Some(Err(MigrationApplyError::Rejected(issue)))) => Outcome::issue(issue),
+        Ok(Some(Err(MigrationApplyError::Rejected(issue)))) => Outcome::issue(profile.endpoint.engine, issue),
         Ok(Some(Err(MigrationApplyError::OutcomeUnknown))) => Outcome::Unknown,
         Ok(None) => Outcome::Blocked(Notice::SchemaCompareProfileChanged.label().to_owned()),
         Err(error) => Outcome::Blocked(profile_write_error(error.as_ref()).label().to_owned()),
@@ -331,23 +336,31 @@ fn policy_blocked() -> Outcome {
 }
 
 impl Outcome {
-    fn review_error(error: MigrationReviewError) -> Self {
+    fn review_error(engine: Engine, error: MigrationReviewError) -> Self {
         match error {
             MigrationReviewError::Driver(error) => Self::Blocked(Notice::Failed(error).label().to_owned()),
-            MigrationReviewError::Issue(issue) => Self::issue(issue),
+            MigrationReviewError::Issue(issue) => Self::issue(engine, issue),
         }
     }
 
-    fn issue(issue: MigrationIssue) -> Self {
+    fn issue(engine: Engine, issue: MigrationIssue) -> Self {
+        let sqlserver = engine == Engine::SqlServer;
         match issue {
             MigrationIssue::Stale => Self::Conflict,
             MigrationIssue::LockUnavailable => Self::Blocked(t("The target tables are busy. Compare again before applying.").to_owned()),
+            MigrationIssue::EventTriggers if sqlserver => Self::Blocked(
+                t("The target has enabled DDL triggers on the database or server. Apply the changes separately after reviewing their effects.").to_owned(),
+            ),
             MigrationIssue::EventTriggers => {
                 Self::Blocked(t("The target has enabled DDL event triggers. Apply the changes separately after reviewing their effects.").to_owned())
             }
             MigrationIssue::SourceUnavailable | MigrationIssue::TargetUnavailable => {
                 Self::Blocked(t("A compared schema could not be verified. Check the connections and compare again.").to_owned())
             }
+            // SQL Server needs ALTER to add the column and both definition permissions to rule out DDL triggers.
+            MigrationIssue::RequiresReviewPrivileges if sqlserver => Self::Blocked(
+                t("The target login needs ALTER permission on the table, and VIEW ANY DEFINITION and VIEW DEFINITION to rule out DDL triggers.").to_owned(),
+            ),
             MigrationIssue::RequiresReviewPrivileges => {
                 Self::Blocked(t("The target role needs permission to inspect, lock, and alter this InnoDB table.").to_owned())
             }
@@ -488,4 +501,35 @@ fn render_groups(groups: &[progress::Group], view: GroupView, p: &Palette) -> gp
 
 pub(super) fn render_policy_denied(p: &Palette) -> gpui::Div {
     report_note("postgres-migration-policy-denied", t("The target's write policy prevents applying these changes.").into(), p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_issues_name_the_sql_server_permissions_and_triggers() {
+        let _language = crate::i18n::LangGuard::set("en");
+        let text = |engine, issue| Outcome::issue(engine, issue).text();
+        assert_eq!(
+            text(Engine::SqlServer, MigrationIssue::RequiresReviewPrivileges),
+            "The target login needs ALTER permission on the table, and VIEW ANY DEFINITION and VIEW DEFINITION to rule out DDL triggers."
+        );
+        assert_eq!(
+            text(Engine::SqlServer, MigrationIssue::EventTriggers),
+            "The target has enabled DDL triggers on the database or server. Apply the changes separately after reviewing their effects."
+        );
+        for engine in [Engine::Postgres, Engine::Mysql] {
+            assert_eq!(
+                text(engine, MigrationIssue::RequiresReviewPrivileges),
+                "The target role needs permission to inspect, lock, and alter this InnoDB table."
+            );
+            assert_eq!(
+                text(engine, MigrationIssue::EventTriggers),
+                "The target has enabled DDL event triggers. Apply the changes separately after reviewing their effects."
+            );
+        }
+        assert!(matches!(Outcome::issue(Engine::SqlServer, MigrationIssue::Stale), Outcome::Conflict));
+        assert!(matches!(Outcome::issue(Engine::SqlServer, MigrationIssue::CommitUnconfirmed), Outcome::Unknown));
+    }
 }

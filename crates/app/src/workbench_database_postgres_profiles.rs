@@ -448,6 +448,16 @@ impl Store {
         policy::Policy::read()
     }
 
+    /// Whether the current machine policy allows a reviewed SQL write to the profile: a SQL Server write as its row
+    /// edits are, any other as a reviewed action.
+    pub(super) fn allows_sql_write(&self, profile: &Profile) -> bool {
+        if profile.endpoint.engine == Engine::SqlServer {
+            self.sqlserver_row_policy().allows_sqlserver_row_write(&profile.endpoint, profile.environment)
+        } else {
+            policy::Policy::read().allows_for(&profile.endpoint, profile.environment)
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn test_sqlserver_row_policy(&self, policy: policy::Policy) -> TestSqlServerRowPolicy {
         let mut policies = TEST_SQLSERVER_ROW_POLICIES.lock().unwrap();

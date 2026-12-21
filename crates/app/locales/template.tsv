@@ -226,6 +226,7 @@ Apply {0} {1}
 Applying	
 Applying reviewed SQL…	
 Applying reviewed edits…	
+Applying runs all planned SQL Server changes in one transaction.	
 Applying schema changes…	
 Apr	
 Archive entries {}	
@@ -4588,7 +4589,9 @@ The target connection has no accessible tables to compare.
 The target contains the expected rows from the previous transfer.	
 The target did not confirm the commit. Compare the tables again to check their current data.	
 The target has enabled DDL event triggers. Apply the changes separately after reviewing their effects.	
+The target has enabled DDL triggers on the database or server. Apply the changes separately after reviewing their effects.	
 The target is updated only if all selected rows still match this comparison.	
+The target login needs ALTER permission on the table, and VIEW ANY DEFINITION and VIEW DEFINITION to rule out DDL triggers.	
 The target role needs permission to inspect, lock, and alter this InnoDB table.	
 The target table could not be accessed. Check its name and permissions.	
 The target table could not be written. Check its permissions.	

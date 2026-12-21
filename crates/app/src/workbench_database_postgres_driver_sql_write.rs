@@ -396,6 +396,8 @@ mod tests {
         let endpoint = Endpoint::parse_for(Engine::SqlServer, "operator@localhost:1433 fixture").unwrap();
         let sql = "UPDATE [dbo].[t] SET [name] = N'x' WHERE [id] = 1";
         let reviewed = review_request(&endpoint, "credential", Some("test-ca"), WriteEnvironment::Staging, sql, None).unwrap();
+        // The SQL Server wire gate, which every request passes before the driver starts, admits it.
+        assert_eq!(reviewed.validate_wire(), Ok(()));
         let reviewed = serde_json::to_value(reviewed).unwrap();
         assert_eq!(
             (&reviewed["operation"], &reviewed["source"]["engine"], &reviewed["source"]["read_only"]),
@@ -408,7 +410,9 @@ mod tests {
         else {
             panic!("expected a reviewed SQL statement");
         };
-        let applied = serde_json::to_value(apply_request(&endpoint, "credential", Some("test-ca"), WriteEnvironment::Staging, &review).unwrap()).unwrap();
+        let applied = apply_request(&endpoint, "credential", Some("test-ca"), WriteEnvironment::Staging, &review).unwrap();
+        assert_eq!(applied.validate_wire(), Ok(()));
+        let applied = serde_json::to_value(applied).unwrap();
         assert_eq!((&applied["operation"], &applied["source"]["read_only"], &applied["sql"]), (&json!(APPLY_OPERATION), &json!(false), &json!(sql)));
         assert_eq!(applied["native_sql_write"]["digest"], "a".repeat(64));
     }

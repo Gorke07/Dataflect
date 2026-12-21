@@ -4875,6 +4875,7 @@ Migration SQL preview	Geçiş SQL’i önizlemesi
 Migration metadata is unavailable for this comparison.	Bu karşılaştırmanın geçiş yapı bilgilerine erişilemiyor.
 Each statement can commit independently in MySQL and MariaDB.	MySQL ve MariaDB’de her SQL komutu bağımsız olarak kalıcılaşabilir.
 The PostgreSQL script wraps all planned changes in one transaction.	PostgreSQL betiği planlanan tüm değişiklikleri tek işlemde çalıştırır.
+Applying runs all planned SQL Server changes in one transaction.	Uygulama, planlanan tüm SQL Server değişikliklerini tek işlemde çalıştırır.
 Preview migration SQL	Geçiş SQL’ini önizle
 Review object creation or removal and its dependencies.	Nesnenin oluşturulmasını veya kaldırılmasını ve bağımlılıklarını inceleyin.
 Review other changed definitions or foreign keys.	Değişen diğer tanımları veya yabancı anahtarları inceleyin.
@@ -5309,7 +5310,9 @@ The target tables are busy. Compare again before applying.	Hedef tablolar meşgu
 The target tables are locked while the transaction applies the changes.	Değişiklikler uygulanırken hedef tablolar işlem boyunca kilitli kalır.
 The target table stays locked through one instant ALTER TABLE statement.	Hedef tablo, tek bir ALTER TABLE … ALGORITHM=INSTANT ifadesi boyunca kilitli kalır.
 The target role needs permission to inspect, lock, and alter this InnoDB table.	Hedef rolün bu InnoDB tablosunu inceleme, kilitleme ve değiştirme yetkileri olmalı.
+The target login needs ALTER permission on the table, and VIEW ANY DEFINITION and VIEW DEFINITION to rule out DDL triggers.	Hedef hesabın tabloda ALTER yetkisi, DDL tetikleyicilerinin olmadığını doğrulamak için de VIEW ANY DEFINITION ve VIEW DEFINITION yetkileri olmalı.
 The target has enabled DDL event triggers. Apply the changes separately after reviewing their effects.	Hedefte etkin DDL olay tetikleyicileri var. Etkilerini inceledikten sonra değişiklikleri ayrı olarak uygulayın.
+The target has enabled DDL triggers on the database or server. Apply the changes separately after reviewing their effects.	Hedefte veritabanı ya da sunucu düzeyinde etkin DDL tetikleyicileri var. Etkilerini inceledikten sonra değişiklikleri ayrı olarak uygulayın.
 A compared schema could not be verified. Check the connections and compare again.	Karşılaştırılan şemalardan biri doğrulanamadı. Bağlantıları kontrol edip yeniden karşılaştırın.
 The migration could not be completed. Compare the schemas again.	Şema geçişi tamamlanamadı. Şemaları yeniden karşılaştırın.
 {} schema change applied.|{} schema changes applied.	{} şema değişikliği uygulandı.

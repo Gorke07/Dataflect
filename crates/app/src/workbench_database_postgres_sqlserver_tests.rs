@@ -1071,7 +1071,7 @@ fn run_sqlserver_edit_workflow(
 }
 
 #[cfg(unix)]
-fn stage_sqlserver_mock(script: &str) -> (tempfile::TempDir, PathBuf) {
+pub(in super::super) fn stage_sqlserver_mock(script: &str) -> (tempfile::TempDir, PathBuf) {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
 

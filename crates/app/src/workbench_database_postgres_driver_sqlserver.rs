@@ -6,13 +6,18 @@ use super::*;
 
 const EDIT_REVIEW: &str = "native-sqlserver-row-review";
 const EDIT_APPLY: &str = "native-sqlserver-row-apply";
+const SNAPSHOT: &str = "native-schema-snapshot";
+const SQL_WRITE_REVIEW: &str = "native-sql-write-review";
+const SQL_WRITE_APPLY: &str = "native-sql-write-apply";
+const MIGRATION_REVIEW: &str = "native-migration-review";
+const MIGRATION_APPLY: &str = "native-migration-apply";
 const EDIT_RESPONSE_BYTES: u64 = 4096;
 const EDIT_BATCH_REVIEW_BYTES: u64 = 32 * 1024;
 const EDIT_TIMEOUT: Duration = Duration::from_secs(32);
 const MAX_EDIT_TEXT_BYTES: usize = 4096;
 pub(crate) const MAX_ROW_EDIT_CELLS: usize = 8;
 
-pub(super) fn valid_sql_server_identifier(part: &str) -> bool {
+pub(in super::super) fn valid_sql_server_identifier(part: &str) -> bool {
     valid_identifier(part) && part.encode_utf16().count() <= 128
 }
 
@@ -44,15 +49,11 @@ impl Request<'_> {
             return Ok(());
         }
         let source = &self.source;
-        if source.read_only == (self.operation == EDIT_APPLY)
-            || source.ssh_bastion.is_some()
-            || source.client_identity_required
-            || source.client_certificate_pem.is_some()
-            || source.client_private_key_pem.is_some()
-            || !super::super::valid_endpoint_host(source.host)
-            || source.port == 0
-            || source.user.contains('\\')
-            || ![source.user, source.database, source.password].into_iter().all(valid_sql_server_identifier)
+        let migration = matches!(self.operation, MIGRATION_REVIEW | MIGRATION_APPLY);
+        let sql_write = matches!(self.operation, SQL_WRITE_REVIEW | SQL_WRITE_APPLY);
+        // Only a row edit, SQL write or migration apply writes, and only those connect without the read-only flag.
+        if source.read_only == matches!(self.operation, EDIT_APPLY | SQL_WRITE_APPLY | MIGRATION_APPLY)
+            || !direct_source(source)
             || self.sql_cursor.is_some()
             || self.sql_span.is_some()
             || self.sql_script.is_some()
@@ -60,13 +61,13 @@ impl Request<'_> {
             || self.reviewed_change_digest.is_some()
             || self.native_review.is_some()
             || self.write_environment.is_some()
-            || self.schema_name.is_some()
+            || self.schema_name.is_some() != (self.operation == SNAPSHOT)
             || self.native_import.is_some()
             || self.native_data_transfer.is_some()
             || self.native_data_scan.is_some()
             || self.native_data_probe.is_some()
-            || self.native_sql_write.is_some()
-            || self.native_migration.is_some()
+            || self.native_sql_write.is_some() != sql_write
+            || self.native_migration.is_some() != migration
         {
             return Err(ProbeError::Rejected);
         }
@@ -74,7 +75,7 @@ impl Request<'_> {
             return Err(ProbeError::Rejected);
         }
         let export = matches!(self.operation, "native-export-csv" | "native-export-jsonl");
-        let accepts_sql = matches!(self.operation, "query" | "explain") || export;
+        let accepts_sql = matches!(self.operation, "query" | "explain") || export || sql_write;
         if (!accepts_sql && self.sql.is_some())
             || self.parameters.as_ref().is_some_and(|values| !accepts_sql || self.sql.is_none() || !valid_sql_server_parameters(values))
         {
@@ -84,6 +85,14 @@ impl Request<'_> {
         let sql = self.sql.is_some_and(|sql| sql.len() <= MAX_SQL_BYTES && !sql.trim().is_empty() && !sql.contains('\0'));
         let allowed = match self.operation {
             "verify-profile" | "connection-diagnostics" | "objects" | "native-schema-names" => self.object.is_none() && self.browse.is_none(),
+            SNAPSHOT => self.object.is_none() && self.browse.is_none() && self.schema_name.is_some_and(valid_sql_server_identifier),
+            // The source of a migration is read through its own read-only direct connection.
+            MIGRATION_REVIEW | MIGRATION_APPLY => {
+                self.object.is_none()
+                    && self.browse.is_none()
+                    && self.native_migration.as_ref().is_some_and(|payload| payload.source().read_only && direct_source(payload.source()))
+                    && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
+            }
             "search-objects" => {
                 self.object.is_none()
                     && self.browse.is_none()
@@ -104,6 +113,14 @@ impl Request<'_> {
                     && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
             }
             "query" | "explain" => self.object.is_none() && self.browse.is_none() && sql,
+            // An apply names the table its review found; the driver proves it again.
+            SQL_WRITE_REVIEW | SQL_WRITE_APPLY => {
+                self.object.is_none_or(|object| object.kind == "table" && relation(object))
+                    && (self.operation == SQL_WRITE_APPLY || self.object.is_none())
+                    && self.browse.is_none()
+                    && sql
+                    && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
+            }
             "native-export-csv" | "native-export-jsonl" if self.sql.is_some() => self.object.is_none() && self.browse.is_none() && sql,
             "native-export-csv" | "native-export-jsonl" => {
                 self.object.is_some_and(|object| object.kind == "table" && relation(object))
@@ -113,6 +130,18 @@ impl Request<'_> {
         };
         if allowed { Ok(()) } else { Err(ProbeError::Rejected) }
     }
+}
+
+/// A direct SQL Server connection with a SQL login, as the driver accepts one.
+fn direct_source(source: &Source<'_>) -> bool {
+    source.ssh_bastion.is_none()
+        && !source.client_identity_required
+        && source.client_certificate_pem.is_none()
+        && source.client_private_key_pem.is_none()
+        && super::super::valid_endpoint_host(source.host)
+        && source.port != 0
+        && !source.user.contains('\\')
+        && [source.user, source.database, source.password].into_iter().all(valid_sql_server_identifier)
 }
 
 fn valid_sql_server_parameters(values: &BTreeMap<&str, Parameter<'_>>) -> bool {
@@ -933,6 +962,18 @@ mod tests {
             let mut request = build("verify-profile");
             mutate(&mut request);
             blocked(request);
+        }
+        // A schema snapshot names exactly one valid schema, and only a snapshot names one.
+        let mut snapshot = build("native-schema-snapshot");
+        snapshot.schema_name = Some("msrc");
+        assert_eq!(snapshot.validate_wire(), Ok(()));
+        snapshot.schema_name = Some("");
+        blocked(snapshot);
+        let mut request = build("objects");
+        request.schema_name = Some("msrc");
+        blocked(request);
+        for operation in ["native-migration-review", "native-migration-apply"] {
+            blocked(build(operation));
         }
         let table = RemoteRelation { schema: "sales".into(), name: "items".into(), kind: "table".into() };
         let browse = BrowseRequest { page: 1_000_001, ..BrowseRequest::default() };

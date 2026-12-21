@@ -60,7 +60,13 @@ impl MigrationStep {
                         && columns.insert(step.column.to_lowercase())
                 })
             }
-            Engine::SqlServer => false,
+            Engine::SqlServer => {
+                // The driver plans the touched tables in byte order and each table's columns in append order, and
+                // names a column once per table regardless of case.
+                let mut columns = BTreeSet::new();
+                steps.windows(2).all(|pair| pair[0].table <= pair[1].table)
+                    && steps.iter().all(|step| step.add_default.is_none() && columns.insert((step.table.to_lowercase(), step.column.to_lowercase())))
+            }
         }
     }
 
@@ -89,9 +95,6 @@ impl MigrationStep {
     }
 
     pub(in super::super) fn sql(&self, engine: Engine, schema: &str) -> Option<String> {
-        if !engine.supports_full_workspace() {
-            return None;
-        }
         if engine == Engine::Mysql {
             return Self::mysql_instant_statement(std::slice::from_ref(self), schema);
         }
@@ -101,6 +104,11 @@ impl MigrationStep {
         let schema = migration_identifier(engine, schema)?;
         let table = migration_identifier(engine, &self.table)?;
         let column = migration_identifier(engine, &self.column)?;
+        if engine == Engine::SqlServer {
+            // The driver declares the catalog spelling, which must already be the canonical one.
+            let kind = self.add_type.sql_for(Engine::SqlServer, &self.data_type).filter(|kind| *kind == self.data_type)?;
+            return self.add_default.is_none().then(|| format!("ALTER TABLE {schema}.{table} ADD {column} {kind} NULL;"));
+        }
         let kind = self.add_type.sql_for(Engine::Postgres, &self.data_type)?;
         let mut sql = format!("ALTER TABLE ONLY {schema}.{table} ADD COLUMN {column} {kind}");
         if let Some(default) = &self.add_default {
@@ -207,6 +215,12 @@ pub(super) struct Payload<'a> {
     digest: Option<&'a str>,
 }
 
+impl<'a> Payload<'a> {
+    pub(super) fn source(&self) -> &Source<'a> {
+        &self.source
+    }
+}
+
 pub(in super::super) fn review_migration(
     source: MigrationEndpoint<'_>,
     target: MigrationEndpoint<'_>,
@@ -233,8 +247,7 @@ pub(in super::super) fn review_migration(
         digest,
         sql: match engine {
             Engine::Postgres => postgres_column_script(&expected),
-            Engine::Mysql => expected.join("\n"),
-            Engine::SqlServer => return Err(ProbeError::Rejected.into()),
+            Engine::Mysql | Engine::SqlServer => expected.join("\n"),
         },
         started: AtomicBool::new(false),
     })
@@ -283,7 +296,8 @@ fn request<'a>(
         peer.endpoint.validated()
             && migration_identifier(engine, peer.schema).is_some()
             && peer.ca.is_none_or(|ca| ca.len() <= MAX_CA_BYTES && !ca.trim().is_empty())
-            && (engine != Engine::Mysql || peer.endpoint.ssh_bastion().is_none())
+            // The MySQL and SQL Server drivers connect directly.
+            && (engine == Engine::Postgres || peer.endpoint.ssh_bastion().is_none())
     };
     if source.endpoint.engine != engine
         || !valid(source)
@@ -313,7 +327,8 @@ fn expected_statements(engine: Engine, steps: &[MigrationStep], schema: &str) ->
 }
 
 fn migration_identifier(engine: Engine, name: &str) -> Option<String> {
-    if name.len() > MAX_IDENTIFIER_BYTES {
+    // SQL Server names are up to 128 UTF-16 units, which `quote_identifier` checks.
+    if engine != Engine::SqlServer && name.len() > MAX_IDENTIFIER_BYTES {
         return None;
     }
     quote_identifier(engine, name)
@@ -533,5 +548,126 @@ mod tests {
         ] {
             assert_eq!(parse(unknown), Err(MigrationApplyError::OutcomeUnknown), "{unknown}");
         }
+    }
+
+    fn sqlserver_step(table: &str, column: &str, add_type: AppendType, data_type: &str) -> MigrationStep {
+        MigrationStep {
+            table: table.into(),
+            column: column.into(),
+            add_type,
+            data_type: data_type.into(),
+            add_default: None,
+            source_witness: "a".repeat(64),
+            target_witness: "b".repeat(64),
+        }
+    }
+
+    #[test]
+    fn sqlserver_migration_request_is_typed_direct_and_takes_sql_server_names() {
+        let endpoint = |database| Endpoint::parse_for(Engine::SqlServer, &format!("fixture@localhost:1433 {database}")).unwrap();
+        let (source, target) = (endpoint("source"), endpoint("target"));
+        let long = "ş".repeat(128);
+        let source = MigrationEndpoint { endpoint: &source, password: "source password", ca: None, schema: "msrc" };
+        let target = MigrationEndpoint { endpoint: &target, password: "target password", ca: Some("CA"), schema: &long };
+        let steps = [sqlserver_step("or]ders", "note", AppendType::SqlserverNvarchar, "nvarchar(40)")];
+        let digest = "f".repeat(64);
+        for (operation, proof) in [(REVIEW_OPERATION, None), (APPLY_OPERATION, Some(digest.as_str()))] {
+            let wire = request(source, target, WriteEnvironment::Staging, &steps, proof).unwrap();
+            assert_eq!(wire.validate_wire(), Ok(()), "the SQL Server wire gate admits the migration");
+            let mut flipped = request(source, target, WriteEnvironment::Staging, &steps, proof).unwrap();
+            flipped.source.read_only = !flipped.source.read_only;
+            assert_eq!(flipped.validate_wire(), Err(ProbeError::Rejected), "only the apply connects without the read-only flag");
+            let value = serde_json::to_value(wire).unwrap();
+            assert_eq!(value["operation"], operation);
+            assert_eq!((&value["source"]["engine"], &value["source"]["database"]), (&json!("sqlserver"), &json!("target")));
+            assert_eq!(value["source"]["read_only"], proof.is_none());
+            let payload = &value["native_migration"];
+            assert_eq!((&payload["source"]["database"], &payload["source"]["read_only"]), (&json!("source"), &json!(true)));
+            assert_eq!((&payload["source_schema"], &payload["target_schema"]), (&json!("msrc"), &json!(long)));
+            assert_eq!(payload["steps"][0]["add_type"], "sqlserver_nvarchar");
+            assert_eq!(payload["steps"][0]["data_type"], "nvarchar(40)");
+            assert!(payload["steps"][0].get("add_default").is_none());
+            assert_eq!(payload["digest"].as_str(), proof);
+        }
+
+        let too_long = format!("{long}x");
+        assert_eq!(
+            request(source, MigrationEndpoint { schema: &too_long, ..target }, WriteEnvironment::Staging, &steps, None).err(),
+            Some(ProbeError::Rejected)
+        );
+        let mut routed = target.endpoint.clone();
+        routed.ssh_bastion = Some("bastion".into());
+        assert_eq!(
+            request(source, MigrationEndpoint { endpoint: &routed, ..target }, WriteEnvironment::Staging, &steps, None).err(),
+            Some(ProbeError::Rejected),
+            "the SQL Server driver refuses an SSH route"
+        );
+        let defaulted = [MigrationStep { add_default: Some("0".into()), ..steps[0].clone() }];
+        assert_eq!(request(source, target, WriteEnvironment::Staging, &defaulted, None).err(), Some(ProbeError::Rejected));
+    }
+
+    #[test]
+    fn sqlserver_migration_review_expects_the_driver_statements_in_its_table_order() {
+        let first = sqlserver_step("Audit", "tag", AppendType::SqlserverVarbinary, "varbinary(max)");
+        let second = sqlserver_step("or]ders", "pa]id", AppendType::SqlserverDecimal, "decimal(10,2)");
+        let third = sqlserver_step("or]ders", "at", AppendType::SqlserverDatetime2, "datetime2(3)");
+        let steps = [first.clone(), second.clone(), third.clone()];
+        let sql = expected_statements(Engine::SqlServer, &steps, "dst]x").unwrap();
+        assert_eq!(
+            sql,
+            [
+                "ALTER TABLE [dst]]x].[Audit] ADD [tag] varbinary(max) NULL;",
+                "ALTER TABLE [dst]]x].[or]]ders] ADD [pa]]id] decimal(10,2) NULL;",
+                "ALTER TABLE [dst]]x].[or]]ders] ADD [at] datetime2(3) NULL;",
+            ]
+        );
+        let digest = "d".repeat(64);
+        let reply = |statements: &[String]| json!({ "native_migration": { "digest": digest, "statements": statements }}).to_string();
+        assert_eq!(parse_review(reply(&sql).as_bytes(), &sql), Ok(digest.clone()));
+        let mut reordered = sql.clone();
+        reordered.swap(1, 2);
+        assert_eq!(parse_review(reply(&reordered).as_bytes(), &sql), Err(ProbeError::InvalidResponse.into()));
+        let postgres_style = sql.iter().map(|statement| statement.replace(" ADD ", " ADD COLUMN ")).collect::<Vec<_>>();
+        assert_eq!(parse_review(reply(&postgres_style).as_bytes(), &sql), Err(ProbeError::InvalidResponse.into()));
+
+        for invalid in [
+            // Tables out of byte order, or split around another table.
+            vec![second.clone(), first.clone()],
+            vec![second.clone(), first.clone(), third.clone()],
+            // A column named twice, in any case.
+            vec![second.clone(), MigrationStep { column: "PA]ID".into(), ..third.clone() }],
+            vec![MigrationStep { add_default: Some("1".into()), ..first.clone() }],
+            vec![MigrationStep { add_type: AppendType::PgBytea, data_type: "bytea".into(), ..first.clone() }],
+            vec![MigrationStep { data_type: "decimal(010,2)".into(), ..second.clone() }],
+            vec![MigrationStep { data_type: "nvarchar(40)".into(), ..second.clone() }],
+            vec![MigrationStep { table: "x".repeat(129), ..first.clone() }],
+        ] {
+            assert_eq!(expected_statements(Engine::SqlServer, &invalid, "dst"), Err(ProbeError::Rejected), "{invalid:?}");
+        }
+        let overflow = (0..=MigrationStep::MAX_STEPS).map(|i| MigrationStep { column: format!("c{i}"), ..first.clone() }).collect::<Vec<_>>();
+        assert_eq!(expected_statements(Engine::SqlServer, &overflow, "dst"), Err(ProbeError::Rejected));
+        // A name longer than PostgreSQL's 63 bytes is a valid SQL Server name.
+        let long = MigrationStep { column: "ç".repeat(64), ..first };
+        assert!(expected_statements(Engine::SqlServer, &[long], &"ş".repeat(64)).is_ok());
+    }
+
+    #[test]
+    fn sqlserver_migration_apply_confirms_one_receipt_for_the_whole_transaction() {
+        let parse = |reply: &str| parse_apply(reply.as_bytes(), 3);
+        assert_eq!(parse(r#"{"native_migration":{"applied":3}}"#), Ok(3));
+        assert_eq!(parse(r#"{"native_migration":{"applied":1}}"#), Err(MigrationApplyError::OutcomeUnknown));
+        for (code, issue) in [
+            ("requires_review_privileges", MigrationIssue::RequiresReviewPrivileges),
+            ("event_triggers", MigrationIssue::EventTriggers),
+            ("lock_unavailable", MigrationIssue::LockUnavailable),
+            ("unsupported_plan", MigrationIssue::UnsupportedPlan),
+        ] {
+            assert_eq!(parse(&json!({"native_migration_issue": {"code": code}}).to_string()), Err(MigrationApplyError::Rejected(issue)));
+        }
+        assert_eq!(parse(r#"{"native_migration_issue":{"code":"stale"}}"#), Err(MigrationApplyError::Conflict));
+        assert_eq!(
+            parse(r#"{"native_migration_issue":{"code":"commit_unconfirmed"},"change_outcome_unknown":true}"#),
+            Err(MigrationApplyError::OutcomeUnknown)
+        );
     }
 }

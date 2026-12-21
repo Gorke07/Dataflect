@@ -1,7 +1,7 @@
 use super::*;
 
 #[path = "workbench_database_postgres_sqlserver_tests.rs"]
-mod sqlserver;
+pub(super) mod sqlserver;
 
 #[test]
 fn postgres_connection_test_parses_hosts_without_accepting_dsn_options() {

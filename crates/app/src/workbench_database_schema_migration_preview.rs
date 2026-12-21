@@ -8,6 +8,7 @@ use super::{
     driver::{
         MigrationStep, SchemaSnapshot,
         schema::{AppendColumn, AppendType, SchemaColumn, SchemaTable},
+        sql_server::valid_sql_server_identifier,
     },
     t,
 };
@@ -32,7 +33,7 @@ pub(super) struct MigrationPreview {
 }
 
 impl MigrationPreview {
-    /// The reviewable script as one PostgreSQL transaction or ordered MySQL table groups.
+    /// The reviewable script as one PostgreSQL or SQL Server transaction or ordered MySQL table groups.
     pub(super) fn apply_groups(&self) -> Option<Vec<Vec<MigrationStep>>> {
         self.apply_groups_for(&|_| true)
     }
@@ -42,9 +43,9 @@ impl MigrationPreview {
         if !self.apply_scope_complete || !MigrationStep::valid_count(selected.clone().count()) {
             return None;
         }
-        if self.engine == Engine::Postgres {
+        if matches!(self.engine, Engine::Postgres | Engine::SqlServer) {
             let steps = selected.map(|statement| statement.apply.clone()).collect::<Option<Vec<_>>>()?;
-            return MigrationStep::valid_batch(Engine::Postgres, &steps).then_some(vec![steps]);
+            return MigrationStep::valid_batch(self.engine, &steps).then_some(vec![steps]);
         }
 
         let mut groups: Vec<Vec<MigrationStep>> = Vec::new();
@@ -265,6 +266,13 @@ impl TablePair<'_> {
         let table_name = &target.object.name;
         let table = quote_identifier(engine, table_name).ok_or(ManualReason::UnsupportedColumn)?;
         let only = if engine == Engine::Postgres { "ONLY " } else { "" };
+        // T-SQL has no COLUMN keyword in ADD and states the nullability that the driver adds.
+        let add = if engine == Engine::SqlServer { "ADD" } else { "ADD COLUMN" };
+        let nullable = match engine {
+            Engine::Postgres => "",
+            Engine::Mysql => " NULL DEFAULT NULL",
+            Engine::SqlServer => " NULL",
+        };
         let witnesses = MigrationStep::valid_count(added.len()).then(|| (source_proof.witness(), target_proof.witness()));
         added
             .iter()
@@ -278,30 +286,41 @@ impl TablePair<'_> {
                     if proof.add_default.is_some() { Some(proof.signed_default(engine, column).ok_or(ManualReason::UnsupportedColumn)?) } else { None };
                 let (data_type, attributes) = match backfill_default {
                     Some(value) => (kind.sql_for(engine, &column.data_type), Cow::Owned(format!(" NOT NULL DEFAULT {value}"))),
-                    None => (nullable_type(engine, column, kind), Cow::Borrowed(if engine == Engine::Mysql { " NULL DEFAULT NULL" } else { "" })),
+                    None => (nullable_type(engine, column, kind), Cow::Borrowed(nullable)),
                 };
                 let data_type = data_type.ok_or(ManualReason::UnsupportedColumn)?;
                 let name = quote_identifier(engine, &column.name).ok_or(ManualReason::UnsupportedColumn)?;
+                let sql = format!("ALTER TABLE {only}{schema}.{table} {add} {name} {data_type}{attributes};");
+                let apply = witnesses
+                    .as_ref()
+                    .filter(|_| match engine {
+                        Engine::Postgres => true,
+                        Engine::Mysql => kind == AppendType::MysqlInteger && backfill_default.is_none(),
+                        Engine::SqlServer => backfill_default.is_none(),
+                    })
+                    .map(|(source_witness, target_witness)| MigrationStep {
+                        table: table_name.clone(),
+                        column: column.name.clone(),
+                        add_type: kind,
+                        data_type: if engine == Engine::Mysql { "int".to_owned() } else { column.data_type.clone() },
+                        add_default: backfill_default.map(|default| default.to_string()),
+                        source_witness: source_witness.clone(),
+                        target_witness: target_witness.clone(),
+                    })
+                    .filter(|step| match engine {
+                        Engine::Postgres => true,
+                        Engine::Mysql => step.sql(engine, &current.schema_name).is_some(),
+                        // The review compares the driver's statements with these byte for byte.
+                        Engine::SqlServer => step.sql(engine, &current.schema_name).as_ref() == Some(&sql),
+                    });
                 Ok(Statement {
                     table: table_name.clone(),
                     column: column.name.clone(),
                     index: None,
                     additional_indexes: Vec::new(),
                     backfill_default,
-                    sql: format!("ALTER TABLE {only}{schema}.{table} ADD COLUMN {name} {data_type}{attributes};"),
-                    apply: witnesses
-                        .as_ref()
-                        .filter(|_| engine == Engine::Postgres || (kind == AppendType::MysqlInteger && backfill_default.is_none()))
-                        .map(|(source_witness, target_witness)| MigrationStep {
-                            table: table_name.clone(),
-                            column: column.name.clone(),
-                            add_type: kind,
-                            data_type: if engine == Engine::Mysql { "int".to_owned() } else { column.data_type.clone() },
-                            add_default: backfill_default.map(|default| default.to_string()),
-                            source_witness: source_witness.clone(),
-                            target_witness: target_witness.clone(),
-                        })
-                        .filter(|step| engine == Engine::Postgres || step.sql(engine, &current.schema_name).is_some()),
+                    sql,
+                    apply,
                 })
             })
             .collect()
@@ -454,6 +473,10 @@ fn equal_append_facets(engine: Engine, source: &SchemaTable, target: &SchemaTabl
         }
         return source.facets.iter().filter(|(key, _)| !new_constraints.contains(*key)).eq(&target.facets);
     }
+    if engine == Engine::SqlServer {
+        // The driver adds no default constraint and compares every facet, the table definition included.
+        return added.iter().all(|proof| proof.add_default_constraint.is_none()) && source.facets == target.facets;
+    }
     // The MySQL SHOW CREATE TABLE hash includes appended columns. The separate
     // structure and declaration proofs still have to match.
     let non_definition = |(key, _): &(&String, &String)| key.as_str() != "object definition";
@@ -484,6 +507,13 @@ fn nullable_type(engine: Engine, column: &SchemaColumn, kind: AppendType) -> Opt
         return None;
     }
     let options = serde_json::from_str::<[Option<&str>; 3]>(&column.options).ok()?;
+    if engine == Engine::SqlServer {
+        // `[extra, computed, collation]`: a character column carries the collation it was declared with; the driver
+        // also requires it to be the target database's default, which only the target can tell.
+        let collated = matches!(kind, AppendType::SqlserverVarchar | AppendType::SqlserverNvarchar | AppendType::SqlserverChar | AppendType::SqlserverNchar);
+        let plain = column.default.is_none() && options[0] == Some("") && options[1] == Some("");
+        return if plain && options[2].is_some_and(|collation| collation.is_empty() != collated) { kind.sql_for(engine, &column.data_type) } else { None };
+    }
     if options[0] != Some("") || options[2].is_some() {
         return None;
     }
@@ -497,7 +527,9 @@ fn nullable_type(engine: Engine, column: &SchemaColumn, kind: AppendType) -> Opt
 }
 
 pub(super) fn quote_identifier(engine: Engine, name: &str) -> Option<String> {
-    if !engine.supports_full_workspace()
+    let sqlserver = engine == Engine::SqlServer;
+    if !(engine.supports_full_workspace() || sqlserver)
+        || sqlserver && !valid_sql_server_identifier(name)
         || name.is_empty()
         || name.chars().any(|character| {
             character.is_control()
@@ -508,9 +540,13 @@ pub(super) fn quote_identifier(engine: Engine, name: &str) -> Option<String> {
     {
         return None;
     }
-    let quote = if engine == Engine::Mysql { '`' } else { '"' };
-    let escaped = name.replace(quote, &quote.to_string().repeat(2));
-    Some(format!("{quote}{escaped}{quote}"))
+    let (open, close) = match engine {
+        Engine::Mysql => ('`', '`'),
+        Engine::SqlServer => ('[', ']'),
+        Engine::Postgres => ('"', '"'),
+    };
+    let escaped = name.replace(close, &close.to_string().repeat(2));
+    Some(format!("{open}{escaped}{close}"))
 }
 
 #[cfg(test)]
@@ -1023,5 +1059,166 @@ mod tests {
             assert!(plan.sql().is_empty(), "{pointer}");
             assert_eq!(plan.manual[0].reason, ManualReason::OtherChanges, "{pointer}");
         }
+    }
+
+    const COLLATION: &str = "SQL_Latin1_General_CP1_CI_AS";
+
+    /// A SQL Server table whose columns after `id` are `(name, type, tag, collation)`.
+    fn sqlserver_table(schema: &str, name: &str, added: &[(&str, &str, &str, &str)]) -> Value {
+        let mut columns = vec![json!({
+            "name":"id","type":"int","nullable":false,"default":null,"primary_key":1,"options":"[\"\",\"\",\"\"]"
+        })];
+        let mut proofs = vec![json!({"name":"id","declaration":"a".repeat(64)})];
+        for (column, data_type, tag, collation) in added {
+            columns.push(json!({
+                "name":column,"type":data_type,"nullable":true,"default":null,"primary_key":0,
+                "options":serde_json::to_string(&["", "", collation]).unwrap()
+            }));
+            proofs.push(json!({"name":column,"declaration":"b".repeat(64),"add_type":tag}));
+        }
+        json!({
+            "object":{"schema":schema,"name":name,"kind":"table"},
+            "columns":columns,"foreign_keys":[],
+            "facets":{"index primary key":"e".repeat(64),"object definition":"c".repeat(64)},
+            "migration_append":{"structure":"d".repeat(64),"columns":proofs}
+        })
+    }
+
+    fn sqlserver_snapshot(schema: &str, tables: Vec<Value>) -> SchemaSnapshot {
+        serde_json::from_value(json!({
+            "engine":"sqlserver","schema_name":schema,"namespaces":[schema],"scope_complete":true,"tables":tables
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn sqlserver_migration_preview_brackets_names_and_adds_nullable_columns_as_the_driver_does() {
+        let added = [
+            ("note", "nvarchar(40)", "sqlserver_nvarchar", COLLATION),
+            ("amount", "decimal(10,2)", "sqlserver_decimal", ""),
+            ("paid]at", "datetime2(3)", "sqlserver_datetime2", ""),
+            ("fee", "money", "sqlserver_money", ""),
+        ];
+        let first = [("tag", "varbinary(max)", "sqlserver_varbinary", "")];
+        let desired = sqlserver_snapshot(
+            "src",
+            vec![sqlserver_table("src", "or]ders", &added), sqlserver_table("src", "Audit", &first), sqlserver_table("src", "same", &[])],
+        );
+        let current = sqlserver_snapshot(
+            "dst]x",
+            vec![sqlserver_table("dst]x", "or]ders", &[]), sqlserver_table("dst]x", "Audit", &[]), sqlserver_table("dst]x", "same", &[])],
+        );
+
+        let plan = preview(&desired, &current).unwrap();
+        assert!(plan.manual.is_empty(), "{:?}", plan.manual);
+        let expected = [
+            "ALTER TABLE [dst]]x].[Audit] ADD [tag] varbinary(max) NULL;",
+            "ALTER TABLE [dst]]x].[or]]ders] ADD [note] nvarchar(40) NULL;",
+            "ALTER TABLE [dst]]x].[or]]ders] ADD [amount] decimal(10,2) NULL;",
+            "ALTER TABLE [dst]]x].[or]]ders] ADD [paid]]at] datetime2(3) NULL;",
+            "ALTER TABLE [dst]]x].[or]]ders] ADD [fee] money NULL;",
+        ];
+        assert_eq!(plan.sql(), expected.join("\n"), "no transaction wrapper: the driver runs the statements in its own");
+        let [steps]: [Vec<MigrationStep>; 1] = plan.apply_groups().unwrap().try_into().unwrap();
+        assert_eq!(steps.iter().map(|step| step.sql(Engine::SqlServer, "dst]x").unwrap()).collect::<Vec<_>>(), expected);
+        assert_eq!(
+            steps.iter().map(|step| (step.table.as_str(), step.data_type.as_str())).collect::<Vec<_>>()[..2],
+            [("Audit", "varbinary(max)"), ("or]ders", "nvarchar(40)")]
+        );
+        assert!(steps.iter().all(|step| step.add_default.is_none()));
+        let wire = serde_json::to_value(&steps[1]).unwrap();
+        assert_eq!((&wire["add_type"], &wire["data_type"]), (&json!("sqlserver_nvarchar"), &json!("nvarchar(40)")));
+        assert!(wire.get("add_default").is_none());
+        // Only the selected tables are reviewed, still as one transaction.
+        let [audit]: [Vec<MigrationStep>; 1] = plan.apply_groups_for(&|statement| statement.table == "Audit").unwrap().try_into().unwrap();
+        assert_eq!(audit.len(), 1);
+
+        // SQL Server names are up to 128 UTF-16 units, not 63 bytes.
+        let long = "ş".repeat(128);
+        let named = |name: &str| {
+            let desired = sqlserver_snapshot("src", vec![sqlserver_table("src", name, &added[1..2])]);
+            preview(&desired, &sqlserver_snapshot("dst", vec![sqlserver_table("dst", name, &[])])).unwrap()
+        };
+        let plan = named(&long);
+        assert_eq!(plan.statements[0].sql, format!("ALTER TABLE [dst].[{long}] ADD [amount] decimal(10,2) NULL;"));
+        assert!(plan.apply_groups().is_some());
+        let plan = named(&format!("{long}x"));
+        assert!(plan.statements.is_empty());
+        assert_eq!(plan.manual[0].reason, ManualReason::UnsupportedColumn);
+    }
+
+    #[test]
+    fn sqlserver_migration_preview_requires_plain_nullable_columns_and_equal_facets() {
+        let current = sqlserver_snapshot("dst", vec![sqlserver_table("dst", "items", &[])]);
+        let good =
+            sqlserver_table("src", "items", &[("note", "nvarchar(40)", "sqlserver_nvarchar", COLLATION), ("tag", "varbinary(16)", "sqlserver_varbinary", "")]);
+        assert_eq!(preview(&sqlserver_snapshot("src", vec![good.clone()]), &current).unwrap().statements.len(), 2);
+        let options = |extra: &str, computed: &str, collation: Option<&str>| json!(serde_json::to_string(&json!([extra, computed, collation])).unwrap());
+
+        let cases = [
+            ("/columns/1/options", options("", "", Some("")), ManualReason::UnsupportedColumn),
+            ("/columns/1/options", options("", "", None), ManualReason::UnsupportedColumn),
+            ("/columns/2/options", options("", "", Some(COLLATION)), ManualReason::UnsupportedColumn),
+            ("/columns/1/options", options("IDENTITY(1,1)", "", Some(COLLATION)), ManualReason::UnsupportedColumn),
+            ("/columns/1/options", options("SPARSE", "", Some(COLLATION)), ManualReason::UnsupportedColumn),
+            ("/columns/2/options", options("", "([id]+(1))", Some("")), ManualReason::UnsupportedColumn),
+            ("/columns/2/default", json!("((0))"), ManualReason::UnsupportedColumn),
+            ("/columns/2/nullable", json!(false), ManualReason::UnsupportedColumn),
+            ("/columns/2/primary_key", json!(2), ManualReason::UnsupportedColumn),
+            ("/columns/1/type", json!("nvarchar(040)"), ManualReason::UnsupportedColumn),
+            ("/migration_append/columns/2/add_type", json!("pg_bytea"), ManualReason::UnsupportedColumn),
+            ("/migration_append/columns/2/add_default", json!("0"), ManualReason::UnsupportedColumn),
+            ("/migration_append/columns/2/add_default_constraint", json!("default [tag]"), ManualReason::OtherChanges),
+            ("/migration_append/structure", json!("f".repeat(64)), ManualReason::OtherChanges),
+            ("/facets/object definition", json!("f".repeat(64)), ManualReason::OtherChanges),
+            ("/facets/index primary key", json!("f".repeat(64)), ManualReason::OtherChanges),
+        ];
+        for (pointer, replacement, expected) in cases {
+            let mut source = good.clone();
+            // Set the field whether or not the proof already has it.
+            let (parent, field) = pointer.rsplit_once('/').unwrap();
+            source.pointer_mut(parent).unwrap_or_else(|| panic!("{pointer}"))[field] = replacement;
+            let plan = preview(&sqlserver_snapshot("src", vec![source]), &current).unwrap();
+            assert_eq!(plan.manual[0].reason, expected, "{pointer}");
+            assert!(plan.statements.is_empty(), "{pointer}");
+        }
+        // A default constraint the source adds with its column is another facet, unlike in PostgreSQL.
+        let mut constrained = good;
+        constrained["facets"]["constraint default [tag]"] = json!("f".repeat(64));
+        let plan = preview(&sqlserver_snapshot("src", vec![constrained]), &current).unwrap();
+        assert_eq!(plan.manual[0].reason, ManualReason::OtherChanges);
+    }
+
+    #[test]
+    fn sqlserver_migration_preview_adds_the_captured_columns_to_a_truncated_target() {
+        let desired: SchemaSnapshot = serde_json::from_str(include_str!("testdata/sqlserver_schema_snapshot.json")).unwrap();
+        let mut target: Value = serde_json::from_str(include_str!("testdata/sqlserver_schema_snapshot.json")).unwrap();
+        target["schema_name"] = json!("mdst");
+        for table in target["tables"].as_array_mut().unwrap() {
+            table["object"]["schema"] = json!("mdst");
+            for key in table["foreign_keys"].as_array_mut().unwrap() {
+                if key["target_schema"] == "msrc" {
+                    key["target_schema"] = json!("mdst");
+                }
+            }
+            if table["object"]["name"] == "orders" {
+                table["columns"].as_array_mut().unwrap().truncate(2);
+                table["migration_append"]["columns"].as_array_mut().unwrap().truncate(2);
+            }
+        }
+        let current: SchemaSnapshot = serde_json::from_value(target).unwrap();
+
+        let plan = preview(&desired, &current).unwrap();
+        assert!(plan.manual.is_empty(), "{:?}", plan.manual);
+        let expected = [
+            "ALTER TABLE [mdst].[orders] ADD [note] nvarchar(40) NULL;",
+            "ALTER TABLE [mdst].[orders] ADD [amount] decimal(10,2) NULL;",
+            "ALTER TABLE [mdst].[orders] ADD [at] datetime2(3) NULL;",
+            "ALTER TABLE [mdst].[orders] ADD [tag] varbinary(16) NULL;",
+        ];
+        assert_eq!(plan.sql(), expected.join("\n"));
+        let [steps]: [Vec<MigrationStep>; 1] = plan.apply_groups().unwrap().try_into().unwrap();
+        assert_eq!(steps.iter().map(|step| step.sql(Engine::SqlServer, "mdst").unwrap()).collect::<Vec<_>>(), expected);
+        assert!(steps.windows(2).all(|pair| pair[0].source_witness == pair[1].source_witness && pair[0].target_witness == pair[1].target_witness));
     }
 }

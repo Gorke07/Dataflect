@@ -956,13 +956,7 @@ fn render_migration_preview(prepared: Option<&PreparedMigration>, p: &Palette) -
     let database_behavior = match preview.engine {
         Engine::Postgres => t("The PostgreSQL script wraps all planned changes in one transaction."),
         Engine::Mysql => t("Each statement can commit independently in MySQL and MariaDB."),
-        Engine::SqlServer => {
-            return panel.child(report_note(
-                "postgres-migration-unavailable",
-                t("Migrations are not available for SQL Server yet. The comparison shows every difference.").into(),
-                p,
-            ));
-        }
+        Engine::SqlServer => t("Applying runs all planned SQL Server changes in one transaction."),
     };
     panel
         .child(report_note("postgres-migration-direction", t("Review the changes before running this SQL on the target connection.").into(), p))
@@ -1117,6 +1111,10 @@ mod schema_apply_tests;
 #[cfg(test)]
 #[path = "workbench_database_mysql_schema_apply_tests.rs"]
 mod mysql_schema_apply_tests;
+
+#[cfg(all(test, unix))]
+#[path = "workbench_database_sqlserver_schema_apply_tests.rs"]
+mod sqlserver_schema_apply_tests;
 
 #[cfg(test)]
 mod tests {

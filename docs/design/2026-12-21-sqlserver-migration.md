@@ -13,7 +13,7 @@ Yol planının 1. adımının ikinci parçası. PostgreSQL ve MySQL'deki migrati
    - `schema_compare_model.rs`, `schema_apply.rs`, `schema_migration_preview.rs`;
    - `postgres.rs` (varsayılan şema SQL Server için `dbo` olmalı).
 3. **Sürücüde migration:** append kanıtı ve `native-migration-review/apply`. Yalnız nullable, varsayılansız sütunlar ekleniyor: `ALTER TABLE … ADD … NULL`, SQL Server'da yalnız meta veri değişikliği. Yazma izni SQL yazmadakiyle aynı sıkılıkta (`policy::sqlserver_row_write`).
-4. **Uygulamada migration önizlemesi ve uygulama.**
+4. **Uygulamada migration önizlemesi ve uygulama.** Bitti.
 
 ## Anlık görüntü (1. aşama)
 
@@ -113,6 +113,26 @@ Sürüm etiketi `dataflect-sqlserver-migration-v1`.
 Kilit testi, öteki oturumun kilidi aldığını `sys.dm_tran_locks` üzerinden bekliyor. Sabit bir bekleme süresine dayanmıyor.
 
 Uygulama, anlık görüntüdeki `sqlserver_*` etiketlerini tanıyor ve türü katalog yazımından yeniden kuruyor. Uygulamada migration önizlemesi ve uygulama düğmesi 4. aşamada gelecek.
+
+## Uygulamada migration (4. aşama)
+
+Karşılaştırma ekranı SQL Server için de migration önizlemesi, inceleme ve uygulama sunuyor.
+
+- **Önizleme:** sürücünün ifadeleriyle bayt bayt aynı SQL'i üretiyor: `ALTER TABLE [şema].[tablo] ADD [sütun] <tür> NULL;`. Adlardaki `]` ikileniyor. İnceleme yanıtındaki ifadeler önizlemeyle karşılaştırılıyor, eşleşmezse inceleme reddediliyor.
+- **Hangi sütunlar eklenebiliyor:** sürücüyle aynı kural. Sütun nullable olmalı; varsayılanı, identity'si ve hesaplaması olmamalı. Collation yalnız karakter türlerinde dolu olmalı. Kaynak ile hedef tablonun facet'leri tamamen eşit olmalı. Collation'ın hedef veritabanının varsayılanıyla aynı olup olmadığını uygulama bilemiyor; bunu sürücü denetliyor.
+- **Yazma izni:** önizleme, inceleme ve uygulama, SQL Server için SQL yazmadaki gibi yönetilen makine politikasının tam kuralını istiyor (`allows_sql_write`, `sql_write_profile`).
+- **Uygulama:** tek bir transaction ve tek bir sonuç, PostgreSQL'deki gibi.
+- **Hata mesajları:** izin hatası, gereken izinleri (`ALTER`, `VIEW ANY DEFINITION`, `VIEW DEFINITION`) sayıyor. Tetikleyici hatası, veritabanı ya da sunucu DDL tetikleyicilerini anıyor.
+
+**Kapı düzeltmesi.** Uygulamanın, sürücüyü başlatmadan önce her SQL Server isteğine uyguladığı kapı (`validate_wire`) şema adı, migration ya da SQL yazma taşıyan istekleri reddediyordu. Bu yüzden 2. aşamanın diyagramı ve karşılaştırması da, `a311d9e`'deki SQL yazma da uygulamadan sürücüye hiç ulaşmıyordu. Testler bunu yakalamamıştı, çünkü istekleri kuruyor ama kapıdan geçirmiyorlardı. Artık kapı şunları kabul ediyor:
+
+- tek, geçerli bir şema adıyla anlık görüntü;
+- salt okunur bağlantıdan inceleme, yazılabilir bağlantıdan uygulama (migration ve SQL yazma için);
+- yalnız doğrudan bağlantılar.
+
+Testler bu istekleri kapıdan da geçiriyor.
+
+**Testler:** önizleme ve istek birim testleri; driver'dan alınmış gerçek SQL Server anlık görüntüsüyle önizleme; ayrı bir süreçte sahte sürücüyle çalışan uçtan uca arayüz testi (diyagram, karşılaştırma, önizleme, inceleme, uygulama, yeniden karşılaştırma). Gerçek bir SQL Server'a karşı arayüz akışı ve gerçek pencere denenmedi.
 
 ## TDS okuyucusunda düzeltme
 
