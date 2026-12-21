@@ -80,3 +80,8 @@ Yerel, yetkisiz iki `sshd` ile (`UsePAM yes` ve `UsePAM no`), her zaman yanlış
 
 - 2. aşamadaki uzun süreli ana bağlantı kabul edilebilir mi? "Bağlantı kapalıyken hiç `ssh` kalmaz" kuralı korunuyor, ama bağlantı açıkken aynı kullanıcının süreçleri soketi kullanabilir. Oturum ne zaman kapanmalı: yalnız bağlantı ya da uygulama kapanınca mı, yoksa bir boşta kalma süresinden sonra da mı (örneğin 30 dakika; sonra yeni OTP gerekir)? Kabul edilmezse 2FA her işlemde yeni kod ister, bu da pratikte kullanılamaz.
 - Ajanda olmayan şifreli özel anahtarların parolası da aynı yolla sorulsun mu? Bugün bu anahtarlar `BatchMode` yüzünden çalışmıyor. Bu tasarımda istem reddediliyor.
+
+## Kullanıcı kararları (2026-12-22)
+
+- **Ana bağlantı:** 2FA'lı sunucularda ana bağlantı (ControlMaster) açık tutuluyor ve yalnız bağlantı ya da uygulama kapanınca kapanıyor; boşta kalma süresiyle kapanmıyor. Bu süre boyunca aynı kullanıcıyla çalışan başka bir sürecin bağlantıyı giriş yapmadan kullanabileceği kabul edildi; soket özel klasörde kalıyor.
+- **Anahtar parolası:** agent'a yüklü olmayan şifreli anahtarların parolası uygulamada sorulmuyor, reddedilmeye devam ediyor. Kullanıcı anahtarı kendi ssh-agent'ına eklemeli.
