@@ -106,6 +106,26 @@ pub(in super::super) enum AppendType {
     MysqlDecimal,
     MysqlDatetime,
     MysqlTimestamp,
+    SqlserverTinyint,
+    SqlserverSmallint,
+    SqlserverInt,
+    SqlserverBigint,
+    SqlserverBit,
+    SqlserverFloat,
+    SqlserverReal,
+    SqlserverDate,
+    SqlserverUniqueidentifier,
+    SqlserverDecimal,
+    SqlserverNumeric,
+    SqlserverTime,
+    SqlserverDatetime2,
+    SqlserverDatetimeoffset,
+    SqlserverVarchar,
+    SqlserverNvarchar,
+    SqlserverChar,
+    SqlserverNchar,
+    SqlserverVarbinary,
+    SqlserverBinary,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -491,6 +511,26 @@ impl AppendType {
             (Engine::Mysql, MysqlDecimal) => return decimal_sql(data_type, "decimal", "DECIMAL", 65, 30),
             (Engine::Mysql, MysqlDatetime) => return time_sql(data_type, "datetime", "", "DATETIME", 1),
             (Engine::Mysql, MysqlTimestamp) => return time_sql(data_type, "timestamp", "", "TIMESTAMP", 1),
+            (Engine::SqlServer, SqlserverTinyint) => ("tinyint", None, "tinyint"),
+            (Engine::SqlServer, SqlserverSmallint) => ("smallint", None, "smallint"),
+            (Engine::SqlServer, SqlserverInt) => ("int", None, "int"),
+            (Engine::SqlServer, SqlserverBigint) => ("bigint", None, "bigint"),
+            (Engine::SqlServer, SqlserverBit) => ("bit", None, "bit"),
+            (Engine::SqlServer, SqlserverFloat) => ("float", None, "float"),
+            (Engine::SqlServer, SqlserverReal) => ("real", None, "real"),
+            (Engine::SqlServer, SqlserverDate) => ("date", None, "date"),
+            (Engine::SqlServer, SqlserverUniqueidentifier) => ("uniqueidentifier", None, "uniqueidentifier"),
+            (Engine::SqlServer, SqlserverDecimal) => return decimal_sql(data_type, "decimal", "decimal", 38, 38),
+            (Engine::SqlServer, SqlserverNumeric) => return decimal_sql(data_type, "numeric", "numeric", 38, 38),
+            (Engine::SqlServer, SqlserverTime) => return sized_sql(data_type, "time", 0, 7, false),
+            (Engine::SqlServer, SqlserverDatetime2) => return sized_sql(data_type, "datetime2", 0, 7, false),
+            (Engine::SqlServer, SqlserverDatetimeoffset) => return sized_sql(data_type, "datetimeoffset", 0, 7, false),
+            (Engine::SqlServer, SqlserverVarchar) => return sized_sql(data_type, "varchar", 1, 8000, true),
+            (Engine::SqlServer, SqlserverNvarchar) => return sized_sql(data_type, "nvarchar", 1, 4000, true),
+            (Engine::SqlServer, SqlserverChar) => return sized_sql(data_type, "char", 1, 8000, false),
+            (Engine::SqlServer, SqlserverNchar) => return sized_sql(data_type, "nchar", 1, 4000, false),
+            (Engine::SqlServer, SqlserverVarbinary) => return sized_sql(data_type, "varbinary", 1, 8000, true),
+            (Engine::SqlServer, SqlserverBinary) => return sized_sql(data_type, "binary", 1, 8000, false),
             _ => return None,
         };
         (data_type == catalog || alternate == Some(data_type)).then_some(Cow::Borrowed(sql))
@@ -512,6 +552,16 @@ fn time_sql(data_type: &str, catalog: &str, suffix: &str, sql: &'static str, min
     }
     let precision = canonical_uint(type_spec(spelling, catalog)?, min_precision, 6)?;
     Some(Cow::Owned(format!("{sql}({precision})")))
+}
+
+/// A SQL Server type with one size, as the catalog spells it: `name(size)`, or `name(max)` where `max` is allowed.
+fn sized_sql(data_type: &str, catalog: &str, min: u16, max: u16, allows_max: bool) -> Option<Cow<'static, str>> {
+    let spec = type_spec(data_type, catalog)?;
+    if allows_max && spec == "max" {
+        return Some(Cow::Owned(format!("{catalog}(max)")));
+    }
+    let size = canonical_uint(spec, min, max)?;
+    Some(Cow::Owned(format!("{catalog}({size})")))
 }
 
 fn type_spec<'a>(data_type: &'a str, catalog: &str) -> Option<&'a str> {
@@ -713,6 +763,75 @@ mod tests {
             proof[key] = serde_json::Value::Null;
             assert!(serde_json::from_value::<AppendColumn>(proof).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn sql_server_append_types_follow_the_catalog_spelling() {
+        use AppendType::*;
+
+        for (kind, declaration, expected) in [
+            (SqlserverInt, "int", "int"),
+            (SqlserverUniqueidentifier, "uniqueidentifier", "uniqueidentifier"),
+            (SqlserverDecimal, "decimal(38,38)", "decimal(38,38)"),
+            (SqlserverDatetime2, "datetime2(0)", "datetime2(0)"),
+            (SqlserverDatetimeoffset, "datetimeoffset(7)", "datetimeoffset(7)"),
+            (SqlserverNvarchar, "nvarchar(max)", "nvarchar(max)"),
+            (SqlserverNvarchar, "nvarchar(4000)", "nvarchar(4000)"),
+            (SqlserverVarbinary, "varbinary(8000)", "varbinary(8000)"),
+            (SqlserverChar, "char(1)", "char(1)"),
+        ] {
+            assert_eq!(kind.sql_for(Engine::SqlServer, declaration).as_deref(), Some(expected), "{declaration}");
+        }
+        for (engine, kind, declaration) in [
+            (Engine::SqlServer, SqlserverInt, "bigint"),
+            (Engine::SqlServer, SqlserverDecimal, "decimal(39,0)"),
+            (Engine::SqlServer, SqlserverDatetime2, "datetime2(8)"),
+            (Engine::SqlServer, SqlserverDatetime2, "datetime2"),
+            (Engine::SqlServer, SqlserverNvarchar, "nvarchar(4001)"),
+            (Engine::SqlServer, SqlserverNchar, "nchar(max)"),
+            (Engine::SqlServer, SqlserverVarchar, "varchar(0)"),
+            (Engine::SqlServer, SqlserverVarchar, "varchar(08)"),
+            (Engine::SqlServer, MysqlInteger, "int"),
+            (Engine::Postgres, SqlserverInt, "int"),
+        ] {
+            assert!(kind.sql_for(engine, declaration).is_none(), "{declaration}");
+        }
+
+        let mut value = snapshot();
+        value["engine"] = json!("sqlserver");
+        value["tables"][0]["columns"][0]["type"] = json!("nvarchar(40)");
+        value["tables"][0]["migration_append"] = json!({"structure": "a".repeat(64), "columns": value["tables"][0]["columns"].as_array().unwrap().iter()
+            .enumerate().map(|(index, column)| json!({"name": column["name"], "declaration": "b".repeat(64),
+                "add_type": if index == 0 { json!("sqlserver_nvarchar") } else { serde_json::Value::Null }})).collect::<Vec<_>>()});
+        for column in value["tables"][0]["migration_append"]["columns"].as_array_mut().unwrap() {
+            if column["add_type"].is_null() {
+                column.as_object_mut().unwrap().remove("add_type");
+            }
+        }
+        let snapshot = serde_json::from_value::<SchemaSnapshot>(value).unwrap();
+        assert!(snapshot.valid_for(Engine::SqlServer, "App.Schema"));
+    }
+
+    #[test]
+    fn a_driver_snapshot_from_sql_server_2022_is_read_with_its_append_proofs() {
+        // Captured from the driver's live SQL Server test (`DATAFLECT_SQLSERVER_SNAPSHOT_OUT`).
+        let snapshot: SchemaSnapshot = serde_json::from_str(include_str!("testdata/sqlserver_schema_snapshot.json")).unwrap();
+        assert!(snapshot.valid_for(Engine::SqlServer, "msrc"));
+        assert!(snapshot.is_complete());
+        let table = |name: &str| snapshot.tables.iter().find(|table| table.object.name == name).unwrap();
+        let orders = table("orders").migration_append.as_ref().unwrap();
+        let kinds: Vec<_> = orders.columns.iter().map(|column| column.add_type).collect();
+        use AppendType::*;
+        assert_eq!(kinds, [None, Some(SqlserverNvarchar), Some(SqlserverNvarchar), Some(SqlserverDecimal), Some(SqlserverDatetime2), Some(SqlserverVarbinary)]);
+        let sql: Vec<_> = orders
+            .columns
+            .iter()
+            .zip(&table("orders").columns)
+            .filter_map(|(proof, column)| proof.add_type?.sql_for(Engine::SqlServer, &column.data_type))
+            .collect();
+        assert_eq!(sql, ["nvarchar(20)", "nvarchar(40)", "decimal(10,2)", "datetime2(3)", "varbinary(16)"]);
+        // A system-versioned table and its history have no proof.
+        assert!(table("timed").migration_append.is_none() && table("timed_history").migration_append.is_none());
     }
 
     #[test]

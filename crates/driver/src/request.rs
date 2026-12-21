@@ -238,7 +238,7 @@ impl Request {
             // A migration between two PostgreSQL or two MySQL connections, with no other field: Go refuses any other
             // field.
             "native-migration-review" | "native-migration-apply" => {
-                matches!(self.source.engine.as_str(), "postgres" | "mysql")
+                (matches!(self.source.engine.as_str(), "postgres" | "mysql") || crate::sqlserver::valid_direct_source(&self.source))
                     && self.source.direct_tls()
                     && self.native_migration.as_ref().is_some_and(crate::migration::Input::covered)
                     && self.object.is_none()

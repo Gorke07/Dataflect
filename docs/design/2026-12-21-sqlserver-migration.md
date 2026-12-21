@@ -12,7 +12,7 @@ Yol planının 1. adımının ikinci parçası. PostgreSQL ve MySQL'deki migrati
    - `schema_compare.rs` (1311. satırda `panic!`);
    - `schema_compare_model.rs`, `schema_apply.rs`, `schema_migration_preview.rs`;
    - `postgres.rs` (varsayılan şema SQL Server için `dbo` olmalı).
-3. **Sürücüde migration:** append kanıtı ve `native-migration-review/apply`. İlk sürümde yalnız nullable, varsayılansız sütunlar eklenecek: `ALTER TABLE … ADD … NULL`, SQL Server'da yalnız meta veri değişikliği. Yazma izni SQL yazmadakiyle aynı sıkılıkta olacak (`policy::sqlserver_row_write`).
+3. **Sürücüde migration:** append kanıtı ve `native-migration-review/apply`. Yalnız nullable, varsayılansız sütunlar ekleniyor: `ALTER TABLE … ADD … NULL`, SQL Server'da yalnız meta veri değişikliği. Yazma izni SQL yazmadakiyle aynı sıkılıkta (`policy::sqlserver_row_write`).
 4. **Uygulamada migration önizlemesi ve uygulama.**
 
 ## Anlık görüntü (1. aşama)
@@ -45,6 +45,54 @@ Uygulama artık SQL Server bağlantısında şema anlık görüntüsü istiyor (
 Karşılaştırma bütün farkları gösteriyor. Migration önizlemesi ise SQL Server için "henüz yok" notunu gösteriyor. Önizleme her değişikliği elle yapılacak iş (`OtherChanges`) olarak sınıflandırıyor, hiçbir SQL üretmiyor.
 
 Arayüz akışı, yani diyagramın açılıp karşılaştırmanın çalışması, testle denenmedi. Test edilenler, SQL Server anlık görüntüsünün yalnız kendi motoru için kabul edilmesi ve uygulamanın bütün testleri.
+
+## Sürücüde migration (3. aşama)
+
+Kaynak tablonun hedeften sonra gelen nullable sütunları hedef tabloya ekleniyor. Bunu yalnız iki anlık görüntü başka hiçbir farkın olmadığını kanıtlarsa yapıyor. Her sütun için tek bir `ALTER TABLE [şema].[tablo] ADD [sütun] <tür> NULL;` çalışıyor.
+
+**Append kanıtı.** Anlık görüntü her tabloya bir `migration_append` ekliyor:
+
+- `structure`: tablonun bütün facet haritasının özeti.
+- Her sütunun `declaration`'ı: anlık görüntüdeki alanlar artı ANSI_PADDING, FILESTREAM, XML şeması, column set, graph türü ve takma tür bilgisi.
+- `add_type`: yalnız varsayılansız, identity'siz, hesaplanmamış, seçeneksiz, yerleşik türdeki nullable sütunlarda dolu. Etiketler `sqlserver_int`, `sqlserver_decimal`, `sqlserver_nvarchar` gibi. Desteklenen türler: tamsayılar, `bit`, `float`, `real`, `date`, `uniqueidentifier`, `decimal`/`numeric`, `time`/`datetime2`/`datetimeoffset` ve karakter ile ikili türler (`max` dahil). Karakter ve ikili sütunlar ANSI_PADDING ON ile bildirilmiş olmalı.
+
+Şu tablolarda kanıt yok, çünkü sütun eklemek tablonun ötesine uzanıyor:
+
+- temporal tablolar (geçmiş tablosu da değişir);
+- bellek içi ve ledger tablolar;
+- çoğaltılan ya da yayımlanan tablolar ve CDC ile izlenen tablolar;
+- graph, FileTable ve dış tablolar.
+
+**İzin ve kilit.**
+
+- Migration, SQL yazmadaki gibi yalnız yönetilen makine politikasının tam bir kuralıyla izinli (`policy::sqlserver_row_write`). Politika bağlanmadan önce, ilk ifadeden önce ve commit'ten önce okunuyor.
+- Etkin bir veritabanı ya da sunucu DDL tetikleyicisi varsa migration `event_triggers` ile duruyor. Bu kontrol her ifadeden önce yineleniyor. Logon tetikleyicileri DDL'de çalışmadığı için sayılmıyor.
+- Sunucu tetikleyicileri yalnız `VIEW ANY DEFINITION` izniyle görünüyor. Bu izin yoksa, yani tetikleyici olmadığı kanıtlanamıyorsa, migration `requires_review_privileges` ile duruyor.
+- Uygulama serializable bir transaction açıyor ve her tabloyu `TABLOCKX,HOLDLOCK` ile kilitliyor. Kilit 2 saniyede alınamazsa sonuç `lock_unavailable`.
+- Hedefin anlık görüntüsü kilitten sonra aynı oturumda alınıyor. İfadeler çalıştıktan sonra hedef tablolar kaynakla birebir eşleşmeli. Tablo kimlikleri (`object_id` ve oluşturulma zamanı) ve veritabanı kimliği (broker GUID) de değişmemiş olmalı. Hiçbiri tutmazsa sonuç `stale` ve transaction geri alınıyor.
+
+**Collation.** Eklenen karakter sütunu hedef veritabanının varsayılan collation'ını alıyor. Bu yüzden kaynak sütunun collation'ı hedef veritabanının varsayılanı değilse plan `unsupported_plan` ile reddediliyor. Collation adı ifadeye eklenmiyor.
+
+**Özet.** Özet şunlara bağlı:
+
+- iki bağlantı ve iki şema;
+- ortam, adımlar ve ifadeler;
+- hedef veritabanının kimliği ve tablo kimlikleri.
+
+Sürüm etiketi `dataflect-sqlserver-migration-v1`.
+
+**Testler.** Canlı test SQL Server 2022'de şunları sınıyor:
+
+- politikasız istek bağlanmadan reddediliyor;
+- `VIEW ANY DEFINITION` yokken `requires_review_privileges` dönüyor;
+- dört sütunun eklenmesi: inceleme, yanlış özetle `stale`, uygulama, hedefin kaynakla eşleşmesi, aynı özetle ikinci uygulamada `stale`;
+- incelemeden sonra hedefe dizin eklenince `stale`, sütun eklenmiyor;
+- veritabanı DDL tetikleyicisi varken inceleme de uygulama da `event_triggers` veriyor;
+- başka bir oturum tabloyu kilitlerken `lock_unavailable` dönüyor ve sütun eklenmiyor; kilit kalkınca aynı özetle uygulama başarılı;
+- farklı collation'lı sütunda `unsupported_plan`;
+- temporal tabloda `unsupported_plan`.
+
+Uygulama, anlık görüntüdeki `sqlserver_*` etiketlerini tanıyor ve türü katalog yazımından yeniden kuruyor. Uygulamada migration önizlemesi ve uygulama düğmesi 4. aşamada gelecek.
 
 ## TDS okuyucusunda düzeltme
 

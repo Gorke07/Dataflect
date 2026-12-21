@@ -46,6 +46,7 @@ mod sql_write;
 mod sqlserver;
 mod sqlserver_edit;
 mod sqlserver_export;
+mod sqlserver_migration;
 mod sqlserver_schema;
 mod sqlserver_select;
 mod sqlserver_sql_write;

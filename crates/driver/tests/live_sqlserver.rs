@@ -451,6 +451,191 @@ fn sqlserver_reads_match_the_go_driver() {
     sql_writes_need_the_machine_policy(&server);
     #[cfg(feature = "test-machine-policy")]
     sql_writes_apply(&server);
+    server.exec("app", "CREATE SCHEMA msrc;");
+    server.exec("app", "CREATE SCHEMA mdst;");
+    server.exec("app", MIGRATION_FIXTURE);
+    migrations_need_the_machine_policy(&server);
+    #[cfg(feature = "test-machine-policy")]
+    migrations_apply(&server);
+}
+
+const MIGRATION_FIXTURE: &str = "
+SET QUOTED_IDENTIFIER ON;
+CREATE TABLE msrc.orders (id int NOT NULL CONSTRAINT orders_pk PRIMARY KEY, name nvarchar(20) NULL, note nvarchar(40) NULL,
+  amount decimal(10,2) NULL, at datetime2(3) NULL, tag varbinary(16) NULL);
+CREATE TABLE mdst.orders (id int NOT NULL CONSTRAINT orders_pk PRIMARY KEY, name nvarchar(20) NULL);
+INSERT INTO mdst.orders (id, name) VALUES (1, N'bir');
+CREATE TABLE msrc.moved (id int NOT NULL CONSTRAINT moved_pk PRIMARY KEY, extra int NULL);
+CREATE TABLE mdst.moved (id int NOT NULL CONSTRAINT moved_pk PRIMARY KEY);
+CREATE TABLE msrc.locked (id int NOT NULL CONSTRAINT locked_pk PRIMARY KEY, extra int NULL);
+CREATE TABLE mdst.locked (id int NOT NULL CONSTRAINT locked_pk PRIMARY KEY);
+CREATE TABLE msrc.binary_names (id int NOT NULL CONSTRAINT binary_names_pk PRIMARY KEY, code nvarchar(10) COLLATE Latin1_General_BIN2 NULL);
+CREATE TABLE mdst.binary_names (id int NOT NULL CONSTRAINT binary_names_pk PRIMARY KEY);
+CREATE TABLE msrc.timed (id int NOT NULL CONSTRAINT timed_pk PRIMARY KEY, valid_from datetime2 GENERATED ALWAYS AS ROW START NOT NULL,
+  valid_to datetime2 GENERATED ALWAYS AS ROW END NOT NULL, PERIOD FOR SYSTEM_TIME (valid_from, valid_to), extra int NULL)
+  WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = msrc.timed_history));
+CREATE TABLE mdst.timed (id int NOT NULL CONSTRAINT timed_pk PRIMARY KEY, valid_from datetime2 GENERATED ALWAYS AS ROW START NOT NULL,
+  valid_to datetime2 GENERATED ALWAYS AS ROW END NOT NULL, PERIOD FOR SYSTEM_TIME (valid_from, valid_to))
+  WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = mdst.timed_history));
+GRANT SELECT ON SCHEMA::msrc TO app;
+GRANT SELECT, ALTER ON SCHEMA::mdst TO app;
+";
+
+const MIGRATION_REVIEW: &str = "native-migration-review";
+const MIGRATION_APPLY: &str = "native-migration-apply";
+
+/// A migration from `msrc` to `mdst` of the app database, read-only for a review and writable for an apply.
+fn migration_request(operation: &str, port: u16, ca: &str, steps: &[serde_json::Value], digest: Option<&str>) -> Vec<u8> {
+    request(operation, port, ca, |value| {
+        value["source"]["read_only"] = (operation == MIGRATION_REVIEW).into();
+        let source = value["source"].clone();
+        let mut input = serde_json::json!({"source_schema": "msrc", "target_schema": "mdst", "environment": "staging", "steps": steps});
+        input["source"] = source;
+        input["source"]["read_only"] = true.into();
+        if let Some(digest) = digest {
+            input["digest"] = digest.into();
+        }
+        value["native_migration"] = input;
+    })
+}
+
+/// The witness of an append proof, as the app computes it.
+fn append_witness(proof: &serde_json::Value) -> String {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"codeyard-native-migration-append-v1");
+    hash.update(proof["structure"].as_str().unwrap().as_bytes());
+    for column in proof["columns"].as_array().unwrap() {
+        hash.update(column["declaration"].as_str().unwrap().as_bytes());
+    }
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The steps that add the source table's later columns to the target table, as the app builds them.
+fn migration_steps(source: &serde_json::Value, target: &serde_json::Value, table: &str) -> Vec<serde_json::Value> {
+    let find = |snapshot: &serde_json::Value| {
+        snapshot["snapshot"]["tables"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{snapshot}"))
+            .iter()
+            .find(|found| found["object"]["name"] == table)
+            .unwrap_or_else(|| panic!("{snapshot}"))
+            .clone()
+    };
+    let (want, got) = (find(source), find(target));
+    let witness = |table: &serde_json::Value| table.get("migration_append").map_or_else(|| "0".repeat(64), append_witness);
+    let (source_witness, target_witness) = (witness(&want), witness(&got));
+    let start = got["columns"].as_array().unwrap().len();
+    want["columns"].as_array().unwrap()[start..]
+        .iter()
+        .enumerate()
+        .map(|(offset, column)| {
+            let data_type = column["type"].as_str().unwrap();
+            let fallback = format!("sqlserver_{}", data_type.split('(').next().unwrap());
+            let add_type = want["migration_append"]["columns"][start + offset]["add_type"].as_str().map_or(fallback, str::to_owned);
+            serde_json::json!({"table": table, "column": column["name"], "add_type": add_type, "data_type": data_type,
+                "source_witness": source_witness, "target_witness": target_witness})
+        })
+        .collect()
+}
+
+/// Without a machine policy a SQL Server migration is refused before it connects, its review included.
+fn migrations_need_the_machine_policy(server: &Server) {
+    let ca = server.ca("ca");
+    let source = snapshot(server, "msrc");
+    // A real reply, for checking the app's reading of SQL Server append proofs.
+    if let Some(path) = std::env::var_os("DATAFLECT_SQLSERVER_SNAPSHOT_OUT") {
+        std::fs::write(path, source.to_string()).unwrap();
+    }
+    let steps = migration_steps(&source, &snapshot(server, "mdst"), "orders");
+    assert_eq!(steps.len(), 4, "{steps:?}");
+    for operation in [MIGRATION_REVIEW, MIGRATION_APPLY] {
+        let digest = (operation == MIGRATION_APPLY).then(|| "a".repeat(64));
+        let body = migration_request(operation, server.port, &ca, &steps, digest.as_deref());
+        let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &[]).0;
+        let reply: serde_json::Value = serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_default();
+        assert_eq!(reply["policy_denied"], true, "{}", outcome.stdout);
+    }
+}
+
+#[cfg(feature = "test-machine-policy")]
+fn migrations_apply(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let policy = server.dir.path().join("machine-policy.json");
+    let policy = policy.to_str().unwrap().to_owned();
+    let send = |operation: &str, steps: &[serde_json::Value], digest: Option<&str>| -> serde_json::Value {
+        let body = migration_request(operation, port, &ca, steps, digest);
+        let env = [("DATAFLECT_TEST_MACHINE_POLICY", policy.as_str())];
+        let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &env).0;
+        assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+        serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))
+    };
+    let issue = |reply: &serde_json::Value| reply["native_migration_issue"]["code"].as_str().unwrap_or_default().to_owned();
+    let steps = |table: &str| migration_steps(&snapshot(server, "msrc"), &snapshot(server, "mdst"), table);
+    let columns = |schema: &str, table: &str| -> serde_json::Value {
+        snapshot(server, schema)["snapshot"]["tables"].as_array().unwrap().iter().find(|found| found["object"]["name"] == table).unwrap()["columns"].clone()
+    };
+
+    // Server-level DDL triggers are hidden from the login until it may view any definition.
+    let orders = steps("orders");
+    assert_eq!(issue(&send(MIGRATION_REVIEW, &orders, None)), "requires_review_privileges");
+    server.exec("master", "GRANT VIEW ANY DEFINITION TO app;");
+
+    // A review shows the statements; the apply adds the columns and the target table then matches the source.
+    let review = send(MIGRATION_REVIEW, &orders, None);
+    let statements: Vec<&str> =
+        review["native_migration"]["statements"].as_array().unwrap_or_else(|| panic!("{review}")).iter().map(|s| s.as_str().unwrap()).collect();
+    assert_eq!(
+        statements,
+        [
+            "ALTER TABLE [mdst].[orders] ADD [note] nvarchar(40) NULL;",
+            "ALTER TABLE [mdst].[orders] ADD [amount] decimal(10,2) NULL;",
+            "ALTER TABLE [mdst].[orders] ADD [at] datetime2(3) NULL;",
+            "ALTER TABLE [mdst].[orders] ADD [tag] varbinary(16) NULL;",
+        ]
+    );
+    let digest = review["native_migration"]["digest"].as_str().unwrap().to_owned();
+    assert_eq!(issue(&send(MIGRATION_APPLY, &orders, Some(&"b".repeat(64)))), "stale");
+    let applied = send(MIGRATION_APPLY, &orders, Some(&digest));
+    assert_eq!(applied["native_migration"]["applied"], 4, "{applied}");
+    assert_eq!(columns("mdst", "orders"), columns("msrc", "orders"));
+    // The same steps no longer describe the target.
+    assert_eq!(issue(&send(MIGRATION_APPLY, &orders, Some(&digest))), "stale");
+
+    // A target changed after the review is stale, and nothing is added.
+    let moved = steps("moved");
+    let review = send(MIGRATION_REVIEW, &moved, None);
+    let digest = review["native_migration"]["digest"].as_str().unwrap_or_else(|| panic!("{review}")).to_owned();
+    server.exec("app", "CREATE INDEX moved_id ON mdst.moved (id);");
+    assert_eq!(issue(&send(MIGRATION_APPLY, &moved, Some(&digest))), "stale");
+    assert_eq!(columns("mdst", "moved").as_array().unwrap().len(), 1);
+
+    // An enabled database DDL trigger stops both the review and the apply.
+    let locked = steps("locked");
+    let review = send(MIGRATION_REVIEW, &locked, None);
+    let digest = review["native_migration"]["digest"].as_str().unwrap_or_else(|| panic!("{review}")).to_owned();
+    server.exec("app", "CREATE TRIGGER ddl_guard ON DATABASE FOR ALTER_TABLE AS SET NOCOUNT ON;");
+    assert_eq!(issue(&send(MIGRATION_REVIEW, &locked, None)), "event_triggers");
+    assert_eq!(issue(&send(MIGRATION_APPLY, &locked, Some(&digest))), "event_triggers");
+    server.exec("app", "DISABLE TRIGGER ddl_guard ON DATABASE;");
+
+    // A table another session holds is a lock that could not be taken, and nothing is added.
+    std::thread::scope(|scope| {
+        let holder =
+            scope.spawn(|| server.sql("app", "BEGIN TRAN; SELECT TOP (1) 1 FROM mdst.locked WITH (TABLOCKX, HOLDLOCK); WAITFOR DELAY '00:00:12'; ROLLBACK;"));
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(issue(&send(MIGRATION_APPLY, &locked, Some(&digest))), "lock_unavailable");
+        holder.join().unwrap();
+    });
+    assert_eq!(columns("mdst", "locked").as_array().unwrap().len(), 1);
+    let applied = send(MIGRATION_APPLY, &locked, Some(&digest));
+    assert_eq!(applied["native_migration"]["applied"], 1, "{applied}");
+
+    // A character column whose collation is not the target database's default cannot be added as it is.
+    assert_eq!(issue(&send(MIGRATION_REVIEW, &steps("binary_names"), None)), "unsupported_plan");
+    // Adding a column to a system-versioned table also alters its history table.
+    assert_eq!(issue(&send(MIGRATION_REVIEW, &steps("timed"), None)), "unsupported_plan");
 }
 
 const SNAPSHOT_FIXTURE: &str = "
@@ -555,11 +740,21 @@ fn schema_snapshots_describe_the_schema(server: &Server) {
         server.exec("app", &batch);
         let after = snapshot(server, "snap");
         assert_ne!(facet(&before, table, name), facet(&after, table, name), "{change}");
+        // A table's append proof covers its facets, so its structure changes with them.
+        let structure = |reply: &serde_json::Value| {
+            reply["snapshot"]["tables"].as_array().unwrap().iter().find(|item| item["object"]["name"] == table).unwrap()["migration_append"]["structure"]
+                .clone()
+        };
+        assert_eq!(structure(&before).is_null(), table == "v", "{change}");
+        assert!(table == "v" || structure(&before) != structure(&after), "{change}");
         let mut unchanged = after.clone();
         let mut previous = before.clone();
         for reply in [&mut unchanged, &mut previous] {
             let target = reply["snapshot"]["tables"].as_array_mut().unwrap().iter_mut().find(|item| item["object"]["name"] == table).unwrap();
             target["facets"].as_object_mut().unwrap().remove(name);
+            if let Some(proof) = target.get_mut("migration_append") {
+                proof.as_object_mut().unwrap().remove("structure");
+            }
         }
         assert_eq!(unchanged, previous, "{change}");
     }

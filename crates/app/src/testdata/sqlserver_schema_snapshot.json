@@ -1,0 +1,335 @@
+{
+ "engine": "sqlserver",
+ "namespaces": [
+  "Sales Data",
+  "dbo",
+  "mdst",
+  "msrc",
+  "snap",
+  "şema"
+ ],
+ "schema_name": "msrc",
+ "scope_complete": true,
+ "tables": [
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 1,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "code",
+     "nullable": true,
+     "options": "[\"\",\"\",\"Latin1_General_BIN2\"]",
+     "primary_key": 0,
+     "type": "nvarchar(10)"
+    }
+   ],
+   "facets": {
+    "index binary_names_pk": "1813cbeffe84765baa343b5e1f82e7ecf40b8e64f4426c50064e2692721be272",
+    "object definition": "40b3bd76c3ba566e822afa64837f6fe18d0976391b10d739efae4dac55524291"
+   },
+   "foreign_keys": [],
+   "migration_append": {
+    "columns": [
+     {
+      "declaration": "c6a3cab5e6f9eae4fb38cca81d3db2f6470ed68e58329d406333b5b66fce2f9a",
+      "name": "id"
+     },
+     {
+      "add_type": "sqlserver_nvarchar",
+      "declaration": "d5d586a7b3ffb2a025cd0ab47b911f49f9380716455d751327f31eb542a3bb85",
+      "name": "code"
+     }
+    ],
+    "structure": "4526d64b5136c2a0d89d89a13968903357928a5a9836644b4893aa06509329a0"
+   },
+   "object": {
+    "kind": "table",
+    "name": "binary_names",
+    "schema": "msrc"
+   }
+  },
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 1,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "extra",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    }
+   ],
+   "facets": {
+    "index locked_pk": "1813cbeffe84765baa343b5e1f82e7ecf40b8e64f4426c50064e2692721be272",
+    "object definition": "40b3bd76c3ba566e822afa64837f6fe18d0976391b10d739efae4dac55524291"
+   },
+   "foreign_keys": [],
+   "migration_append": {
+    "columns": [
+     {
+      "declaration": "c6a3cab5e6f9eae4fb38cca81d3db2f6470ed68e58329d406333b5b66fce2f9a",
+      "name": "id"
+     },
+     {
+      "add_type": "sqlserver_int",
+      "declaration": "24589579b5bb11b34a3ab51ec71aa1e5fdfd7643067c51ebcba082782b5e16ac",
+      "name": "extra"
+     }
+    ],
+    "structure": "79bd195e47aed0fde0d2a96e3de9a4bdabd6619875a252ff02156e47a5c8e0f9"
+   },
+   "object": {
+    "kind": "table",
+    "name": "locked",
+    "schema": "msrc"
+   }
+  },
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 1,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "extra",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    }
+   ],
+   "facets": {
+    "index moved_pk": "1813cbeffe84765baa343b5e1f82e7ecf40b8e64f4426c50064e2692721be272",
+    "object definition": "40b3bd76c3ba566e822afa64837f6fe18d0976391b10d739efae4dac55524291"
+   },
+   "foreign_keys": [],
+   "migration_append": {
+    "columns": [
+     {
+      "declaration": "c6a3cab5e6f9eae4fb38cca81d3db2f6470ed68e58329d406333b5b66fce2f9a",
+      "name": "id"
+     },
+     {
+      "add_type": "sqlserver_int",
+      "declaration": "24589579b5bb11b34a3ab51ec71aa1e5fdfd7643067c51ebcba082782b5e16ac",
+      "name": "extra"
+     }
+    ],
+    "structure": "1aeaedb7c8915e0a2cc6cc1c18f248055d260855eba9b5158cdab2409911bd11"
+   },
+   "object": {
+    "kind": "table",
+    "name": "moved",
+    "schema": "msrc"
+   }
+  },
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 1,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "name",
+     "nullable": true,
+     "options": "[\"\",\"\",\"SQL_Latin1_General_CP1_CI_AS\"]",
+     "primary_key": 0,
+     "type": "nvarchar(20)"
+    },
+    {
+     "default": null,
+     "name": "note",
+     "nullable": true,
+     "options": "[\"\",\"\",\"SQL_Latin1_General_CP1_CI_AS\"]",
+     "primary_key": 0,
+     "type": "nvarchar(40)"
+    },
+    {
+     "default": null,
+     "name": "amount",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "decimal(10,2)"
+    },
+    {
+     "default": null,
+     "name": "at",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "datetime2(3)"
+    },
+    {
+     "default": null,
+     "name": "tag",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "varbinary(16)"
+    }
+   ],
+   "facets": {
+    "index orders_pk": "1813cbeffe84765baa343b5e1f82e7ecf40b8e64f4426c50064e2692721be272",
+    "object definition": "40b3bd76c3ba566e822afa64837f6fe18d0976391b10d739efae4dac55524291"
+   },
+   "foreign_keys": [],
+   "migration_append": {
+    "columns": [
+     {
+      "declaration": "c6a3cab5e6f9eae4fb38cca81d3db2f6470ed68e58329d406333b5b66fce2f9a",
+      "name": "id"
+     },
+     {
+      "add_type": "sqlserver_nvarchar",
+      "declaration": "1364fe93517589c3b41a5793e195c77a2272350e96fcd99d3d596267b520a812",
+      "name": "name"
+     },
+     {
+      "add_type": "sqlserver_nvarchar",
+      "declaration": "2a66d82393efe4d18e896fccaf07738e6e8da244698beea0530210f52f622c1a",
+      "name": "note"
+     },
+     {
+      "add_type": "sqlserver_decimal",
+      "declaration": "a79fa83272c4040ce1c062070c2ec99c050ad1f3c3ee502818744c0f2f9cfedb",
+      "name": "amount"
+     },
+     {
+      "add_type": "sqlserver_datetime2",
+      "declaration": "ed1577e8ad3540d0f98fddffa2c92390da2c5354a6e3089268f2875610b18983",
+      "name": "at"
+     },
+     {
+      "add_type": "sqlserver_varbinary",
+      "declaration": "963df2ebcbbcd3eb7838075df54bc3680b160310b394619b44c343c892e43086",
+      "name": "tag"
+     }
+    ],
+    "structure": "31c5c23c0166326e0a09e420db821b47d002e79ca22ba24c2a546588a12780d4"
+   },
+   "object": {
+    "kind": "table",
+    "name": "orders",
+    "schema": "msrc"
+   }
+  },
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 1,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "valid_from",
+     "nullable": false,
+     "options": "[\"GENERATED ALWAYS 1\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "datetime2(7)"
+    },
+    {
+     "default": null,
+     "name": "valid_to",
+     "nullable": false,
+     "options": "[\"GENERATED ALWAYS 2\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "datetime2(7)"
+    },
+    {
+     "default": null,
+     "name": "extra",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    }
+   ],
+   "facets": {
+    "index timed_pk": "1813cbeffe84765baa343b5e1f82e7ecf40b8e64f4426c50064e2692721be272",
+    "object definition": "c39c7d4a251f5f2ee90e62b18a14854d8e191e6abf65bfc48231cc50f0e29d1b"
+   },
+   "foreign_keys": [],
+   "object": {
+    "kind": "table",
+    "name": "timed",
+    "schema": "msrc"
+   }
+  },
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "valid_from",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "datetime2(7)"
+    },
+    {
+     "default": null,
+     "name": "valid_to",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "datetime2(7)"
+    },
+    {
+     "default": null,
+     "name": "extra",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    }
+   ],
+   "facets": {
+    "index ix_timed_history": "72f5c5b39055019a47d376163e5cb50bfc5534f9654cb89a184d66602af32fff",
+    "object definition": "5878330319d7be7bb26e90351616302a6b0f32357823ebba8d317bef5a491753"
+   },
+   "foreign_keys": [],
+   "object": {
+    "kind": "table",
+    "name": "timed_history",
+    "schema": "msrc"
+   }
+  }
+ ]
+}

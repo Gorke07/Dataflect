@@ -40,7 +40,11 @@ pub struct Input {
 impl Input {
     /// Whether this program connects to the source as it does to the target.
     pub fn covered(&self) -> bool {
-        matches!(self.source.engine.as_str(), "postgres" | "mysql") && self.source.direct_tls()
+        match self.source.engine.as_str() {
+            "postgres" | "mysql" => self.source.direct_tls(),
+            "sqlserver" => crate::sqlserver::valid_direct_source(&self.source),
+            _ => false,
+        }
     }
 }
 
@@ -200,6 +204,9 @@ pub(crate) fn same_target(a: &Source, first: &str, b: &Source, second: &str) -> 
 /// database, and their steps have rules of their own.
 fn valid(apply: bool, target: &Source, input: &Input) -> bool {
     let mysql = target.engine == "mysql";
+    let sqlserver = target.engine == "sqlserver";
+    // SQL Server names are up to 128 characters; PostgreSQL and MySQL ones up to 63 bytes.
+    let name = |name: &str| if sqlserver { crate::sqlserver::valid_identifier(name) } else { valid_name(name) };
     let same = if mysql {
         let mut source = input.source.clone();
         source.database.clone_from(&target.database);
@@ -210,8 +217,8 @@ fn valid(apply: bool, target: &Source, input: &Input) -> bool {
     if target.read_only == apply
         || input.source.engine != target.engine
         || !input.source.read_only
-        || !valid_name(&input.source_schema)
-        || !valid_name(&input.target_schema)
+        || !name(&input.source_schema)
+        || !name(&input.target_schema)
         || (input.environment != "development" && input.environment != "staging")
         || (apply && !valid_digest(&input.digest) || !apply && !input.digest.is_empty())
         || input.steps.is_empty()
@@ -223,12 +230,16 @@ fn valid(apply: bool, target: &Source, input: &Input) -> bool {
     if mysql {
         return crate::mysql_migration::valid(target, input);
     }
+    if sqlserver {
+        return crate::sqlserver_migration::valid(target, input);
+    }
     let mut seen = HashSet::new();
     input.steps.iter().all(|step| {
         valid_name(&step.table)
             && valid_name(&step.column)
             && valid_digest(&step.source_witness)
             && valid_digest(&step.target_witness)
+            && !step.add_type.starts_with("sqlserver_")
             && !column_type(&step.add_type, &step.data_type).is_empty()
             && (step.add_default.is_empty() || crate::schema::signed_integer(&step.add_default, &step.add_type))
             && seen.insert((step.table.as_str(), step.column.as_str()))
@@ -260,6 +271,9 @@ fn column_type(tag: &str, data_type: &str) -> String {
     };
     if let Some((spelling, name)) = simple {
         return if data_type == spelling { format!("pg_catalog.{name}") } else { String::new() };
+    }
+    if let Some(family) = tag.strip_prefix("sqlserver_") {
+        return crate::sqlserver_migration::column_type(family, data_type).unwrap_or_default();
     }
     let arguments = |text: &str, prefix: &str| text.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(')')).map(str::to_owned);
     match tag {
@@ -301,12 +315,12 @@ pub(crate) fn witness(proof: &AppendProof) -> String {
 }
 
 /// `nativeMigrationComplete`.
-fn complete(snapshot: &Snapshot) -> bool {
+pub(crate) fn complete(snapshot: &Snapshot) -> bool {
     snapshot.scope_complete == Some(true) && !snapshot.relationships_limited
 }
 
 /// `nativeMigrationTableMap`: the last table of each name.
-fn tables(snapshot: &Snapshot) -> HashMap<&str, &Table> {
+pub(crate) fn tables(snapshot: &Snapshot) -> HashMap<&str, &Table> {
     snapshot.tables.iter().map(|table| (table.object.name.as_str(), table)).collect()
 }
 
@@ -338,7 +352,7 @@ fn table_equal(want: &Table, got: &Table) -> bool {
 }
 
 /// `nativeMigrationPostimage`: every touched table of the target now matches the source.
-fn postimage(source: &Snapshot, target: &Snapshot, touched: &[String]) -> bool {
+pub(crate) fn postimage(source: &Snapshot, target: &Snapshot, touched: &[String]) -> bool {
     if !complete(source) || !complete(target) {
         return false;
     }
@@ -350,7 +364,7 @@ fn postimage(source: &Snapshot, target: &Snapshot, touched: &[String]) -> bool {
 }
 
 /// `nativeMigrationAdditions`: the columns the source table has after the target's, when nothing else differs.
-fn additions(want: &Table, got: &Table) -> Result<Vec<Step>, Stop> {
+pub(crate) fn additions(want: &Table, got: &Table) -> Result<Vec<Step>, Stop> {
     let n = got.columns.len();
     let (Some(a), Some(b)) = (want.migration_append.as_ref(), got.migration_append.as_ref()) else { return Err(Stop::UnsupportedPlan) };
     if want.object.kind != "table"
@@ -679,6 +693,13 @@ async fn migrate(client: &tokio_postgres::Client, apply: bool, target: &Source, 
 /// apply. SIGTERM cancels either, as the Go build installs its handler for every migration.
 pub async fn run(apply: bool, target: &Source, input: Option<&Input>) -> Result<Receipt, Stop> {
     let Some(input) = input.filter(|input| valid(apply, target, input)) else { return Err(Stop::InvalidRequest) };
+    // A SQL Server migration is granted as its writes are: only by an exact rule of a classifying machine policy.
+    if target.engine == "sqlserver" {
+        if !crate::policy::sqlserver_row_write(target, &input.environment) {
+            return Err(Stop::Denied);
+        }
+        return crate::sqlserver_migration::run(apply, target, input).await;
+    }
     policy_allows(target, &input.environment)?;
     if target.engine == "mysql" {
         return crate::mysql_migration::run(apply, target, input).await;

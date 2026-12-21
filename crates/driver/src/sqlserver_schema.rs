@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::browse::Object;
 use crate::issue::Issue;
-use crate::schema::{Column, ColumnPair, ForeignKey, Snapshot, Table};
+use crate::schema::{AppendColumn, AppendProof, Column, ColumnPair, ForeignKey, Snapshot, Table};
 use crate::source::Source;
 use crate::sqlserver::{Failure, flag, int, nullable_text, relationship_action, rows, valid_identifier};
 use crate::tds::{self, Param, Value};
@@ -57,7 +57,8 @@ fn columns_sql() -> String {
 	CONVERT(varchar(40),ic.seed_value),CONVERT(varchar(40),ic.increment_value),
 	ISNULL((SELECT k.key_ordinal FROM sys.indexes AS i JOIN sys.index_columns AS k ON k.object_id=i.object_id AND k.index_id=i.index_id
 	 WHERE i.object_id=c.object_id AND i.is_primary_key=1 AND k.column_id=c.column_id AND k.key_ordinal>0),0),
-	c.generated_always_type,CAST(CASE WHEN c.is_hidden=1 THEN 1 ELSE 0 END AS bit),c.encryption_type,CAST(c.is_masked AS bit)
+	c.generated_always_type,CAST(CASE WHEN c.is_hidden=1 THEN 1 ELSE 0 END AS bit),c.encryption_type,CAST(c.is_masked AS bit),
+	CAST(c.is_ansi_padded AS bit),CAST(c.is_filestream AS bit),c.xml_collection_id,CAST(c.is_column_set AS bit),ISNULL(c.graph_type,0)
 	FROM sys.columns AS c JOIN sys.types AS t ON t.user_type_id=c.user_type_id
 	LEFT JOIN sys.computed_columns AS cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id
 	LEFT JOIN sys.identity_columns AS ic ON ic.object_id=c.object_id AND ic.column_id=c.column_id
@@ -74,6 +75,78 @@ fn foreign_keys_sql() -> String {
 	JOIN sys.foreign_key_columns AS fc ON fc.constraint_object_id=f.object_id
 	WHERE f.parent_object_id IN ({RELATIONS}) ORDER BY f.parent_object_id,CONVERT(varbinary(256),f.name),fc.constraint_column_id"
     )
+}
+
+/// The tables where adding a column reaches no further than the table: not temporal, memory-optimized, ledger,
+/// replicated, published, CDC-tracked, graph, file or external tables.
+fn appendable_sql() -> String {
+    format!(
+        "SELECT t.object_id,CAST(CASE WHEN t.temporal_type=0 AND t.is_memory_optimized=0 AND t.ledger_type=0 AND t.is_tracked_by_cdc=0
+	 AND t.is_replicated=0 AND t.is_merge_published=0 AND t.is_sync_tran_subscribed=0 AND t.has_replication_filter=0 AND t.is_node=0
+	 AND t.is_edge=0 AND t.is_filetable=0 AND t.is_external=0 THEN 1 ELSE 0 END AS bit)
+	FROM sys.tables AS t WHERE t.object_id IN ({RELATIONS})"
+    )
+}
+
+/// What a column's declaration holds beyond its snapshot entry.
+#[derive(Debug, Clone, Default)]
+struct Physical {
+    user_defined: bool,
+    ansi_padded: bool,
+    filestream: bool,
+    xml_collection: i64,
+    column_set: bool,
+    graph: i64,
+    plain: bool,
+}
+
+/// The tag a column is added with: a nullable built-in column without a default, identity, computation or any other
+/// option; "" when it cannot be added.
+fn append_type(column: &Column, physical: &Physical) -> String {
+    if !column.nullable || column.primary_key != 0 || column.default.is_some() || !physical.plain || physical.user_defined {
+        return String::new();
+    }
+    if physical.filestream || physical.xml_collection != 0 || physical.column_set || physical.graph != 0 {
+        return String::new();
+    }
+    let family = column.data_type.split('(').next().unwrap_or_default();
+    if crate::sqlserver_migration::column_type(family, &column.data_type).is_none() {
+        return String::new();
+    }
+    // A character or binary column added under ANSI_PADDING OFF would differ from one declared under ON.
+    if crate::sqlserver_migration::padded(family) && !physical.ansi_padded {
+        return String::new();
+    }
+    format!("sqlserver_{family}")
+}
+
+/// The append proof of a table: its whole facet map as the structure, and each column's full declaration.
+fn append_proof(table: &Table, physical: &[Physical]) -> Result<AppendProof, Failure> {
+    let structure = digest(&json!(["dataflect-sqlserver-append-v1", table.facets]))?;
+    let mut columns = Vec::with_capacity(table.columns.len());
+    for (column, physical) in table.columns.iter().zip(physical) {
+        let declaration = digest(&json!([
+            column.name,
+            column.data_type,
+            column.nullable,
+            column.default,
+            column.options,
+            physical.user_defined,
+            physical.ansi_padded,
+            physical.filestream,
+            physical.xml_collection,
+            physical.column_set,
+            physical.graph,
+        ]))?;
+        columns.push(AppendColumn {
+            name: column.name.clone(),
+            declaration,
+            add_type: append_type(column, physical),
+            add_default: String::new(),
+            add_default_constraint: String::new(),
+        });
+    }
+    Ok(AppendProof { structure, columns })
 }
 
 /// Every definition that is not a column or a foreign key, one row per facet part: the table, the facet name and its
@@ -194,6 +267,7 @@ async fn read(conn: &mut tds::Conn, schema: &str) -> Result<(Snapshot, bool), Fa
         }
     };
 
+    let mut physical: Vec<Vec<Physical>> = vec![Vec::new(); tables.len()];
     let (found, _) = rows(conn, &columns_sql(), &arguments, usize::MAX).await?;
     for row in found {
         let [
@@ -223,6 +297,11 @@ async fn read(conn: &mut tds::Conn, schema: &str) -> Result<(Snapshot, bool), Fa
             hidden,
             encryption,
             masked,
+            ansi_padded,
+            filestream,
+            xml_collection,
+            column_set,
+            graph,
         ] = row.as_slice()
         else {
             return Err(failed());
@@ -261,6 +340,15 @@ async fn read(conn: &mut tds::Conn, schema: &str) -> Result<(Snapshot, bool), Fa
         if flag(computed)? && expression.is_none() {
             limit(table, "definitions");
         }
+        physical[at].push(Physical {
+            user_defined: flag(user_defined)?,
+            ansi_padded: flag(ansi_padded)?,
+            filestream: flag(filestream)?,
+            xml_collection: int(xml_collection)?,
+            column_set: flag(column_set)?,
+            graph: int(graph)?,
+            plain: extra.is_empty() && !flag(computed)?,
+        });
         let options = json!([extra.join(" "), expression.unwrap_or_default(), nullable_text(collation)?.unwrap_or_default()]);
         table.columns.push(Column {
             name,
@@ -330,6 +418,17 @@ async fn read(conn: &mut tds::Conn, schema: &str) -> Result<(Snapshot, bool), Fa
         table.limitations.sort();
     }
 
+    let (found, _) = rows(conn, &appendable_sql(), &arguments, usize::MAX).await?;
+    for row in found {
+        let [object, appendable] = row.as_slice() else { return Err(failed()) };
+        let Some(&at) = index.get(&int(object)?) else { continue };
+        let table = &tables[at];
+        if flag(appendable)? && table.object.kind == "table" && table.limitations.is_empty() && physical[at].len() == table.columns.len() {
+            let proof = append_proof(table, &physical[at])?;
+            tables[at].migration_append = Some(proof);
+        }
+    }
+
     // Nothing may have changed while the parts were read.
     if list(conn, schema).await? != before {
         return Err(failed());
@@ -345,6 +444,13 @@ async fn read(conn: &mut tds::Conn, schema: &str) -> Result<(Snapshot, bool), Fa
         migration_relation_names: None,
     };
     Ok((snapshot, complete))
+}
+
+/// The snapshot of `schema` on an open session, for a migration: the schema is named, not listed, and a schema the
+/// session cannot see is empty.
+pub(crate) async fn snapshot_on(conn: &mut tds::Conn, schema: &str) -> Result<Snapshot, SnapshotError> {
+    let (snapshot, complete) = read(conn, schema).await.map_err(|failure| SnapshotError::Issue(failure.issue()))?;
+    crate::schema::finish(snapshot, schema, vec![schema.to_owned()], complete).map_err(SnapshotError::Schema)
 }
 
 /// Why a snapshot was not taken: a connection or catalog issue, or a schema the snapshot cannot describe.
