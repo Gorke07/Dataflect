@@ -312,3 +312,31 @@ fn native_workspace_reviews_and_transfers_selected_table_rows(cx: &mut gpui::Tes
         store.remove(profile).expect("remove fixture profile");
     }
 }
+
+#[test]
+fn sql_server_transfer_refusals_name_what_the_tables_need() {
+    let _english = crate::i18n::LangGuard::set("en");
+    let message = |engine, issue| transfer::Outcome::Rejected(issue).message(Some(engine));
+    for (issue, sqlserver, other) in [
+        (
+            driver::DataTransferIssue::UnsupportedTarget,
+            "SQL Server cannot transfer rows into this table. It needs a primary key and no triggers, foreign keys, check constraints, rowversion or computed columns, and the selected rows must not change a key or identity column.",
+            "The target table does not support transactional row transfer.",
+        ),
+        (
+            driver::DataTransferIssue::TargetUnavailable,
+            "The target table could not be written. Check that the login may insert, update and delete its rows, holds VIEW DEFINITION in the database and ALTER on a table with an identity column, and that the table is not locked.",
+            "The target table could not be written. Check its permissions.",
+        ),
+        (
+            driver::DataTransferIssue::Incompatible,
+            "The table structure changed, or a column differs between the tables. SQL Server transfers need the same column names with the same declared types, lengths, precision, scale and collations.",
+            "The table structure changed or is incompatible with this transfer.",
+        ),
+    ] {
+        assert_eq!(message(Engine::SqlServer, issue), sqlserver);
+        for engine in [Engine::Postgres, Engine::Mysql] {
+            assert_eq!(message(engine, issue), other);
+        }
+    }
+}

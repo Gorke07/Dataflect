@@ -833,7 +833,7 @@ const SQLSERVER_SESSION: &str =
 /// The bounds of a SQL Server key: one to sixteen integer columns, each spelled exactly as `tinyint` (0 to 255),
 /// `smallint`, `int` or `bigint`. An alias type has another name and is refused, and a decimal, uuid or text key
 /// would not compare as its digest does.
-fn sqlserver_key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
+pub(crate) fn sqlserver_key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
     if primary.is_empty() || primary.len() > MAX_KEY_PARTS {
         return Err(DataIssue::UnsupportedKey);
     }
@@ -854,7 +854,7 @@ fn sqlserver_key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(Ve
 }
 
 /// The parameters of a key, named `prefix` and the part's index, for the statements of [`sqlserver_range`].
-fn sqlserver_bind(prefix: &str, key: &Key) -> Vec<(String, i64)> {
+pub(crate) fn sqlserver_bind(prefix: &str, key: &Key) -> Vec<(String, i64)> {
     key.iter()
         .enumerate()
         .filter_map(|(index, part)| match part {
@@ -865,7 +865,7 @@ fn sqlserver_bind(prefix: &str, key: &Key) -> Vec<(String, i64)> {
 }
 
 /// The arguments of [`sqlserver_bind`] as the query takes them.
-fn sqlserver_arguments(bound: &[(String, i64)]) -> Vec<(&str, crate::tds::Param<'_>)> {
+pub(crate) fn sqlserver_arguments(bound: &[(String, i64)]) -> Vec<(&str, crate::tds::Param<'_>)> {
     bound.iter().map(|(name, number)| (name.as_str(), crate::tds::Param::Int(*number))).collect()
 }
 
@@ -885,7 +885,7 @@ fn sqlserver_range(keys: &[String], types: &[&str], prefix: &str, compare: &str,
 }
 
 /// The key of a row, from its key columns, when every part is an integer within its range.
-fn sqlserver_key_of(primary: &[usize], values: &[crate::tds::Value], bounds: &[Bound]) -> Result<Key, DataIssue> {
+pub(crate) fn sqlserver_key_of(primary: &[usize], values: &[crate::tds::Value], bounds: &[Bound]) -> Result<Key, DataIssue> {
     let key: Option<Key> = primary
         .iter()
         .map(|&position| match &values[position] {

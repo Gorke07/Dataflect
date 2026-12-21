@@ -491,6 +491,17 @@ fn sqlserver_reads_match_the_go_driver() {
     server.exec("app", "CREATE SCHEMA sc;");
     server.exec("app", SCAN_FIXTURE);
     data_scans_and_probes_read_exact_pages(&server);
+    server.exec("app", SCAN_CLAIM_FIXTURE);
+    data_scans_claim_only_their_range(&server);
+    server.exec("master", TRANSFER_DATABASES);
+    server.exec("tfa", TRANSFER_TABLES);
+    server.exec("tfb", TRANSFER_TABLES);
+    server.exec("tfa", TRANSFER_SOURCE);
+    server.exec("tfb", TRANSFER_TARGET);
+    snapshots_offer_deletions_only_without_inbound_foreign_keys(&server);
+    transfers_need_the_machine_policy(&server);
+    #[cfg(feature = "test-machine-policy")]
+    transfers_apply(&server);
 }
 
 const MIGRATION_FIXTURE: &str = "
@@ -2150,8 +2161,16 @@ fn data_snapshots_read_exact_rows(server: &Server) {
     let copy = data_snapshot(server, "dscopy", "dsa", "t", none)["native_data_snapshot"].clone();
     for snapshot in [&a, &b, &copy] {
         assert_valid_receipt(snapshot);
-        assert_eq!(snapshot["deletion_supported"], false, "{snapshot}");
         assert_eq!(data_rows(snapshot).len(), 4, "{snapshot}");
+    }
+    // A transfer may offer to delete rows of a table no foreign key refers to, as far as a login that sees every
+    // foreign key tells: only a login with VIEW DEFINITION in the database (which earlier steps may have granted) is
+    // offered it. A referenced table is checked with the transfers.
+    for (database, snapshot) in [("app", &a), ("app", &b), ("dscopy", &copy)] {
+        let views =
+            "SET NOCOUNT ON; EXECUTE AS LOGIN = 'app'; SELECT 'v=' + CONVERT(varchar(1), HAS_PERMS_BY_NAME(NULL, 'DATABASE', 'VIEW DEFINITION')); REVERT;";
+        let sees_every_key = server.sql(database, views).unwrap().contains("v=1");
+        assert_eq!(snapshot["deletion_supported"], sees_every_key, "{database}: {snapshot}");
     }
     // The same rows in another schema or another database (with another default collation) are equal, cell for cell
     // and row for row; only the layout, which binds the table and the database, differs.
@@ -2496,4 +2515,346 @@ fn data_scans_and_probes_read_exact_pages(server: &Server) {
     let many = data_operation(server, "native-data-scan", "app", "dbo", "ds_many", "native_data_scan", serde_json::json!({"limit": 1024}));
     assert_eq!(many["native_data_scan"]["rows"].as_array().unwrap().len(), 1024, "{many}");
     assert_eq!(many["native_data_scan"]["has_more"], true, "{many}");
+}
+
+/// A table whose first scan page (1,024 rows and one more) another session can hold up at its last row.
+const SCAN_CLAIM_FIXTURE: &str = "
+CREATE TABLE sc.claim (id int NOT NULL PRIMARY KEY, v int NOT NULL);
+INSERT INTO sc.claim SELECT TOP (3000) ROW_NUMBER() OVER (ORDER BY (SELECT 1)), 0 FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;
+";
+
+/// A scan page claims exactly the key range it reads. The driver's scan runs in one request whose transaction ends
+/// with its reply, so another session holds the transaction open: it locks the page's last row (the 1,025th, the one
+/// more a page of 1,024 reads), waits until the scan waits for it, and then, while the scan's transaction is open with
+/// the first 1,024 rows read, tries a row inside the range and one outside it without waiting. Then it lets the scan
+/// finish, which must return its full page.
+fn data_scans_claim_only_their_range(server: &Server) {
+    let holder_batch = "SET NOCOUNT ON; SET XACT_ABORT OFF;
+BEGIN TRAN;
+UPDATE sc.claim SET v = v + 1 WHERE id = 1025;
+DECLARE @deadline datetime2 = DATEADD(second, 60, SYSDATETIME());
+WHILE NOT EXISTS (SELECT 1 FROM sys.dm_os_waiting_tasks WHERE blocking_session_id = @@SPID) AND SYSDATETIME() < @deadline WAITFOR DELAY '00:00:00.020';
+DECLARE @scan int = (SELECT TOP (1) session_id FROM sys.dm_os_waiting_tasks WHERE blocking_session_id = @@SPID);
+SET LOCK_TIMEOUT 0;
+BEGIN TRY UPDATE sc.claim SET v = v + 1 WHERE id = 500; PRINT 'inside=written'; END TRY BEGIN CATCH PRINT 'inside=' + CONVERT(varchar(10), ERROR_NUMBER()); END CATCH;
+BEGIN TRY UPDATE sc.claim SET v = v + 1 WHERE id = 2000; PRINT 'outside=written'; END TRY BEGIN CATCH PRINT 'outside=' + CONVERT(varchar(10), ERROR_NUMBER()); END CATCH;
+DECLARE @keys int = (SELECT COUNT(*) FROM sys.dm_tran_locks AS l JOIN sys.partitions AS p ON p.hobt_id = l.resource_associated_entity_id
+  WHERE l.request_session_id = @scan AND l.resource_type = 'KEY' AND l.request_status = 'GRANT' AND p.object_id = OBJECT_ID('sc.claim'));
+DECLARE @table int = (SELECT COUNT(*) FROM sys.dm_tran_locks WHERE request_session_id = @scan AND resource_type = 'OBJECT'
+  AND resource_associated_entity_id = OBJECT_ID('sc.claim') AND request_mode IN ('S', 'X', 'SIX', 'U'));
+PRINT 'scan=' + ISNULL(CONVERT(varchar(10), @scan), 'none');
+PRINT 'keys=' + CONVERT(varchar(10), @keys);
+PRINT 'table=' + CONVERT(varchar(10), @table);
+ROLLBACK;";
+    let held = "SET NOCOUNT ON; SELECT 'n=' + CONVERT(varchar(5), COUNT(*)) FROM sys.dm_tran_locks AS l JOIN sys.partitions AS p
+        ON p.hobt_id = l.resource_associated_entity_id WHERE l.resource_type = 'KEY' AND l.request_mode = 'X' AND p.object_id = OBJECT_ID('sc.claim')";
+    let (page, report) = std::thread::scope(|scope| {
+        let holder = scope.spawn(|| server.sql("app", holder_batch).unwrap_or_default());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !server.sql("app", held).unwrap_or_default().contains("n=1") {
+            assert!(Instant::now() < deadline, "the other session never locked the row");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let page = data_operation(server, "native-data-scan", "app", "sc", "claim", "native_data_scan", serde_json::json!({"limit": 1024}));
+        (page, holder.join().unwrap())
+    });
+    let line = |name: &str| report.lines().find_map(|line| line.trim().strip_prefix(&format!("{name}=")).map(str::to_owned)).unwrap_or_default();
+    assert_ne!(line("scan"), "none", "the scan never waited for the held row: {report}");
+    // A writer inside the scanned range waits for the scan's transaction (1222: the lock request timed out at once).
+    assert_eq!(line("inside"), "1222", "{report}");
+    // A writer outside it is not held up: no lock escalation and no table lock.
+    assert_eq!(line("outside"), "written", "{report}");
+    assert_eq!(line("table"), "0", "{report}");
+    let keys: usize = line("keys").parse().unwrap_or_default();
+    assert!(keys >= 1024, "the scan held {keys} key locks: {report}");
+    let rows = page["native_data_scan"]["rows"].as_array().unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(rows.len(), 1024, "{page}");
+    assert_eq!(page["native_data_scan"]["has_more"], true, "{page}");
+}
+
+/// Two databases on one server, each with the same tables: a transfer reads `tfa` and writes `tfb`.
+const TRANSFER_DATABASES: &str = "
+IF DB_ID('tfa') IS NULL CREATE DATABASE tfa;
+IF DB_ID('tfb') IS NULL CREATE DATABASE tfb;
+";
+
+const TRANSFER_TABLES: &str = "
+CREATE USER app FOR LOGIN app;
+GRANT VIEW DEFINITION TO app;
+GRANT SELECT ON sys.sql_expression_dependencies TO app;
+CREATE TABLE dbo.vals (id int NOT NULL PRIMARY KEY, name nvarchar(40) NULL, latin varchar(20) COLLATE Turkish_CI_AS NULL, price decimal(12,4) NULL,
+  made datetime2(7) NULL, at datetimeoffset(2) NULL, ratio float NULL, small real NULL, guid uniqueidentifier NULL, blob varbinary(max) NULL,
+  flag bit NULL, day date NULL, fixed char(4) COLLATE Turkish_CI_AS NULL);
+CREATE TABLE dbo.auto (id int IDENTITY(1,1) NOT NULL PRIMARY KEY, note nvarchar(20) NULL);
+CREATE TABLE dbo.auto_noalter (id int IDENTITY(1,1) NOT NULL PRIMARY KEY, note nvarchar(20) NULL);
+CREATE TABLE dbo.locked (id int NOT NULL PRIMARY KEY, qty int NOT NULL);
+CREATE TABLE dbo.stale (id int NOT NULL PRIMARY KEY, qty int NOT NULL);
+CREATE TABLE dbo.paged (id bigint NOT NULL PRIMARY KEY, v nvarchar(10) NULL);
+CREATE TABLE dbo.versioned (id int NOT NULL PRIMARY KEY, rv rowversion);
+";
+
+const TRANSFER_SOURCE: &str = "
+ALTER ROLE db_datareader ADD MEMBER app;
+CREATE TABLE dbo.collated (id int NOT NULL PRIMARY KEY, code varchar(10) COLLATE Turkish_CI_AS NULL);
+CREATE TABLE dbo.scaled (id int NOT NULL PRIMARY KEY, amount decimal(10,2) NULL);
+CREATE TABLE dbo.referenced (id int NOT NULL PRIMARY KEY);
+INSERT INTO dbo.vals VALUES
+ (1, N'Ğüş 日本 😀', CONVERT(varchar(20), N'ğışçö' COLLATE Turkish_CI_AS), 12.5, '2024-02-29 13:45:56.1234567', '2024-02-29 13:45:56.12 +03:00',
+  0.1, 1.1, '6F9619FF-8B86-D011-B42D-00C04FC964FF', 0xDEADBEEF, 1, '2024-02-29', CONVERT(char(4), N'şğ' COLLATE Turkish_CI_AS)),
+ (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+ (3, N'', '', -99999999.9999, '0001-01-01', '9999-12-31 23:59:59.99 +14:00', -2.5e-300, -3.4e38, '00000000-0000-0000-0000-000000000000', 0x, 0,
+  '9999-12-31', 'ab'),
+ (5, N'aynı', 'x', 1, '2000-01-01', '2000-01-01 00:00:00 +00:00', 1, 1, '11111111-2222-3333-4444-555555555555', 0x00, 1, '2000-01-01', 'x');
+SET IDENTITY_INSERT dbo.auto ON; INSERT INTO dbo.auto (id, note) VALUES (1000, N'bin'); SET IDENTITY_INSERT dbo.auto OFF;
+SET IDENTITY_INSERT dbo.auto_noalter ON; INSERT INTO dbo.auto_noalter (id, note) VALUES (7, N'yedi'); SET IDENTITY_INSERT dbo.auto_noalter OFF;
+INSERT INTO dbo.locked VALUES (1, 1);
+INSERT INTO dbo.stale VALUES (1, 1);
+INSERT INTO dbo.paged SELECT TOP (20) ROW_NUMBER() OVER (ORDER BY (SELECT 1)), N'kaynak' FROM sys.all_objects;
+INSERT INTO dbo.versioned (id) VALUES (1);
+INSERT INTO dbo.collated VALUES (1, 'a');
+INSERT INTO dbo.scaled VALUES (1, 1.5);
+INSERT INTO dbo.referenced VALUES (1);
+";
+
+const TRANSFER_TARGET: &str = "
+CREATE TABLE dbo.collated (id int NOT NULL PRIMARY KEY, code varchar(10) COLLATE Latin1_General_CI_AS NULL);
+CREATE TABLE dbo.scaled (id int NOT NULL PRIMARY KEY, amount decimal(10,3) NULL);
+CREATE TABLE dbo.referenced (id int NOT NULL PRIMARY KEY);
+CREATE TABLE dbo.referrer (id int NOT NULL PRIMARY KEY, parent int NULL REFERENCES dbo.referenced (id));
+INSERT INTO dbo.vals (id, name, price) VALUES (3, N'eski', 1), (4, N'silinecek', 2);
+INSERT INTO dbo.vals SELECT * FROM tfa.dbo.vals WHERE id = 5;
+INSERT INTO dbo.paged SELECT TOP (10) ROW_NUMBER() OVER (ORDER BY (SELECT 1)), N'hedef' FROM sys.all_objects;
+UPDATE dbo.paged SET v = N'kaynak' WHERE id <> 3;
+GRANT SELECT, INSERT, UPDATE, DELETE ON dbo.vals TO app;
+GRANT SELECT, INSERT, ALTER ON dbo.auto TO app;
+GRANT SELECT, INSERT ON dbo.auto_noalter TO app;
+GRANT SELECT, INSERT, UPDATE ON dbo.locked TO app;
+GRANT SELECT, INSERT, UPDATE ON dbo.stale TO app;
+GRANT SELECT, INSERT, UPDATE ON dbo.paged TO app;
+GRANT SELECT, INSERT ON dbo.versioned TO app;
+GRANT SELECT, INSERT ON dbo.collated TO app;
+GRANT SELECT, INSERT ON dbo.scaled TO app;
+GRANT SELECT, INSERT, DELETE ON dbo.referenced TO app;
+";
+
+const TRANSFER: &str = "native-data-transfer";
+
+/// A transfer of `rows` of `dbo.table` from `tfa` to `tfb`: the target read-only for a review and writable for an
+/// apply, the source always read-only.
+fn transfer_request(server: &Server, table: &str, review: bool, layouts: (&str, &str), rows: serde_json::Value) -> Vec<u8> {
+    request(TRANSFER, server.port, &server.ca("ca"), |value| {
+        let mut source = value["source"].clone();
+        source["database"] = "tfa".into();
+        value["source"]["database"] = "tfb".into();
+        value["source"]["read_only"] = review.into();
+        let object = serde_json::json!({"schema": "dbo", "name": table, "kind": "table"});
+        value["object"] = object.clone();
+        value["native_data_transfer"] = serde_json::json!({
+            "source": source, "object": object, "environment": "staging", "source_layout": layouts.0, "target_layout": layouts.1,
+            "rows": rows, "review": review,
+        });
+    })
+}
+
+/// The layout and each row's key digests and revision, by integer key, of a snapshot of `dbo.table` in `database`.
+fn transfer_snapshot(server: &Server, database: &str, table: &str) -> (String, std::collections::HashMap<i64, (serde_json::Value, String)>) {
+    let snapshot = data_snapshot(server, database, "dbo", table, |_| {})["native_data_snapshot"].clone();
+    let layout = snapshot["layout_revision"].as_str().unwrap_or_else(|| panic!("{snapshot}")).to_owned();
+    let columns = snapshot["columns"].as_array().unwrap();
+    let id = columns.iter().position(|column| column["name"] == "id").unwrap();
+    let rows = data_rows(&snapshot)
+        .iter()
+        .map(|row| {
+            let text = row["cells"][id]["display"]["text"].as_str().unwrap();
+            (text.parse::<i64>().unwrap(), (row["key"].clone(), row["revision"].as_str().unwrap().to_owned()))
+        })
+        .collect();
+    (layout, rows)
+}
+
+/// A snapshot offers no deletion from a table another table refers to, and offers it from a table no foreign key
+/// refers to.
+fn snapshots_offer_deletions_only_without_inbound_foreign_keys(server: &Server) {
+    let referenced = data_snapshot(server, "tfb", "dbo", "referenced", |_| {})["native_data_snapshot"].clone();
+    assert_eq!(referenced["deletion_supported"], false, "{referenced}");
+    let unreferenced = data_snapshot(server, "tfa", "dbo", "referenced", |_| {})["native_data_snapshot"].clone();
+    assert_eq!(unreferenced["deletion_supported"], true, "{unreferenced}");
+}
+
+/// Without a machine policy a SQL Server transfer is refused before it connects, its review included.
+fn transfers_need_the_machine_policy(server: &Server) {
+    let digest = "a".repeat(64);
+    let rows = serde_json::json!([{"signed_key": [1], "source_revision": digest}]);
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    for review in [true, false] {
+        for port in [server.port, closed] {
+            let mut body: serde_json::Value = serde_json::from_slice(&transfer_request(server, "locked", review, (&digest, &digest), rows.clone())).unwrap();
+            body["source"]["port"] = port.into();
+            body["native_data_transfer"]["source"]["port"] = port.into();
+            let outcome = run_timed(&rust_driver(), &["--native-protocol=32", TRANSFER], &serde_json::to_vec(&body).unwrap(), true, None, &[]).0;
+            let reply: serde_json::Value = serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_default();
+            assert_eq!(reply["policy_denied"], true, "{}", outcome.stdout);
+        }
+    }
+    let count = server.sql("tfb", "SET NOCOUNT ON; SELECT 'n=' + CONVERT(varchar(5), COUNT(*)) FROM dbo.locked").unwrap();
+    assert!(count.contains("n=0"), "{count}");
+}
+
+#[cfg(feature = "test-machine-policy")]
+fn transfers_apply(server: &Server) {
+    let policy = server.dir.path().join("transfer-policy.json");
+    let policy_text = serde_json::json!({
+        "version": 2,
+        "allowed_write_environments": ["staging"],
+        "endpoints": [{"engine": "sqlserver", "host": "127.0.0.1", "port": server.port, "database": "tfb", "environment": "staging"}],
+    });
+    std::fs::write(&policy, policy_text.to_string()).unwrap();
+    let policy = policy.to_str().unwrap().to_owned();
+    let send = |table: &str, review: bool, layouts: (&str, &str), rows: serde_json::Value| -> serde_json::Value {
+        let body = transfer_request(server, table, review, layouts, rows);
+        let env = [("DATAFLECT_TEST_MACHINE_POLICY", policy.as_str())];
+        let outcome = run_timed(&rust_driver(), &["--native-protocol=32", TRANSFER], &body, true, None, &env).0;
+        assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+        serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))
+    };
+    let issue = |reply: &serde_json::Value| reply["native_data_transfer_issue"]["code"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned();
+    let cell = |sql: &str| -> String {
+        let out = server.sql("tfb", &format!("SET NOCOUNT ON; SELECT 'v=' + {sql}")).unwrap();
+        out.lines().find_map(|line| line.trim().strip_prefix("v=").map(str::to_owned)).unwrap_or_else(|| "NULL".into())
+    };
+    let count = |table: &str| cell(&format!("CONVERT(varchar(10), COUNT(*)) FROM dbo.{table}"));
+    // A reviewed digest-key transfer from two snapshots: rows only in the source are inserted, a changed row updated
+    // and a row only in the target deleted.
+    let snapshots = |table: &str| (transfer_snapshot(server, "tfa", table), transfer_snapshot(server, "tfb", table));
+    let ((source_layout, source), (target_layout, target)) = snapshots("vals");
+    let layouts = (source_layout.as_str(), target_layout.as_str());
+    let rows = serde_json::json!([
+        {"key": source[&1].0, "source_revision": source[&1].1},
+        {"key": source[&2].0, "source_revision": source[&2].1},
+        {"key": source[&3].0, "source_revision": source[&3].1, "target_revision": target[&3].1},
+        {"key": target[&4].0, "target_revision": target[&4].1},
+    ]);
+    let review = send("vals", true, layouts, rows.clone());
+    let statements = review["native_data_transfer"]["statements"].as_array().unwrap_or_else(|| panic!("{review}"));
+    assert_eq!(statements.len(), 4, "{review}");
+    assert!(statements[0].as_str().unwrap().starts_with("INSERT INTO [dbo].[vals] ([id],[name],[latin],"), "{review}");
+    assert!(statements[0].as_str().unwrap().contains("CONVERT(varchar(20),CONVERT(nvarchar(max),@p3) COLLATE Turkish_CI_AS)"), "{review}");
+    assert!(statements[2].as_str().unwrap().starts_with("UPDATE [dbo].[vals] SET "), "{review}");
+    assert_eq!(statements[3], "DELETE FROM [dbo].[vals] WHERE [id]=CONVERT(int,@k1)", "{review}");
+    assert!(review["native_data_transfer"].get("identity_insert").is_none(), "{review}");
+    assert_eq!(count("vals"), "3", "a review writes nothing");
+    let applied = send("vals", false, layouts, rows);
+    assert_eq!(applied["native_data_transfer"], serde_json::json!({"rows": 4}), "{applied}");
+    // Every stored value is the source's, byte for byte, in the other database: Unicode, Turkish single-byte text,
+    // decimals, dates, offsets, floats, a real, a GUID, binary, bits and NULLs.
+    let same = "SET NOCOUNT ON; SELECT 'same=' + CONVERT(varchar(5), COUNT(*)) FROM tfa.dbo.vals AS a JOIN tfb.dbo.vals AS b ON b.id = a.id
+        WHERE a.id IN (1, 2, 3, 5) AND EXISTS (SELECT CONVERT(varbinary(max), a.name), CONVERT(varbinary(max), a.latin), CONVERT(varbinary(max), a.price),
+        CONVERT(varbinary(max), a.made), CONVERT(varbinary(max), a.at), CONVERT(varbinary(max), a.ratio), CONVERT(varbinary(max), a.small),
+        CONVERT(varbinary(max), a.guid), a.blob, CONVERT(varbinary(max), a.flag), CONVERT(varbinary(max), a.day), CONVERT(varbinary(max), a.fixed)
+        INTERSECT SELECT CONVERT(varbinary(max), b.name), CONVERT(varbinary(max), b.latin), CONVERT(varbinary(max), b.price),
+        CONVERT(varbinary(max), b.made), CONVERT(varbinary(max), b.at), CONVERT(varbinary(max), b.ratio), CONVERT(varbinary(max), b.small),
+        CONVERT(varbinary(max), b.guid), b.blob, CONVERT(varbinary(max), b.flag), CONVERT(varbinary(max), b.day), CONVERT(varbinary(max), b.fixed))";
+    assert!(server.sql("master", same).unwrap().contains("same=4"));
+    assert_eq!(cell("CONVERT(varchar(20), CONVERT(varbinary(20), latin), 2) FROM dbo.vals WHERE id = 1"), "F0FDFEE7F6");
+    assert_eq!(cell("CONVERT(varchar(20), CONVERT(varbinary(20), fixed), 2) FROM dbo.vals WHERE id = 1"), "FEF02020");
+    assert_eq!(cell("CONVERT(varchar(5), COUNT(*)) FROM dbo.vals WHERE id = 2 AND name IS NULL AND blob IS NULL AND ratio IS NULL"), "1");
+    assert_eq!(cell("CONVERT(varchar(5), COUNT(*)) FROM dbo.vals WHERE id = 4"), "0");
+    assert_eq!(count("vals"), "4");
+    let (_, after) = transfer_snapshot(server, "tfb", "vals");
+    for id in [1, 2, 3, 5] {
+        assert_eq!(after[&id].1, source[&id].1, "row {id}");
+    }
+
+    // An identity key is inserted as the source has it, under IDENTITY_INSERT, which the review announces. The
+    // target's identity counter moves to the inserted value, so the next generated key follows it.
+    let ((source_layout, source), (target_layout, _)) = snapshots("auto");
+    let rows = serde_json::json!([{"key": source[&1000].0, "source_revision": source[&1000].1}]);
+    let review = send("auto", true, (&source_layout, &target_layout), rows.clone());
+    assert_eq!(review["native_data_transfer"]["identity_insert"], true, "{review}");
+    assert_eq!(
+        review["native_data_transfer"]["statements"],
+        serde_json::json!(["INSERT INTO [dbo].[auto] ([id],[note]) VALUES (CONVERT(int,@p1),CONVERT(nvarchar(20),@p2))"])
+    );
+    assert_eq!(send("auto", false, (&source_layout, &target_layout), rows)["native_data_transfer"]["rows"], 1);
+    assert_eq!(cell("note FROM dbo.auto WHERE id = 1000"), "bin");
+    assert_eq!(cell("CONVERT(varchar(20), IDENT_CURRENT('dbo.auto'))"), "1000");
+    server.exec("tfb", "INSERT INTO dbo.auto (note) VALUES (N'sonraki');");
+    assert_eq!(cell("CONVERT(varchar(20), id) FROM dbo.auto WHERE note = N'sonraki'"), "1001");
+    // Without ALTER on the table the review refuses the identity insert.
+    let ((source_layout, source), (target_layout, _)) = snapshots("auto_noalter");
+    let rows = serde_json::json!([{"key": source[&7].0, "source_revision": source[&7].1}]);
+    assert_eq!(issue(&send("auto_noalter", true, (&source_layout, &target_layout), rows)), "target_unavailable");
+
+    // Columns of another collation or scale are refused; so are a rowversion and a table another table refers to.
+    for table in ["collated", "scaled"] {
+        let ((source_layout, source), (target_layout, _)) = snapshots(table);
+        let rows = serde_json::json!([{"key": source[&1].0, "source_revision": source[&1].1}]);
+        assert_eq!(issue(&send(table, true, (&source_layout, &target_layout), rows)), "incompatible", "{table}");
+    }
+    let ((source_layout, source), (target_layout, _)) = snapshots("versioned");
+    let rows = serde_json::json!([{"key": source[&1].0, "source_revision": source[&1].1}]);
+    assert_eq!(issue(&send("versioned", true, (&source_layout, &target_layout), rows)), "unsupported_target");
+    let ((source_layout, source), (target_layout, _)) = snapshots("referenced");
+    let rows = serde_json::json!([{"key": source[&1].0, "source_revision": source[&1].1}]);
+    assert_eq!(issue(&send("referenced", true, (&source_layout, &target_layout), rows)), "unsupported_target");
+    assert_eq!(count("collated"), "0");
+    assert_eq!(count("referenced"), "0");
+
+    // A source row changed after the review is a conflict, and nothing is written.
+    let ((source_layout, source), (target_layout, _)) = snapshots("stale");
+    let rows = serde_json::json!([{"key": source[&1].0, "source_revision": source[&1].1}]);
+    assert_eq!(send("stale", true, (&source_layout, &target_layout), rows.clone())["native_data_transfer"]["rows"], 1);
+    server.exec("tfa", "UPDATE dbo.stale SET qty = 2 WHERE id = 1;");
+    assert_eq!(issue(&send("stale", false, (&source_layout, &target_layout), rows)), "conflict");
+    assert_eq!(count("stale"), "0");
+
+    // A target table another session holds cannot be locked within the lock timeout, and nothing is written.
+    let ((source_layout, source), (target_layout, _)) = snapshots("locked");
+    let rows = serde_json::json!([{"key": source[&1].0, "source_revision": source[&1].1}]);
+    std::thread::scope(|scope| {
+        let holder =
+            scope.spawn(|| server.sql("tfb", "BEGIN TRAN; SELECT TOP (1) 1 FROM dbo.locked WITH (TABLOCKX, HOLDLOCK); WAITFOR DELAY '00:00:20'; ROLLBACK;"));
+        let held = "SET NOCOUNT ON; SELECT 'n=' + CONVERT(varchar(5), COUNT(*)) FROM sys.dm_tran_locks
+            WHERE resource_type = 'OBJECT' AND resource_associated_entity_id = OBJECT_ID('dbo.locked') AND request_mode = 'X'";
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !server.sql("tfb", held).unwrap_or_default().contains("n=1") {
+            assert!(Instant::now() < deadline, "the other session never locked the table");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(issue(&send("locked", false, (&source_layout, &target_layout), rows.clone())), "target_unavailable");
+        holder.join().unwrap();
+    });
+    assert_eq!(count("locked"), "0");
+    assert_eq!(send("locked", false, (&source_layout, &target_layout), rows)["native_data_transfer"]["rows"], 1);
+    assert_eq!(count("locked"), "1");
+
+    // Integer keys from scan pages: an insert past the target's rows and an update, proved by the scans' layouts.
+    let source_scan = scan_all_as(server, "tfa", "paged");
+    let target_scan = scan_all_as(server, "tfb", "paged");
+    let revision = |scanned: &Scanned, id: i64| scanned.revisions[scanned.keys.iter().position(|key| *key == serde_json::json!([id])).unwrap()].clone();
+    let rows = serde_json::json!([
+        {"signed_key": [11], "source_revision": revision(&source_scan, 11)},
+        {"signed_key": [3], "source_revision": revision(&source_scan, 3), "target_revision": revision(&target_scan, 3)},
+    ]);
+    let layouts = (source_scan.layout.as_deref().unwrap(), target_scan.layout.as_deref().unwrap());
+    let review = send("paged", true, layouts, rows.clone());
+    assert_eq!(
+        review["native_data_transfer"]["statements"],
+        serde_json::json!([
+            "INSERT INTO [dbo].[paged] ([id],[v]) VALUES (CONVERT(bigint,@p1),CONVERT(nvarchar(10),@p2))",
+            "UPDATE [dbo].[paged] SET [v]=CONVERT(nvarchar(10),@p1) WHERE [id]=CONVERT(bigint,@k1)"
+        ]),
+        "{review}"
+    );
+    assert_eq!(send("paged", false, layouts, rows)["native_data_transfer"]["rows"], 2);
+    assert_eq!(cell("CONVERT(varchar(5), COUNT(*)) FROM dbo.paged WHERE v = N'kaynak'"), "11");
+    let after = scan_all_as(server, "tfb", "paged");
+    assert_eq!(revision(&after, 11), revision(&source_scan, 11));
+    assert_eq!(revision(&after, 3), revision(&source_scan, 3));
+}
+
+/// Every page of a scan of `dbo.table` in `database`.
+#[cfg(feature = "test-machine-policy")]
+fn scan_all_as(server: &Server, database: &str, table: &str) -> Scanned {
+    scan_all(server, database, "dbo", table, 1024)
 }

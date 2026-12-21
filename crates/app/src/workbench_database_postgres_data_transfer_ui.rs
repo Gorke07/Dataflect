@@ -27,6 +27,10 @@ impl Outcome {
             Self::Unknown => t("The target did not confirm the commit. Compare the tables again to check their current data.").to_owned(),
             Self::Pending(_) => t("The previous transfer still needs verification. Compare again to check the target.").to_owned(),
             Self::Rejected(issue) => match issue {
+                // SQL Server copies stored values exactly, so it names the rules a table must meet.
+                DataTransferIssue::UnsupportedTarget if engine == Some(Engine::SqlServer) => t(
+                    "SQL Server cannot transfer rows into this table. It needs a primary key and no triggers, foreign keys, check constraints, rowversion or computed columns, and the selected rows must not change a key or identity column.",
+                ),
                 DataTransferIssue::UnsupportedTarget => t("The target table does not support transactional row transfer."),
                 DataTransferIssue::DeleteDependencies if engine == Some(Engine::Mysql) => {
                     t("The target table has an incoming foreign key. Selected rows were not deleted.")
@@ -34,7 +38,13 @@ impl Outcome {
                 DataTransferIssue::DeleteDependencies => t("A foreign key can change other rows when a selected target row is deleted."),
                 DataTransferIssue::DeleteVerification => t("Dataflect could not verify safe deletion. Check the target table name and PROCESS privilege."),
                 DataTransferIssue::SourceUnavailable => t("The source table could not be read for transfer."),
+                DataTransferIssue::TargetUnavailable if engine == Some(Engine::SqlServer) => t(
+                    "The target table could not be written. Check that the login may insert, update and delete its rows, holds VIEW DEFINITION in the database and ALTER on a table with an identity column, and that the table is not locked.",
+                ),
                 DataTransferIssue::TargetUnavailable => t("The target table could not be written. Check its permissions."),
+                DataTransferIssue::Incompatible if engine == Some(Engine::SqlServer) => t(
+                    "The table structure changed, or a column differs between the tables. SQL Server transfers need the same column names with the same declared types, lengths, precision, scale and collations.",
+                ),
                 DataTransferIssue::Incompatible => t("The table structure changed or is incompatible with this transfer."),
                 DataTransferIssue::Limit => t("The transfer exceeds the supported data limits."),
                 _ => t("The transfer was rejected before commit."),
@@ -97,7 +107,7 @@ impl DatabasePage {
             Stage::Selecting | Stage::Job(_) => unreachable!("handled in separate view"),
         };
         let body = match &transfer.stage {
-            Stage::Review { plan, statements } => transfer_review(report, transfer, plan, statements, target_engine, p).into_any_element(),
+            Stage::Review { plan, review } => transfer_review(report, transfer, plan, review, target_engine, p).into_any_element(),
             Stage::Preparing => div().track_focus(&transfer.focus[2]).into_any_element(),
             Stage::Applying => div()
                 .id("postgres-data-transfer-progress")
@@ -428,10 +438,11 @@ fn transfer_review(
     report: &Report,
     transfer: &Transfer,
     plan: &DataTransferPlan,
-    statements: &[String],
+    review: &DataTransferReview,
     target_engine: Option<Engine>,
     p: &Palette,
 ) -> gpui::Div {
+    let statements = &review.statements;
     let scroll = transfer.scroll.clone();
     let deleted = plan.deleted();
     let inserts = tn("{} insert", "{} inserts", plan.inserted(), &[]);
@@ -459,6 +470,18 @@ fn transfer_review(
                         .child(counts),
                 )
                 .child(div().text_color(c(p.text_muted)).child(t("The target is updated only if all selected rows still match this comparison.")))
+                // SQL Server advances an identity counter to an explicitly inserted value, and a rolled-back insert
+                // does not move it back, so the user learns it before applying.
+                .when(review.identity_insert, |summary| {
+                    let notice = t("The target table's identity counter may advance to the inserted keys, even if the transfer is rolled back.");
+                    summary.child(
+                        div()
+                            .relative()
+                            .text_color(c(p.text_muted))
+                            .child(control(Control::text(t("Database Manager"), "postgres-transfer-identity", accesskit::Role::Status, notice)))
+                            .child(notice),
+                    )
+                })
                 .when(deleted != 0, |summary| {
                     summary
                         .child(

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::workbench::database_glue::transfer_journal::Pending;
-use driver::{DataTransferEndpoint, DataTransferError, DataTransferPlan, MAX_DATA_TRANSFER_ROWS};
+use driver::{DataTransferEndpoint, DataTransferError, DataTransferPlan, DataTransferReview, MAX_DATA_TRANSFER_ROWS};
 use model::RowDifference;
 
 #[path = "workbench_database_postgres_data_jobs_ui.rs"]
@@ -25,7 +25,7 @@ pub(super) struct Transfer {
 enum Stage {
     Selecting,
     Preparing,
-    Review { plan: DataTransferPlan, statements: Vec<String> },
+    Review { plan: DataTransferPlan, review: DataTransferReview },
     Applying,
     Finished(Outcome),
     Job(Box<job_view::State>),
@@ -91,10 +91,12 @@ impl Transfer {
         }
     }
 
+    /// Whether the target may be written: a transfer is a reviewed SQL write, so a SQL Server target needs the exact
+    /// managed rule its row edits and SQL writes need.
     pub(super) fn write_allowed(&self, policy: &policy::Policy) -> bool {
         self.pair.as_ref().is_some_and(|pair| {
             let profile = &pair.target.profile;
-            policy.allows_for(&profile.endpoint, profile.environment)
+            policy.allows_sql_write(&profile.endpoint, profile.environment)
         })
     }
 
@@ -209,7 +211,7 @@ impl DatabasePage {
         let Intent::Data { relation, .. } = &report.scope else { return };
         let Some(transfer) = &mut report.transfer else { return };
         let Some(pair) = transfer.pair.clone() else { return };
-        let Some((_, environment)) = edit::write_profile(&pair.target.profile) else { return };
+        let Some((_, environment)) = edit::sql_write_profile(&pair.target.profile) else { return };
         let source_relation = relation.clone();
         let target_relation = transfer.target.clone();
         let engine = pair.target_login.endpoint.engine;
@@ -217,20 +219,25 @@ impl DatabasePage {
         window.focus(&transfer.focus[2]);
         let (work, token) = self.postgres.start_work(WorkKind::ReviewingDataTransfer);
         let task = cx.background_spawn(async move {
-            let preview = || -> Result<Vec<String>, Outcome> {
+            let preview = || -> Result<DataTransferReview, Outcome> {
                 pair.ensure_current().map_err(|_| Outcome::ProfileChanged)?;
+                // A SQL Server review proves the target's write permissions, so it runs only under the current machine
+                // policy's exact rule, as a SQL Server import inspection does; the driver checks the rule again.
+                if engine == Engine::SqlServer && !pair.target.store.allows_sql_write(&pair.target.profile) {
+                    return Err(Outcome::NotStarted(Notice::Failed(driver::ProbeError::PolicyDenied).label().to_owned()));
+                }
                 let login = &pair.source_login;
                 let source = DataTransferEndpoint { endpoint: &login.endpoint, password: &login.password, ca: login.ca.as_deref(), relation: &source_relation };
                 let login = &pair.target_login;
                 let target = DataTransferEndpoint { endpoint: &login.endpoint, password: &login.password, ca: login.ca.as_deref(), relation: &target_relation };
-                let statements = driver::review_data_transfer(source, target, environment, &plan, &token).map_err(|error| match error {
+                let review = driver::review_data_transfer(source, target, environment, &plan, &token).map_err(|error| match error {
                     DataTransferError::Conflict => Outcome::Conflict,
                     DataTransferError::Rejected(issue) => Outcome::Rejected(issue),
                     DataTransferError::NotStarted(error) => Outcome::NotStarted(Notice::Failed(error).label().to_owned()),
                     DataTransferError::OutcomeUnknown => Outcome::NotStarted(Notice::Failed(driver::ProbeError::InvalidResponse).label().to_owned()),
                 })?;
                 pair.ensure_current().map_err(|_| Outcome::ProfileChanged)?;
-                Ok(statements)
+                Ok(review)
             };
             (preview(), plan)
         });
@@ -245,8 +252,8 @@ impl DatabasePage {
                     return;
                 };
                 match result {
-                    Ok(statements) => {
-                        transfer.stage = Stage::Review { plan, statements };
+                    Ok(review) => {
+                        transfer.stage = Stage::Review { plan, review };
                         transfer.scroll.set_offset(gpui::point(px(0.), px(0.)));
                         if cx.global::<Settings>().database_enabled {
                             window.focus(&transfer.focus[2]);
@@ -273,7 +280,7 @@ impl DatabasePage {
         let Intent::Data { relation, .. } = &report.scope else { return };
         let Some(transfer) = &mut report.transfer else { return };
         let Some(pair) = transfer.pair.take() else { return };
-        if edit::write_profile(&pair.target.profile).is_none() {
+        if edit::sql_write_profile(&pair.target.profile).is_none() {
             return;
         }
         let Stage::Review { plan, .. } = std::mem::replace(&mut transfer.stage, Stage::Applying) else { return };
@@ -324,12 +331,12 @@ impl DatabasePage {
 }
 
 pub(super) fn execute(pair: &Pair, source: &RemoteRelation, target: &RemoteRelation, plan: &DataTransferPlan, token: &QueryCancellation) -> Outcome {
-    let Some((profile, environment)) = edit::write_profile(&pair.target.profile) else { return Outcome::ProfileChanged };
+    let Some((profile, environment)) = edit::sql_write_profile(&pair.target.profile) else { return Outcome::ProfileChanged };
     let result = edit::audit_approved_write(
         audit::Operation::Transfer,
         &profile,
         || {
-            pair.target.store.with_current_profile(&profile, || {
+            pair.target.store.with_current_sql_write_profile(&profile, || {
                 if pair.ensure_current().is_err() {
                     return None;
                 }

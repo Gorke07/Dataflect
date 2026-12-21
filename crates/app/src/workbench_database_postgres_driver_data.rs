@@ -460,6 +460,14 @@ pub(in super::super) struct DataTransferSummary {
     pub(in super::super) deleted: usize,
 }
 
+/// The reviewed statements of a transfer, one per row, and whether the apply inserts explicit values into an identity
+/// column (SQL Server only): the identity counter of the target table may then advance, even if the apply rolls back.
+#[derive(Debug, Eq, PartialEq)]
+pub(in super::super) struct DataTransferReview {
+    pub(in super::super) statements: Vec<String>,
+    pub(in super::super) identity_insert: bool,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(in super::super) enum DataTransferError {
     NotStarted(ProbeError),
@@ -497,13 +505,27 @@ pub(super) struct TransferPayload<'a> {
     review: bool,
 }
 
+impl<'a> TransferPayload<'a> {
+    pub(super) fn source(&self) -> &Source<'a> {
+        &self.source
+    }
+
+    pub(super) fn object(&self) -> &'a RemoteRelation {
+        self.object
+    }
+
+    pub(super) fn review(&self) -> bool {
+        self.review
+    }
+}
+
 pub(in super::super) fn review_data_transfer(
     source: DataTransferEndpoint<'_>,
     target: DataTransferEndpoint<'_>,
     environment: WriteEnvironment,
     plan: &DataTransferPlan,
     cancellation: &QueryCancellation,
-) -> Result<Vec<String>, DataTransferError> {
+) -> Result<DataTransferReview, DataTransferError> {
     let not_started = DataTransferError::NotStarted;
     let mut request = transfer_request(source, target, environment, plan).map_err(not_started)?;
     request.source.read_only = true;
@@ -554,7 +576,8 @@ fn transfer_request<'a>(
             && valid_relation(peer.endpoint.engine, peer.relation)
             && peer.ca.is_none_or(|ca| ca.len() <= MAX_CA_BYTES && !ca.trim().is_empty())
     };
-    if !target.endpoint.engine.supports_full_workspace()
+    // SQL Server transfers copy rows between tables of SQL Server alone, as PostgreSQL and MySQL transfers do.
+    if !(target.endpoint.engine.supports_full_workspace() || target.endpoint.engine == Engine::SqlServer)
         || source.endpoint.engine != target.endpoint.engine
         || source.endpoint == target.endpoint && source.relation == target.relation
         || !valid(source)
@@ -592,6 +615,9 @@ struct TransferEnvelope {
 struct TransferReceipt {
     rows: usize,
     statements: Option<Vec<String>>,
+    /// Sent by SQL Server only, when the transfer inserts into an identity column.
+    #[serde(default)]
+    identity_insert: bool,
 }
 
 #[derive(Deserialize)]
@@ -615,7 +641,7 @@ fn parse_transfer_response(response: &[u8], plan: &DataTransferPlan) -> Result<D
     }
 }
 
-fn parse_transfer_review(response: &[u8], plan: &DataTransferPlan) -> Result<Vec<String>, DataTransferError> {
+fn parse_transfer_review(response: &[u8], plan: &DataTransferPlan) -> Result<DataTransferReview, DataTransferError> {
     let invalid = || DataTransferError::NotStarted(ProbeError::InvalidResponse);
     if response.len() as u64 > TRANSFER_REVIEW_RESPONSE_BYTES {
         return Err(invalid());
@@ -630,7 +656,7 @@ fn parse_transfer_review(response: &[u8], plan: &DataTransferPlan) -> Result<Vec
             {
                 return Err(invalid());
             }
-            Ok(statements)
+            Ok(DataTransferReview { statements, identity_insert: receipt.identity_insert })
         }
         (None, Some(issue), false) if issue.code == DataTransferIssue::Conflict => Err(DataTransferError::Conflict),
         (None, Some(issue), false) if issue.code != DataTransferIssue::CommitUnconfirmed => Err(DataTransferError::Rejected(issue.code)),
@@ -676,6 +702,101 @@ mod tests {
         refused(&|request| request.object = Some(view));
         let long: &'static RemoteRelation = Box::leak(Box::new(RemoteRelation { schema: "dbo".into(), name: "n".repeat(129), kind: "table".into() }));
         refused(&|request| request.object = Some(long));
+    }
+
+    #[test]
+    fn sql_server_transfers_pass_the_wire_gate_as_reviews_and_applies_of_direct_connections() {
+        let endpoint = |database: &str| Endpoint::parse_for(Engine::SqlServer, &format!("writer@localhost:1433 {database}")).unwrap();
+        let (origin_endpoint, target_endpoint) = (endpoint("origin"), endpoint("destination"));
+        let origin = RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "table".into() };
+        let destination = RemoteRelation { schema: "sales".into(), name: "items".into(), kind: "table".into() };
+        let source = DataTransferEndpoint { endpoint: &origin_endpoint, password: "read", ca: Some("test-ca"), relation: &origin };
+        let target = DataTransferEndpoint { endpoint: &target_endpoint, password: "write", ca: Some("test-ca"), relation: &destination };
+        let row = |key, target_revision| IndexedTransferRow { key: vec![KeyPart::Integer(key)], source_revision: Digest([3; 32]), target_revision };
+        let indexed = DataTransferPlan::new_indexed(Digest([1; 32]), Digest([2; 32]), vec![row(-7, None), row(9, Some(Digest([4; 32])))]).unwrap();
+        let digests = DataTransferPlan::new(
+            Digest([1; 32]),
+            Digest([2; 32]),
+            vec![TransferRow { key: vec![Digest([5; 32])], source_revision: None, target_revision: Some(Digest([6; 32])) }],
+        );
+        // The review and the apply the transfer flow builds, as review_data_transfer and apply_data_transfer send them.
+        let review = |plan| {
+            let mut request = transfer_request(source, target, WriteEnvironment::Staging, plan).unwrap();
+            request.source.read_only = true;
+            request.native_data_transfer.as_mut().unwrap().review = true;
+            request
+        };
+        let apply = |plan| transfer_request(source, target, WriteEnvironment::Staging, plan).unwrap();
+        for plan in [&indexed, &digests] {
+            assert_eq!(review(plan).validate_wire(), Ok(()));
+            assert_eq!(apply(plan).validate_wire(), Ok(()));
+        }
+        let value = serde_json::to_value(apply(&indexed)).unwrap();
+        assert_eq!((&value["source"]["engine"], &value["source"]["read_only"]), (&json!("sqlserver"), &json!(false)));
+        assert_eq!(value["native_data_transfer"]["source"]["read_only"], true);
+        assert_eq!(value["native_data_transfer"]["rows"][0]["signed_key"], json!([-7]));
+
+        // Each change below leaves a request the SQL Server driver would refuse, so the app never sends it.
+        let refused = |request: &mut Request<'_>, change: &dyn Fn(&mut Request<'_>)| {
+            change(request);
+            assert_eq!(request.validate_wire(), Err(ProbeError::Rejected));
+        };
+        refused(&mut review(&indexed), &|request| request.source.read_only = false);
+        refused(&mut apply(&indexed), &|request| request.source.read_only = true);
+        refused(&mut apply(&indexed), &|request| request.native_data_transfer.as_mut().unwrap().review = true);
+        refused(&mut review(&indexed), &|request| request.native_data_transfer.as_mut().unwrap().review = false);
+        refused(&mut apply(&indexed), &|request| request.source.ssh_bastion = Some("bastion"));
+        refused(&mut apply(&indexed), &|request| request.source.client_identity_required = true);
+        refused(&mut apply(&indexed), &|request| request.native_data_transfer.as_mut().unwrap().source.read_only = false);
+        refused(&mut apply(&indexed), &|request| request.native_data_transfer.as_mut().unwrap().source.ssh_bastion = Some("bastion"));
+        refused(&mut apply(&indexed), &|request| request.native_data_transfer.as_mut().unwrap().source.ca_certificate_pem = Some(" "));
+        refused(&mut apply(&indexed), &|request| request.native_data_transfer.as_mut().unwrap().source.engine = "postgres");
+        refused(&mut apply(&indexed), &|request| request.native_data_transfer = None);
+        refused(&mut apply(&indexed), &|request| request.object = None);
+        refused(&mut apply(&indexed), &|request| request.sql = Some("SELECT 1"));
+        let view: &'static RemoteRelation = Box::leak(Box::new(RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "view".into() }));
+        refused(&mut apply(&indexed), &|request| request.object = Some(view));
+        refused(&mut apply(&indexed), &|request| request.native_data_transfer.as_mut().unwrap().object = view);
+        let long: &'static RemoteRelation = Box::leak(Box::new(RemoteRelation { schema: "dbo".into(), name: "n".repeat(129), kind: "table".into() }));
+        refused(&mut apply(&indexed), &|request| request.native_data_transfer.as_mut().unwrap().object = long);
+        // A transfer payload is admitted by no other SQL Server operation.
+        refused(&mut review(&indexed), &|request| request.operation = "native-data-snapshot");
+
+        // No transfer is built between engines, and SQL Server keys are integers.
+        let postgres = Endpoint::parse_for(Engine::Postgres, "writer@localhost:5432 origin").unwrap();
+        let mixed = DataTransferEndpoint { endpoint: &postgres, ..source };
+        assert!(matches!(transfer_request(mixed, target, WriteEnvironment::Staging, &indexed), Err(ProbeError::Rejected)));
+        let uuid = IndexedTransferRow { key: vec![KeyPart::Uuid { uuid: uuid::Uuid::nil() }], source_revision: Digest([3; 32]), target_revision: None };
+        let uuid = DataTransferPlan::new_indexed(Digest([1; 32]), Digest([2; 32]), vec![uuid]).unwrap();
+        assert!(matches!(transfer_request(source, target, WriteEnvironment::Staging, &uuid), Err(ProbeError::Rejected)));
+    }
+
+    #[test]
+    fn sql_server_reviews_carry_whether_an_identity_counter_may_advance() {
+        let plan = DataTransferPlan::new(
+            Digest([1; 32]),
+            Digest([2; 32]),
+            vec![TransferRow { key: vec![Digest([5; 32])], source_revision: Some(Digest([6; 32])), target_revision: None }],
+        );
+        let review = |json: &str| parse_transfer_review(json.as_bytes(), &plan);
+        let statement = "INSERT INTO [dbo].[auto] ([id]) VALUES (CONVERT(int,@p1))";
+        assert_eq!(
+            review(&format!(r#"{{"native_data_transfer":{{"rows":1,"statements":["{statement}"],"identity_insert":true}}}}"#)),
+            Ok(DataTransferReview { statements: vec![statement.into()], identity_insert: true })
+        );
+        // PostgreSQL and MySQL replies carry no such field.
+        assert_eq!(
+            review(&format!(r#"{{"native_data_transfer":{{"rows":1,"statements":["{statement}"]}}}}"#)),
+            Ok(DataTransferReview { statements: vec![statement.into()], identity_insert: false })
+        );
+        assert_eq!(
+            review(r#"{"native_data_transfer":{"rows":1,"statements":["x"],"identity_insert":"yes"}}"#),
+            Err(DataTransferError::NotStarted(ProbeError::InvalidResponse))
+        );
+        assert_eq!(
+            parse_transfer_response(br#"{"native_data_transfer":{"rows":1,"identity_insert":true}}"#, &plan),
+            Ok(DataTransferSummary { inserted: 1, updated: 0, deleted: 0 })
+        );
     }
 
     #[test]

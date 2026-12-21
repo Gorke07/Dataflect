@@ -17,6 +17,7 @@ const IMPORT_APPLY: &str = "native-import-apply";
 const DATA_SNAPSHOT: &str = "native-data-snapshot";
 const DATA_SCAN: &str = "native-data-scan";
 const DATA_PROBE: &str = "native-data-probe";
+const DATA_TRANSFER: &str = "native-data-transfer";
 const EDIT_RESPONSE_BYTES: u64 = 4096;
 const EDIT_BATCH_REVIEW_BYTES: u64 = 32 * 1024;
 const EDIT_TIMEOUT: Duration = Duration::from_secs(32);
@@ -58,9 +59,12 @@ impl Request<'_> {
         let migration = matches!(self.operation, MIGRATION_REVIEW | MIGRATION_APPLY);
         let sql_write = matches!(self.operation, SQL_WRITE_REVIEW | SQL_WRITE_APPLY);
         let import = matches!(self.operation, IMPORT_INSPECT | IMPORT_PREVIEW | IMPORT_APPLY);
-        // Only a row edit, SQL write, migration or import apply writes, and only those connect without the read-only
-        // flag.
-        if source.read_only == matches!(self.operation, EDIT_APPLY | SQL_WRITE_APPLY | MIGRATION_APPLY | IMPORT_APPLY)
+        let transfer = self.operation == DATA_TRANSFER;
+        // A data transfer reviews through the read-only connection and applies through a writable one.
+        let transfer_apply = transfer && self.native_data_transfer.as_ref().is_some_and(|payload| !payload.review());
+        // Only a row edit, SQL write, migration, import or transfer apply writes, and only those connect without the
+        // read-only flag.
+        if source.read_only == (matches!(self.operation, EDIT_APPLY | SQL_WRITE_APPLY | MIGRATION_APPLY | IMPORT_APPLY) || transfer_apply)
             || !direct_source(source)
             || self.sql_cursor.is_some()
             || self.sql_span.is_some()
@@ -71,7 +75,7 @@ impl Request<'_> {
             || self.write_environment.is_some()
             || self.schema_name.is_some() != (self.operation == SNAPSHOT)
             || self.native_import.is_some() != import
-            || self.native_data_transfer.is_some()
+            || self.native_data_transfer.is_some() != transfer
             || self.native_data_scan.is_some() != (self.operation == DATA_SCAN)
             || self.native_data_probe.is_some() != (self.operation == DATA_PROBE)
             || self.native_sql_write.is_some() != sql_write
@@ -134,6 +138,22 @@ impl Request<'_> {
                 self.object.is_some_and(|object| object.kind == "table" && relation(object))
                     && self.browse.is_none()
                     && self.native_import.as_ref().is_some_and(|payload| payload.valid_for_sqlserver(self.operation))
+                    && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
+            }
+            // A transfer writes one table from another table of SQL Server, read through its own read-only direct
+            // connection; the driver proves both tables, their columns and every reviewed row itself.
+            DATA_TRANSFER => {
+                self.object.is_some_and(|object| object.kind == "table" && relation(object))
+                    && self.browse.is_none()
+                    && self.native_data_transfer.as_ref().is_some_and(|payload| {
+                        let peer = payload.source();
+                        peer.engine == "sqlserver"
+                            && peer.read_only
+                            && direct_source(peer)
+                            && peer.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
+                            && payload.object().kind == "table"
+                            && relation(payload.object())
+                    })
                     && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
             }
             // A data comparison, a page of its scan or a probe reads one table through the read-only connection.

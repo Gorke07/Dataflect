@@ -90,7 +90,7 @@ impl Read {
     }
 
     /// The comparison kind, as the app knows it.
-    fn kind(self) -> &'static str {
+    pub(crate) fn kind(self) -> &'static str {
         match self {
             Self::Integer => "integer",
             Self::Bit => "boolean",
@@ -118,26 +118,51 @@ pub(crate) struct Table {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[allow(non_snake_case)]
 pub(crate) struct Column {
-    Name: String,
+    pub(crate) Name: String,
     ID: i64,
-    SystemType: i64,
-    UserType: i64,
-    DataType: String,
-    Length: i64,
-    Precision: i64,
-    Scale: i64,
+    pub(crate) SystemType: i64,
+    pub(crate) UserType: i64,
+    pub(crate) DataType: String,
+    pub(crate) Length: i64,
+    pub(crate) Precision: i64,
+    pub(crate) Scale: i64,
     Nullable: bool,
-    Collation: Option<String>,
-    Identity: bool,
-    Computed: bool,
+    pub(crate) Collation: Option<String>,
+    pub(crate) Identity: bool,
+    pub(crate) Computed: bool,
     /// The position in the primary key from 1, or 0.
-    Key: usize,
+    pub(crate) Key: usize,
     /// Whether the login reads the column's stored values in full.
     #[serde(skip)]
     readable: bool,
     /// Whether the column holds plain values: not encrypted, not a column set and not a graph column.
     #[serde(skip)]
     plain: bool,
+}
+
+#[cfg(test)]
+impl Column {
+    /// A readable, plain column of a built-in type for tests elsewhere in the crate.
+    pub(crate) fn for_test(name: &str, system_type: i64, data_type: &str, key: usize) -> Self {
+        let collated = matches!(system_type, 167 | 175 | 231 | 239);
+        Self {
+            Name: name.into(),
+            ID: 1,
+            SystemType: system_type,
+            UserType: system_type,
+            DataType: data_type.into(),
+            Length: 4,
+            Precision: 10,
+            Scale: 0,
+            Nullable: key == 0,
+            Collation: collated.then(|| "Turkish_CI_AS".into()),
+            Identity: false,
+            Computed: false,
+            Key: key,
+            readable: true,
+            plain: true,
+        }
+    }
 }
 
 /// A failure while setting up or reading the catalog, as the PostgreSQL snapshot reports one.
@@ -311,9 +336,28 @@ fn select(object: &Object, columns: &[Column], reads: &[Read]) -> String {
 
 /// The statement of [`select`] with its row limit, its table hint (with its leading space) and a tail after the table.
 pub(crate) fn select_rows(object: &Object, columns: &[Column], reads: &[Read], top: usize, hint: &str, tail: &str) -> String {
-    let mut projection = Vec::with_capacity(columns.len() + 2);
+    select_with_images(object, columns, reads, top, hint, tail, false)
+}
+
+/// The value a transfer writes a column back from, after the two flags of [`select_rows`]: a float or real as the
+/// number itself (SQL Server converts no binary to a float), single-byte text as its UTF-16 text (binary converted to
+/// `varchar` would be read in the database's code page, not the column's), and any other value as the bytes of its
+/// stored type, which convert back to the same declared type exactly.
+fn image(column: &Column, read: Read) -> String {
+    let name = quote(&column.Name);
+    match read {
+        Read::Float | Read::Real => name,
+        Read::CodePage => format!("CONVERT(varbinary(max),CONVERT(nvarchar(max),{name}))"),
+        _ => format!("CONVERT(varbinary(max),{name})"),
+    }
+}
+
+/// The statement of [`select_rows`], followed by each column's [`image`] when `images` is set.
+pub(crate) fn select_with_images(object: &Object, columns: &[Column], reads: &[Read], top: usize, hint: &str, tail: &str, images: bool) -> String {
+    let mut projection = Vec::with_capacity(2 * columns.len() + 2);
     let mut guards = Vec::new();
     let mut inexact = Vec::new();
+    let mut written = Vec::new();
     for (column, read) in columns.iter().zip(reads) {
         let name = quote(&column.Name);
         let unbounded = column.Length == -1;
@@ -330,6 +374,13 @@ pub(crate) fn select_rows(object: &Object, columns: &[Column], reads: &[Read], t
             Read::Unicode if unbounded => Some(format!("DATALENGTH({name})>{}", 2 * MAX_CELL_BYTES)),
             _ => None,
         };
+        if images {
+            // A value too long for its cell is never written: the guard's flag refuses the row.
+            written.push(match &guard {
+                Some(guard) => format!("CASE WHEN {guard} THEN NULL ELSE {} END", image(column, *read)),
+                None => image(column, *read),
+            });
+        }
         if let Some(guard) = &guard {
             expression = format!("CASE WHEN {guard} THEN NULL ELSE {expression} END");
             guards.push(guard.clone());
@@ -348,6 +399,7 @@ pub(crate) fn select_rows(object: &Object, columns: &[Column], reads: &[Read], t
     };
     projection.push(any(&guards));
     projection.push(any(&inexact));
+    projection.extend(written);
     format!("SELECT TOP ({top}) {} FROM {}.{}{hint}{tail}", projection.join(","), quote(&object.schema), quote(&object.name))
 }
 
@@ -411,8 +463,12 @@ fn fingerprint(read: Read, value: &Value) -> Result<(Cell, usize), DataIssue> {
 /// A row as [`walk_rows`] hands it over: the fingerprinted row and the values the statement returned for it.
 pub(crate) type RowVisit<'a> = dyn FnMut(DataRow, &[Value]) -> Result<(), DataIssue> + 'a;
 
+/// A row as [`walk_images`] hands it over: the fingerprinted row, its values and the image of each column.
+pub(crate) type ImageVisit<'a> = dyn FnMut(DataRow, &[Value], &[Value]) -> Result<(), DataIssue> + 'a;
+
 /// Runs `statement` (a [`select_rows`] statement over `columns`) and fingerprints each row in reply order, within the
 /// value limits, with a complete and unique key. A row past `max_rows` is `limit`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn walk_rows(
     conn: &mut Conn,
     statement: &str,
@@ -423,6 +479,37 @@ pub(crate) async fn walk_rows(
     max_rows: usize,
     visit: &mut RowVisit<'_>,
 ) -> Result<(), DataIssue> {
+    walk(conn, statement, arguments, columns, reads, primary, max_rows, false, &mut |row, values, _| visit(row, values)).await
+}
+
+/// [`walk_rows`] over a [`select_with_images`] statement that reads the images.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn walk_images(
+    conn: &mut Conn,
+    statement: &str,
+    arguments: &[(&str, Param<'_>)],
+    columns: &[DataColumn],
+    reads: &[Read],
+    primary: &[usize],
+    max_rows: usize,
+    visit: &mut ImageVisit<'_>,
+) -> Result<(), DataIssue> {
+    walk(conn, statement, arguments, columns, reads, primary, max_rows, true, visit).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn walk(
+    conn: &mut Conn,
+    statement: &str,
+    arguments: &[(&str, Param<'_>)],
+    columns: &[DataColumn],
+    reads: &[Read],
+    primary: &[usize],
+    max_rows: usize,
+    images: bool,
+    visit: &mut ImageVisit<'_>,
+) -> Result<(), DataIssue> {
+    let width = columns.len() + 2 + if images { columns.len() } else { 0 };
     let mut order: Vec<usize> = (0..columns.len()).collect();
     order.sort_by(|&a, &b| columns[a].name.cmp(&columns[b].name));
     let mut seen_keys = std::collections::HashSet::new();
@@ -431,7 +518,7 @@ pub(crate) async fn walk_rows(
     while let Some(token) = conn.next().await.map_err(|_| DataIssue::Failed)? {
         let values = match token {
             Token::Columns(header) if !headed => {
-                if header.len() != columns.len() + 2 || header.iter().zip(columns).any(|(found, column)| found.name != column.name) {
+                if header.len() != width || header.iter().zip(columns).any(|(found, column)| found.name != column.name) {
                     return Err(DataIssue::TargetUnavailable);
                 }
                 headed = true;
@@ -441,7 +528,7 @@ pub(crate) async fn walk_rows(
             Token::Row(values) => values,
             _ => continue,
         };
-        if !headed || values.len() != columns.len() + 2 {
+        if !headed || values.len() != width {
             return Err(DataIssue::Failed);
         }
         if count == max_rows {
@@ -472,7 +559,7 @@ pub(crate) async fn walk_rows(
             return Err(DataIssue::UnsupportedKey);
         }
         let row = DataRow { revision: data::row_revision(columns, &cells, &order), key, cells };
-        visit(row, &values[..columns.len()])?;
+        visit(row, &values[..columns.len()], &values[columns.len() + 2..])?;
     }
     Ok(())
 }
@@ -522,6 +609,17 @@ pub(crate) async fn layout(
     data::layout_digest(source, object, Some(format!("{} {}", table.id, table.created)), &definition, columns)
 }
 
+/// Whether a reviewed transfer may offer to delete rows of the table: no foreign key refers to it, as far as a login
+/// that can see every foreign key of the database tells. A transfer proves the whole table again before it deletes.
+async fn deletable(conn: &mut Conn, table: &Table) -> bool {
+    const SQL: &str = "SELECT CONVERT(bit,CASE WHEN HAS_PERMS_BY_NAME(NULL,'DATABASE','VIEW DEFINITION')=1
+	AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys AS f WHERE f.referenced_object_id=@object_id) THEN 1 ELSE 0 END)";
+    match sqlserver::rows(conn, SQL, &[("object_id", Param::Int(table.id))], 1).await {
+        Ok((found, false)) => matches!(found.first().map(Vec::as_slice), Some([Value::Bool(true)])),
+        _ => false,
+    }
+}
+
 /// The snapshot on a verified session, inside the shared table lock.
 async fn read(conn: &mut Conn, source: &Source, object: &Object) -> Result<Snapshot, DataIssue> {
     exec(conn, SESSION).await.map_err(unavailable)?;
@@ -538,8 +636,9 @@ async fn read(conn: &mut Conn, source: &Source, object: &Object) -> Result<Snaps
         for row in &mut snapshot.rows {
             row.revision.clear();
         }
+    } else {
+        snapshot.deletion_supported = deletable(conn, &table).await;
     }
-    // Reviewed deletions of SQL Server rows come with the transfer; until then none is offered.
     exec(conn, "IF @@TRANCOUNT>0 ROLLBACK").await.map_err(|_| DataIssue::Failed)?;
     Ok(snapshot)
 }
@@ -726,5 +825,25 @@ mod tests {
              CONVERT(bit,CASE WHEN CASE WHEN [v] IS NULL THEN 0 WHEN CONVERT(varbinary(max),CONVERT(varchar(max),CONVERT(nvarchar(max),[v]) COLLATE Latin1_General_CI_AS))=CONVERT(varbinary(max),[v]) THEN 0 ELSE 1 END=1 THEN 1 ELSE 0 END) \
              FROM [s]]].[t] WITH (TABLOCK,HOLDLOCK)"
         );
+    }
+
+    #[test]
+    fn a_transfer_reads_the_image_each_value_is_written_back_from() {
+        let mut columns = vec![column("id", 56, 1), column("v", 167, 0), column("f", 62, 0), column("b", 165, 0)];
+        columns[3].Length = -1;
+        let reads: Vec<Read> = columns.iter().map(|column| Read::of(column.SystemType).unwrap()).collect();
+        let object = Object { schema: "dbo".into(), name: "t".into(), kind: "table".into() };
+        let plain = select_rows(&object, &columns, &reads, 3, "", " WHERE [id]=1");
+        let imaged = select_with_images(&object, &columns, &reads, 3, "", " WHERE [id]=1", true);
+        let (head, tail) = plain.split_once(" FROM ").unwrap();
+        // The images follow the two flags; a float is its own value and a long value is never imaged.
+        assert_eq!(
+            imaged,
+            format!(
+                "{head},CONVERT(varbinary(max),[id]),CONVERT(varbinary(max),CONVERT(nvarchar(max),[v])),[f],\
+                 CASE WHEN DATALENGTH([b])>1048576 THEN NULL ELSE CONVERT(varbinary(max),[b]) END FROM {tail}"
+            )
+        );
+        assert_eq!(select_with_images(&object, &columns, &reads, 3, "", " WHERE [id]=1", false), plain);
     }
 }

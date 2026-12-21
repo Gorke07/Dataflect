@@ -254,9 +254,10 @@ impl Request {
                     && self.native_import.is_some()
                     && self.no_other_fields()
             }
-            // A transfer between PostgreSQL or MySQL tables, with no other field. Keys Go cannot decode are left to it.
+            // A transfer between PostgreSQL, MySQL or SQL Server tables, with no other field. Keys Go cannot decode are
+            // left to it. A SQL Server transfer runs only over direct connections, which it checks for its source too.
             "native-data-transfer" => {
-                matches!(self.source.engine.as_str(), "postgres" | "mysql")
+                (matches!(self.source.engine.as_str(), "postgres" | "mysql") || crate::sqlserver::valid_direct_source(&self.source))
                     && self.source.direct_tls()
                     && self.native_data_transfer.as_ref().is_some_and(|input| input.covered() && input.decodes())
                     && self.no_other_fields()
@@ -1178,6 +1179,26 @@ mod tests {
         ] {
             let operation = if body.contains("native-data-scan") { "native-data-scan" } else { "native-data-probe" };
             assert!(Request::parse(operation, body.as_bytes()).is_none(), "{body}");
+        }
+        // A SQL Server transfer: the target over a direct connection, writable for an apply and read-only for a review,
+        // with the transfer as its only other field. The driver checks the transfer's own source when it runs.
+        let transfer = |target: &str, extra: &str| {
+            let source = sqlserver.strip_prefix(r#""source":"#).unwrap();
+            format!(
+                r#"{{"operation":"native-data-transfer",{target},{table},"native_data_transfer":{{"source":{source},"object":{{"schema":"dbo","name":"t","kind":"table"}},"environment":"staging","source_layout":"{digest}","target_layout":"{digest}","rows":[{{"signed_key":[1],"source_revision":"{digest}"}}]}}{extra}}}"#
+            )
+        };
+        assert!(Request::parse("native-data-transfer", transfer(&writable, "").as_bytes()).is_some());
+        assert!(Request::parse("native-data-transfer", transfer(&sqlserver, "").as_bytes()).is_some());
+        let identity = writable.replace("\"read_only\":false", "\"read_only\":false,\"client_certificate_pem\":\"x\"");
+        let plaintext = writable.replace("\"read_only\":false", "\"read_only\":false,\"local_plaintext\":true");
+        for body in [
+            transfer(&writable.replace("\"read_only\":false", "\"read_only\":false,\"ssh_bastion\":\"jump\""), ""),
+            transfer(&identity, ""),
+            transfer(&plaintext, ""),
+            transfer(&writable, r#","sql":"SELECT 1""#),
+        ] {
+            assert!(Request::parse("native-data-transfer", body.as_bytes()).is_none(), "{body}");
         }
         let postgres_diagnostics = format!(r#"{{"operation":"connection-diagnostics",{SOURCE}}}"#);
         assert!(Request::parse("connection-diagnostics", postgres_diagnostics.as_bytes()).is_none());

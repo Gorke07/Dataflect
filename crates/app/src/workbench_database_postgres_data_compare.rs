@@ -196,12 +196,6 @@ fn compare_offered(engine: Engine) -> bool {
     engine.supports_full_workspace() || engine == Engine::SqlServer
 }
 
-/// Whether a comparison offers no transfer: SQL Server has no transfer journal or reviewed transfer yet, so its pages carry
-/// no layout revision, and no row or deletion is offered.
-fn transfer_closed(engine: Engine) -> bool {
-    engine == Engine::SqlServer
-}
-
 fn compare_source(session: &Session) -> Option<(&RemoteRelation, u64)> {
     let engine = session.endpoint.engine;
     if !compare_offered(engine) || !session.data_active() || session.data.preview.is_none() || session.data.edit.has_pending() {
@@ -380,7 +374,6 @@ impl DatabasePage {
             WorkKind::ComparingData,
             move |token| {
                 pair.ensure_current()?;
-                let transfer_closed = transfer_closed(pair.target_login.endpoint.engine);
                 let destination = reconciliation::scope(&pair.target_login.endpoint, &target_table);
                 let store = journal::Store::open_default().ok();
                 let identity = jobs::identity(&pair, &source_table, &target_table);
@@ -394,8 +387,7 @@ impl DatabasePage {
                     pair.ensure_current()?;
                     target_reader.read(cursor).map_err(|error| JobFailure::Data(Failure::Scan(Side::Target, error)))
                 };
-                // The journal's scopes name only PostgreSQL and MySQL tables: a SQL Server table has no transfer to recover.
-                let lot = store.as_ref().filter(|_| !transfer_closed).and_then(|store| {
+                let lot = store.as_ref().and_then(|store| {
                     let (job, pending) = store.status(&destination).ok()?;
                     Some((store, job, pending))
                 });
@@ -462,13 +454,8 @@ impl DatabasePage {
                     return Ok((Comparison::pending(), pair, target_table, recovery, None));
                 }
                 let read = |login: &Login, table: &RemoteRelation, side| {
-                    let mut snapshot = driver::data_snapshot(login.endpoint.clone(), login.password.clone(), login.ca.as_deref(), table, &token)
-                        .map_err(|error| JobFailure::Data(Failure::Snapshot(side, error)))?;
-                    // Without layout revisions no row is offered for transfer and no deletion is reviewed.
-                    if transfer_closed {
-                        snapshot.layout_revision = None;
-                    }
-                    Ok(snapshot)
+                    driver::data_snapshot(login.endpoint.clone(), login.password.clone(), login.ca.as_deref(), table, &token)
+                        .map_err(|error| JobFailure::Data(Failure::Snapshot(side, error)))
                 };
                 let comparison = match pair.read_both(|login| read(login, &source_table, Side::Source), |login| read(login, &target_table, Side::Target)) {
                     Ok((source, target)) => model::compare(&source, &target)?,
@@ -548,12 +535,7 @@ impl<'a> DataPageReader<'a> {
 
     fn read(&mut self, cursor: Option<&DataScanCursor>) -> Result<driver::DataScanPage, DataScanError> {
         let Login { endpoint, password, ca } = self.login;
-        let mut page = adaptive_page(&mut self.limit, |limit| driver::data_scan(endpoint, password, ca.as_deref(), self.table, limit, cursor, self.token))?;
-        // A layout revision is what a transfer proves its target with; where no transfer is offered, no page carries one.
-        if transfer_closed(endpoint.engine) {
-            page.layout_revision = None;
-        }
-        Ok(page)
+        adaptive_page(&mut self.limit, |limit| driver::data_scan(endpoint, password, ca.as_deref(), self.table, limit, cursor, self.token))
     }
 }
 

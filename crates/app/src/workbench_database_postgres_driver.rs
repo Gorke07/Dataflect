@@ -56,8 +56,8 @@ pub(super) use import::{
 #[path = "workbench_database_postgres_driver_data.rs"]
 pub(super) mod data;
 pub(super) use data::{
-    DataSnapshot, DataSnapshotError, DataSnapshotIssue, DataTransferEndpoint, DataTransferError, DataTransferIssue, DataTransferPlan, DisplayValue,
-    IndexedTransferRow, MAX_DATA_TRANSFER_ROWS, apply_data_transfer, data_snapshot, review_data_transfer,
+    DataSnapshot, DataSnapshotError, DataSnapshotIssue, DataTransferEndpoint, DataTransferError, DataTransferIssue, DataTransferPlan, DataTransferReview,
+    DisplayValue, IndexedTransferRow, MAX_DATA_TRANSFER_ROWS, apply_data_transfer, data_snapshot, review_data_transfer,
 };
 #[path = "workbench_database_postgres_driver_data_key.rs"]
 mod data_key;

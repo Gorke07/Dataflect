@@ -4939,6 +4939,7 @@ Skip this field	Bu alanı atla
 The database could not complete the import.	Veritabanı içe aktarmayı tamamlayamadı.
 The destination cannot accept this import. Check the table and permissions.	Hedef içe aktarmayı kabul edemiyor. Tabloyu ve izinleri kontrol edin.
 SQL Server cannot import into this table now. Check that the login may insert into it and the table is not locked, and that it has a primary key, no triggers or foreign keys, and a NULL, default or generated value for every column the file does not fill.	SQL Server şu anda bu tabloya içe aktaramıyor. Hesabın tabloya satır ekleyebildiğini ve tablonun kilitli olmadığını; tablonun birincil anahtarı olduğunu, tetikleyicisi ya da yabancı anahtarı olmadığını ve dosyanın doldurmadığı her sütunun NULL, varsayılan ya da sunucunun ürettiği bir değer alabildiğini kontrol edin.
+SQL Server cannot transfer rows into this table. It needs a primary key and no triggers, foreign keys, check constraints, rowversion or computed columns, and the selected rows must not change a key or identity column.	SQL Server bu tabloya satır aktaramıyor. Tablonun birincil anahtarı olmalı; tetikleyicisi, yabancı anahtarı, CHECK kısıtı, rowversion ya da hesaplanan sütunu olmamalı. Seçilen satırlar bir anahtar ya da kimlik sütununu değiştirmemeli.
 The destination changed after review. Review the import again.	Hedef incelemeden sonra değişti. İçe aktarmayı tekrar inceleyin.
 The destination rejected a row. The import was rolled back.	Hedef bir satırı reddetti. İçe aktarma geri alındı.
 The import exceeds the supported file, row, or field limit.	İçe aktarma desteklenen dosya, satır veya alan sınırını aşıyor.
@@ -5007,10 +5008,13 @@ Select up to {} rows per transfer.	Aktarım başına en fazla {} satır seçin.
 The selected rows cannot be transferred. Compare the tables again.	Seçilen satırlar aktarılamıyor. Tabloları yeniden karşılaştırın.
 The source table could not be read for transfer.	Kaynak tablo aktarım için okunamadı.
 The table structure changed or is incompatible with this transfer.	Tablo yapısı değişti veya bu aktarımla uyumsuz.
+The table structure changed, or a column differs between the tables. SQL Server transfers need the same column names with the same declared types, lengths, precision, scale and collations.	Tablo yapısı değişti ya da iki tablonun bir sütunu farklı. SQL Server aktarımı için sütun adları aynı olmalı; bildirilen türleri, uzunlukları, duyarlıkları, ölçekleri ve harmanlamaları da aynı olmalı.
 The target did not confirm the commit. Compare the tables again to check their current data.	Hedef, işlemin kaydedildiğini doğrulamadı. Güncel verileri denetlemek için tabloları yeniden karşılaştırın.
 The target is updated only if all selected rows still match this comparison.	Hedef, seçilen tüm satırlar bu karşılaştırmayla hâlâ eşleşiyorsa güncellenir.
 The target table could not be written. Check its permissions.	Hedef tabloya yazılamadı. İzinlerini kontrol edin.
+The target table could not be written. Check that the login may insert, update and delete its rows, holds VIEW DEFINITION in the database and ALTER on a table with an identity column, and that the table is not locked.	Hedef tabloya yazılamadı. Hesabın tablodaki satırları ekleyip güncelleyebildiğini ve silebildiğini, veritabanında VIEW DEFINITION ve kimlik sütunu olan bir tabloda ALTER yetkisi olduğunu ve tablonun kilitli olmadığını kontrol edin.
 The target table does not support transactional row transfer.	Hedef tablo, satırların tek işlemde aktarılmasını desteklemiyor.
+The target table's identity counter may advance to the inserted keys, even if the transfer is rolled back.	Hedef tablonun kimlik sayacı, aktarım geri alınsa bile eklenen anahtarlara ilerleyebilir.
 The transfer exceeds the supported data limits.	Aktarım, desteklenen veri sınırlarını aşıyor.
 The transfer was rejected before commit.	Aktarım kaydedilmeden önce reddedildi.
 Transfer complete · {} inserted · {} updated	Aktarım tamamlandı · {} eklendi · {} güncellendi

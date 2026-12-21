@@ -3662,6 +3662,7 @@ SQL INSERT statements
 SQL NULL	
 SQL NULL for {}	
 SQL Server cannot import into this table now. Check that the login may insert into it and the table is not locked, and that it has a primary key, no triggers or foreign keys, and a NULL, default or generated value for every column the file does not fill.	
+SQL Server cannot transfer rows into this table. It needs a primary key and no triggers, foreign keys, check constraints, rowversion or computed columns, and the selected rows must not change a key or identity column.	
 SQL actions…	
 SQL changed. Run it again to review its parameters.	
 SQL completion is using a partial catalog.	
@@ -4584,6 +4585,7 @@ The table definition changed. Discard the draft and refresh the table.
 The table exceeds the comparison limits. A complete snapshot is required.	
 The table layout changed during the scan. Compare the tables again.	
 The table structure changed or is incompatible with this transfer.	
+The table structure changed, or a column differs between the tables. SQL Server transfers need the same column names with the same declared types, lengths, precision, scale and collations.	
 The tag disappears from the remote repository for everyone. Your local copy is kept.	
 The target changed during review. Review the SQL statement again.	
 The target connection has no accessible tables to compare.	
@@ -4596,10 +4598,12 @@ The target login needs ALTER permission on the table, and VIEW ANY DEFINITION an
 The target role needs permission to inspect, lock, and alter this InnoDB table.	
 The target table could not be accessed. Check its name and permissions.	
 The target table could not be written. Check its permissions.	
+The target table could not be written. Check that the login may insert, update and delete its rows, holds VIEW DEFINITION in the database and ALTER on a table with an identity column, and that the table is not locked.	
 The target table does not support reviewed SQL writes.	
 The target table does not support transactional row transfer.	
 The target table has an incoming foreign key. Selected rows were not deleted.	
 The target table stays locked through one instant ALTER TABLE statement.	
+The target table's identity counter may advance to the inserted keys, even if the transfer is rolled back.	
 The target tables are busy. Compare again before applying.	
 The target tables are locked while the transaction applies the changes.	
 The target's write policy prevents applying these changes.	

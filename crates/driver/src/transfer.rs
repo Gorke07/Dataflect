@@ -1,6 +1,7 @@
 //! `native-data-transfer` for PostgreSQL and MySQL (`native_data_transfer.go`, `native_data_transfer_write.go`,
-//! `native_data_transfer_lookup.go`): chosen rows of a table on one connection copied to the same table on another,
-//! as reviewed statements or applied in one transaction, each row checked against the revisions the user saw.
+//! `native_data_transfer_lookup.go`), and for SQL Server in [`sqlserver`]: chosen rows of a table on one connection
+//! copied to the same table on another, as reviewed statements or applied in one transaction, each row checked
+//! against the revisions the user saw.
 
 use std::cell::Cell as Flag;
 use std::collections::{HashMap, HashSet};
@@ -117,6 +118,11 @@ pub struct Receipt {
     rows: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     statements: Vec<String>,
+    /// A SQL Server review whose inserts set the target's identity column explicitly (`SET IDENTITY_INSERT`), which
+    /// can move the table's identity counter even if the transfer is rolled back. Never present for PostgreSQL or
+    /// MySQL, whose replies stay Go's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    identity_insert: bool,
 }
 
 /// Why a transfer stopped: an issue code, or the policy.
@@ -204,13 +210,13 @@ fn valid_digest(digest: &str) -> bool {
     crate::migration::valid_digest(digest)
 }
 
-/// `sameNativeTransferTarget`: the same table on the same server, where a PostgreSQL database is a server of its own
-/// and a MySQL one is not.
+/// `sameNativeTransferTarget`: the same table on the same server, where a PostgreSQL or SQL Server database is a
+/// namespace of its own and a MySQL one is not.
 fn same_target(target: &Source, object: &Object, source: &Source, from: &Object) -> bool {
     if object != from {
         return false;
     }
-    if target.engine == "postgres" {
+    if matches!(target.engine.as_str(), "postgres" | "sqlserver") {
         return crate::migration::same_target(target, "", source, "");
     }
     let mut source = source.clone();
@@ -221,7 +227,6 @@ fn same_target(target: &Source, object: &Object, source: &Source, from: &Object)
 /// `validateNativeDataTransfer` for a request with no other field.
 fn validate(target: &Source, object: Option<&Object>, input: &Input) -> Result<(), Stop> {
     let invalid = Err(issue("invalid_request"));
-    let mysql = target.engine == "mysql";
     let (Some(object), Some(from)) = (object, input.object.as_ref()) else { return invalid };
     if input.source.engine != target.engine
         || target.read_only != input.review
@@ -258,7 +263,7 @@ fn validate(target: &Source, object: Option<&Object>, input: &Input) -> Result<(
             if let Some(key) = &row.typed_key {
                 let typed = key.iter().any(|part| !matches!(part, KeyPart::Integer(_)));
                 if !typed
-                    || !data_scan::supports(key, if mysql { "mysql" } else { "postgres" })
+                    || !data_scan::supports(key, &target.engine)
                     || key.len() > data_scan::MAX_KEY_PARTS
                     || !data_scan::same_shape(key, first.typed_key.as_ref().expect("same form"))
                 {
@@ -648,6 +653,9 @@ async fn on_target(
 /// or the write. SIGTERM cancels a review, or any transfer through an SSH hop; otherwise it ends the process, as it
 /// does the Go driver.
 pub async fn run(target: &Source, object: Option<&Object>, input: &Input) -> Result<Receipt, Stop> {
+    if target.engine == "sqlserver" {
+        return sqlserver::run(target, object, input).await;
+    }
     policy_classified(target, &input.environment)?;
     validate(target, object, input)?;
     let object = object.expect("validated");
@@ -670,7 +678,7 @@ pub async fn run(target: &Source, object: Option<&Object>, input: &Input) -> Res
     .await
     .map_err(|stop| stop.on_side("target_unavailable"));
     match result {
-        Ok(statements) => Ok(Receipt { rows: input.rows.len(), statements }),
+        Ok(statements) => Ok(Receipt { rows: input.rows.len(), statements, identity_insert: false }),
         Err(CANCELLED) if committing.get() => Err(issue("commit_unconfirmed")),
         Err(stop) => Err(stop),
     }
@@ -1038,12 +1046,15 @@ mod mysql {
         .await
         .map_err(|stop| stop.on_side("target_unavailable"));
         match result {
-            Ok(statements) => Ok(Receipt { rows: input.rows.len(), statements }),
+            Ok(statements) => Ok(Receipt { rows: input.rows.len(), statements, identity_insert: false }),
             Err(CANCELLED) if committing.get() => Err(issue("commit_unconfirmed")),
             Err(stop) => Err(stop),
         }
     }
 }
+
+#[path = "sqlserver_transfer.rs"]
+mod sqlserver;
 
 impl From<crate::mysql::Error> for Stop {
     fn from(error: crate::mysql::Error) -> Self {
@@ -1065,5 +1076,33 @@ mod tests {
         assert_eq!(parameter("boolean", Some(&[1])), Some("true".into()));
         assert_eq!(parameter("text", Some(b"x")), Some("x".into()));
         assert_eq!(parameter("text", None), None);
+    }
+
+    #[test]
+    fn sqlserver_transfers_name_tables_by_database_and_integer_keys() {
+        let digest = "a".repeat(64);
+        let input = |database: &str, rows: serde_json::Value| -> Input {
+            serde_json::from_value(serde_json::json!({
+                "source": {"engine": "sqlserver", "host": "db.example", "port": 1433, "database": database, "user": "u", "password": "p", "read_only": true},
+                "object": {"schema": "dbo", "name": "t", "kind": "table"},
+                "environment": "staging", "source_layout": digest, "target_layout": digest, "review": true, "rows": rows,
+            }))
+            .unwrap()
+        };
+        let target: Source = serde_json::from_value(serde_json::json!({
+            "engine": "sqlserver", "host": "DB.example.", "port": 1433, "database": "sales", "user": "u", "password": "p", "read_only": true,
+        }))
+        .unwrap();
+        let object = Object { schema: "dbo".into(), name: "t".into(), kind: "table".into() };
+        let signed = serde_json::json!([{"signed_key": [1, 2], "source_revision": digest}]);
+        // The same schema and table in another database of the server is another table; in the same database it is
+        // the table itself.
+        assert_eq!(validate(&target, Some(&object), &input("archive", signed.clone())), Ok(()));
+        assert_eq!(validate(&target, Some(&object), &input("sales", signed)), Err(issue("invalid_request")));
+        // Keys are integers only, as a scan and a probe read them.
+        let uuid = serde_json::json!([{"typed_key": [{"uuid": "6f9619ff-8b86-d011-b42d-00c04fc964ff"}], "source_revision": digest}]);
+        assert_eq!(validate(&target, Some(&object), &input("archive", uuid)), Err(issue("invalid_request")));
+        let unsigned = serde_json::json!([{"typed_key": [{"unsigned": "1"}], "source_revision": digest}]);
+        assert_eq!(validate(&target, Some(&object), &input("archive", unsigned)), Err(issue("invalid_request")));
     }
 }

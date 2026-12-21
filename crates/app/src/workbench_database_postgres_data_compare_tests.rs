@@ -751,8 +751,9 @@ fn native_workspace_compares_complete_table_data_across_saved_endpoints(cx: &mut
 #[cfg(unix)]
 const SQLSERVER_COMPARE_FIXTURE: &str = "DATAFLECT_TEST_SQLSERVER_DATA_COMPARE";
 
-/// A SQL Server comparison reads two complete snapshots through the real request builder and wire gate; a table beyond the
-/// snapshot limits is read in key-ordered scan pages. Nothing is offered for transfer (SQL Server has none yet).
+/// A SQL Server comparison reads two complete snapshots through the real request builder and wire gate, and transfers the
+/// selected rows under the exact managed rule SQL Server writes need: a review that announces an identity insert, then
+/// an apply. A table beyond the snapshot limits is read in key-ordered scan pages.
 #[cfg(unix)]
 #[gpui::test]
 #[ignore = "requires the isolated SQL Server data comparison test companion"]
@@ -770,6 +771,10 @@ fn sqlserver_compares_snapshots_and_scanned_pages(cx: &mut gpui::TestAppContext)
     let store = Store::open_default().unwrap();
     store.save(&source).unwrap();
     store.save(&target).unwrap();
+    let policy = policy::Policy::read_paths(&fixture.join("policy.json"), None);
+    assert!(policy.allows_sqlserver_row_write(&target.endpoint, target.environment));
+    assert!(!policy.allows_sqlserver_row_write(&source.endpoint, source.environment));
+    let _policy_guard = store.test_sqlserver_row_policy(policy.clone());
     let relation = RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "table".into() };
 
     let (workbench, cx) = crate::qa_workbench_tests::setup(cx);
@@ -826,14 +831,58 @@ fn sqlserver_compares_snapshots_and_scanned_pages(cx: &mut gpui::TestAppContext)
         assert_eq!((find("2").kind, find("3").kind, find("1").kind), (DifferenceKind::SourceOnly, DifferenceKind::TargetOnly, DifferenceKind::Changed));
         assert_eq!(find("1").cells[0].source, Some(value("İzmir")));
         assert_eq!(find("1").cells[0].target, Some(value("Izmir")));
-        // Nothing is offered for transfer and no deletion is reviewed, though the target is a staging connection.
-        assert!(report.transfer.is_none());
-        assert!(result.differences.iter().all(|row| !row.can_transfer()));
-        assert!(!result.target_deletion_unverified);
+        // The source-only and the changed row may be transferred to the staging target; the target-only row is kept,
+        // as the snapshot offered no deletion.
+        let transfer = report.transfer.as_ref().expect("a transfer is offered to the staging target");
+        assert!((find("2").can_transfer(), find("1").can_transfer(), find("3").can_transfer()) == (true, true, false));
+        // Without the exact managed rule SQL Server writes need, no row may be reviewed.
+        assert!(!transfer.write_allowed(&page.postgres.policy));
     });
-    let close = cx.debug_bounds("postgres-data-comparison-close").expect("comparison is painted");
-    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not painted"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let has_label = |cx: &mut gpui::VisualTestContext, role, label: &str| {
+        let snapshot = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx));
+        snapshot.to_tree().nodes.iter().any(|(_, node)| node.role() == role && node.label() == Some(label))
+    };
+    let select = |cx: &mut gpui::VisualTestContext, id: &str| {
+        let index = page.read_with(cx, |page, _| {
+            let value = DisplayValue::Text { value: id.to_owned(), truncated: false };
+            page.postgres.data_report.as_ref().unwrap().comparison.differences.iter().position(|row| row.key == [value.clone()]).unwrap()
+        });
+        click(cx, ["postgres-data-row-0", "postgres-data-row-1", "postgres-data-row-2"][index]);
+        click(cx, "postgres-data-transfer-select");
+    };
+    // Without the policy no row can be selected: the comparison says the policy blocks writes instead.
+    assert!(cx.debug_bounds("postgres-data-transfer-select").is_none());
+    page.update(cx, |page, cx| {
+        page.postgres.policy = policy.clone();
+        cx.notify();
+    });
     cx.run_until_parked();
+    select(cx, "2");
+    select(cx, "1");
+    click(cx, "postgres-data-transfer-review");
+    assert!(
+        page.read_with(cx, |page, _| page.postgres.data_report.as_ref().and_then(|report| report.transfer.as_ref()).is_some_and(transfer::Transfer::reviewing)),
+        "the review did not open: {:?}",
+        page.read_with(cx, |page, _| page.postgres.notice.as_ref().map(|notice| notice.label().to_owned()))
+    );
+    assert!(has_label(cx, accesskit::Role::Status, "1 insert · 1 update · 0 deletes"));
+    assert!(has_label(
+        cx,
+        accesskit::Role::Status,
+        "The target table's identity counter may advance to the inserted keys, even if the transfer is rolled back."
+    ));
+    assert!(!fixture.join("applied").exists(), "the review must not write");
+    click(cx, "postgres-data-transfer-apply");
+    assert!(has_label(cx, accesskit::Role::Status, "Transfer complete · 1 inserted · 1 updated"));
+    assert!(fixture.join("applied").is_file());
+    let outcomes = audit::recent().unwrap().into_iter().map(|entry| (entry.engine, entry.operation, entry.outcome)).collect::<Vec<_>>();
+    assert_eq!(outcomes, [(Engine::SqlServer, audit::Operation::Transfer, audit::Outcome::Applied)]);
+    click(cx, "postgres-data-comparison-close");
 
     compare(cx, "big");
     page.read_with(cx, |page, _| {
@@ -845,6 +894,7 @@ fn sqlserver_compares_snapshots_and_scanned_pages(cx: &mut gpui::TestAppContext)
         let result = &report.comparison;
         assert!(result.paged);
         assert_eq!((result.source_only, result.target_only, result.changed, result.unchanged), (2, 1, 1, 0));
+        // These pages carry no layout revision, so nothing proves a transfer of their rows.
         assert!(report.transfer.is_none());
         assert!(result.differences.iter().all(|row| !row.can_transfer()));
     });
@@ -857,6 +907,10 @@ fn sqlserver_compares_snapshots_and_scanned_pages(cx: &mut gpui::TestAppContext)
 fn sqlserver_mock_companion_exercises_data_comparison() {
     use std::fs;
 
+    if !matches!(audit::transport::Config::read(), Ok(None)) {
+        eprintln!("Skipping the mock SQL Server comparison test because this machine has audit enrollment.");
+        return;
+    }
     const TEST: &str = "workbench::database_glue::postgres::schema_compare::data::tests::sqlserver_compares_snapshots_and_scanned_pages";
     let (fixture, executable) = crate::workbench::database_glue::postgres::tests::sqlserver::stage_sqlserver_mock(
         r#"#!/bin/sh
@@ -873,6 +927,30 @@ lacks() {
 }
 printf '%s\n' "$2" >> "$directory/operations"
 has '"engine":"sqlserver"'
+if [ "$2" = native-data-transfer ]; then
+    # The target connection, read-only for the review and writable for the apply; the source is read through its own
+    # read-only connection. Both name the reviewed layouts and revisions of the two snapshots.
+    has '"database":"target_db","user":"reader","password":"target password","read_only":'
+    has '"object":{"schema":"dbo","name":"items","kind":"table"}'
+    has '"native_data_transfer":{"source":{"engine":"sqlserver","host":"127.0.0.1","port":11433,"database":"source_db","user":"reader","password":"source password","read_only":true'
+    has '"environment":"staging","source_layout":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","target_layout":"9999999999999999999999999999999999999999999999999999999999999999"'
+    has '{"key":["2222222222222222222222222222222222222222222222222222222222222222"],"source_revision":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}'
+    has '{"key":["1111111111111111111111111111111111111111111111111111111111111111"],"source_revision":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","target_revision":"6666666666666666666666666666666666666666666666666666666666666666"}'
+    lacks '"3333333333333333333333333333333333333333333333333333333333333333"'
+    [ ! -f "$directory/applied" ] || exit 1
+    case "$request" in
+      *'"review":true'*)
+        has '"password":"target password","read_only":true'
+        : > "$directory/reviewed"
+        /bin/cat "$directory/transfer-review.json" ;;
+      *)
+        has '"password":"target password","read_only":false'
+        [ -f "$directory/reviewed" ] || exit 1
+        : > "$directory/applied"
+        printf '{"native_data_transfer":{"rows":2,"identity_insert":true}}\n' ;;
+    esac
+    exit 0
+fi
 has '"read_only":true'
 case "$request" in
   *'"database":"source_db"'*) side=source; has '"password":"source password"' ;;
@@ -964,12 +1042,33 @@ esac
     };
     write("scan-source-items.json", page(&[(1, 'c'), (2, 'e'), (4, '0')]));
     write("scan-target-big.json", page(&[(2, 'c'), (3, 'd')]));
+    // The review of the source-only row 2 and the changed row 1, in the order of the comparison's rows.
+    write(
+        "transfer-review.json",
+        serde_json::json!({"native_data_transfer":{
+            "rows": 2,
+            "statements": [
+                "UPDATE [dbo].[items] SET [name]=CONVERT(nvarchar(40),@p1) WHERE [id]=CONVERT(int,@k1)",
+                "INSERT INTO [dbo].[items] ([id],[name]) VALUES (CONVERT(int,@p1),CONVERT(nvarchar(40),@p2))"
+            ],
+            "identity_insert": true
+        }}),
+    );
+    write(
+        "policy.json",
+        serde_json::json!({
+            "version": 2, "allowed_write_environments": ["staging"], "endpoints": [
+                {"engine":"sqlserver", "host":"127.0.0.1", "port":11433, "database":"target_db", "environment":"staging"}
+            ]
+        }),
+    );
     fs::write(fixture.path().join("ca.pem"), "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n").unwrap();
     let child = Command::new(executable)
         .args(["--exact", TEST, "--ignored", "--test-threads=1", "--nocapture"])
         .env("DATAFLECT_STATE_DIR", fixture.path().join("state"))
         .env("DATAFLECT_CONFIG_DIR", fixture.path().join("config"))
         .env(SQLSERVER_COMPARE_FIXTURE, fixture.path())
+        .env_remove("DATAFLECT_TEST_AUDIT_WRITE_CONTROL")
         .output()
         .expect("run isolated GPUI comparison test");
     assert!(
@@ -981,7 +1080,10 @@ esac
     );
     let operations = fs::read_to_string(fixture.path().join("operations")).unwrap();
     assert_eq!(operations.lines().filter(|operation| *operation == "native-data-snapshot").count(), 4, "{operations}");
-    // The big table is read in one page per side; nothing probes or transfers.
+    // The selected rows are reviewed, then applied, once each; the big table is read in one page per side and nothing
+    // probes.
+    assert_eq!(operations.lines().filter(|operation| *operation == "native-data-transfer").count(), 2, "{operations}");
+    assert!(fixture.path().join("applied").is_file());
     assert_eq!(operations.lines().filter(|operation| *operation == "native-data-scan").count(), 2, "{operations}");
-    assert!(!operations.lines().any(|operation| matches!(operation, "native-data-probe" | "native-data-transfer")), "{operations}");
+    assert!(!operations.lines().any(|operation| operation == "native-data-probe"), "{operations}");
 }

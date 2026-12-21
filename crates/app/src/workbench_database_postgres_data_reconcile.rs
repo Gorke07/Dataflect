@@ -40,11 +40,19 @@ pub(super) fn scope(endpoint: &Endpoint, table: &RemoteRelation) -> String {
     let mut hash = Sha256::new();
     hash.update(b"codeyard-transfer-scope-v1");
     hash.update(endpoint.port.to_be_bytes());
+    // A MySQL database is a schema of its server, so its tables are named by schema alone. A PostgreSQL or SQL Server
+    // database is a namespace of its own: two databases on one server hold distinct tables of the same schema and name.
+    // The PostgreSQL and MySQL parts stay as they were, so journals written before SQL Server keep their scopes.
+    let (engine, database) = match endpoint.engine {
+        Engine::Postgres => ("postgres", endpoint.database.as_str()),
+        Engine::Mysql => ("mysql", ""),
+        Engine::SqlServer => ("sqlserver", endpoint.database.as_str()),
+    };
     for part in [
-        if endpoint.engine == Engine::Postgres { "postgres" } else { "mysql" },
+        engine,
         &endpoint.host.trim_end_matches('.').to_ascii_lowercase(),
         &endpoint.ssh_bastion.as_deref().unwrap_or_default().to_ascii_lowercase(),
-        if endpoint.engine == Engine::Postgres { &endpoint.database } else { "" },
+        database,
         &table.schema,
         &table.name,
     ] {
@@ -233,6 +241,30 @@ mod tests {
         assert_ne!(original_binding, rotated_binding);
         let resumed: Profile = serde_json::from_slice(&serde_json::to_vec(&rotated).unwrap()).unwrap();
         assert_eq!(target_identity(&resumed), Some(rotated_binding));
+    }
+
+    #[test]
+    fn postgres_and_mysql_scopes_keep_the_digests_of_existing_journals() {
+        // Pinned from the scope function before SQL Server tables had scopes of their own: receipts and jobs already on
+        // disk are found by these exact values.
+        let table = |schema: &str, name: &str| RemoteRelation { schema: schema.into(), name: name.into(), kind: "table".into() };
+        let postgres = Endpoint::from_parts(Engine::Postgres, "reader", "DB.Example.", 5432, "sales").unwrap();
+        assert_eq!(scope(&postgres, &table("public", "events")), "015bf7f3f34c5d1fac6f449e0bb152c5b1e464251d38a7826f03456f9253bc79");
+        let mysql = Endpoint::from_parts(Engine::Mysql, "reader", "db.example", 3306, "shop").unwrap();
+        assert_eq!(scope(&mysql, &table("shop", "orders")), "66b31ca7f549b8d3094202c4caba70ed856985b120c29c8e88d736d2e2e52b13");
+    }
+
+    #[test]
+    fn sqlserver_scopes_name_the_database_and_the_engine() {
+        let table = RemoteRelation { schema: "dbo".into(), name: "orders".into(), kind: "table".into() };
+        let endpoint = |engine, port, database: &str| Endpoint::from_parts(engine, "writer", "db.example", port, database).unwrap();
+        let sales = scope(&endpoint(Engine::SqlServer, 1433, "sales"), &table);
+        // The same schema and table in another database of the same server is another table.
+        assert_ne!(sales, scope(&endpoint(Engine::SqlServer, 1433, "archive"), &table));
+        assert_eq!(sales, scope(&endpoint(Engine::SqlServer, 1433, "sales"), &table));
+        // Never the scope of a PostgreSQL or MySQL table with the same address and names.
+        assert_ne!(sales, scope(&endpoint(Engine::Postgres, 1433, "sales"), &table));
+        assert_ne!(sales, scope(&endpoint(Engine::Mysql, 1433, "sales"), &table));
     }
 
     #[test]
