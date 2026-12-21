@@ -116,7 +116,7 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => audit::open_regular(&path, true, 0).map_err(|_| Unavailable)?,
             Err(_) => return Err(Unavailable),
         };
-        file.try_lock().map_err(|_| Unavailable)?;
+        crate::fsutil::try_lock_settled(&file).map_err(|_| Unavailable)?;
         Ok(file)
     }
 

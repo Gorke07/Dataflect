@@ -220,7 +220,7 @@ impl<R: Fn(&[&OsStr]) -> io::Result<Reply>> LaunchAgent<R> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => self.open_private(&path, true)?,
             Err(error) => return Err(error),
         };
-        file.try_lock().map_err(|error| match error {
+        crate::fsutil::try_lock_settled(&file).map_err(|error| match error {
             TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "Another Dataflect window is updating the backup scheduler."),
             TryLockError::Error(error) => error,
         })?;

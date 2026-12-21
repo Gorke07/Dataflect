@@ -120,7 +120,7 @@ pub(in super::super) struct DeliveryBatch {
 impl Delivery {
     pub(super) fn claim(journal: Journal, installation: &str, binding: &str) -> Result<Self, Unavailable> {
         let lease = journal.lock_file(DELIVERY_LOCK)?;
-        lease.try_lock().map_err(|_| Unavailable)?;
+        crate::fsutil::try_lock_settled(&lease).map_err(|_| Unavailable)?;
         {
             let _lock = journal.lock()?;
             journal.snapshot(false)?.outbox.as_ref().ok_or(Unavailable)?.require_binding(installation, binding)?;

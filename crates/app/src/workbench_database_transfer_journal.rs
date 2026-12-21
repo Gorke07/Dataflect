@@ -712,7 +712,7 @@ fn exclusive(path: &Path) -> io::Result<File> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open_regular(path, true)?,
         Err(error) => return Err(error),
     };
-    match file.try_lock() {
+    match crate::fsutil::try_lock_settled(&file) {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, "The transfer journal is in use.")),
         Err(TryLockError::Error(error)) => Err(error),

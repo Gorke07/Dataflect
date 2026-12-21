@@ -227,7 +227,7 @@ impl Store {
         share_read_write(&mut options);
         let file = open_regular(options, &self.directory.join(LOCK_NAME))?;
         // Lock a separate inode so publishing a new library cannot replace its lock.
-        file.try_lock().map_err(|error| match error {
+        crate::fsutil::try_lock_settled(&file).map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "Another Dataflect window is saving a query. Try again."),
             std::fs::TryLockError::Error(error) => error,
         })?;

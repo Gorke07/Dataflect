@@ -274,8 +274,6 @@ pub(super) struct Store {
 }
 
 /// How often, and how far apart, a held catalog lock is tried before it counts as busy (about 20 ms in all).
-const LOCK_ATTEMPTS: u32 = 5;
-const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ConnectionLeaseError {
@@ -498,18 +496,13 @@ impl Store {
         if !regular_catalog_file(&lock.metadata()?) {
             return Err(invalid_catalog());
         }
-        // Lock a separate file so the atomic replacement cannot invalidate the lock. A process this app forks (a
-        // terminal) shares the open lock until it execs, so a lock just released can read as held for a few
-        // milliseconds: look again briefly before calling it busy. A real owner holds it far longer.
-        for attempt in 0..LOCK_ATTEMPTS {
-            match lock.try_lock() {
-                Ok(()) => return Ok(Some(lock)),
-                Err(std::fs::TryLockError::WouldBlock) if attempt + 1 < LOCK_ATTEMPTS => std::thread::sleep(LOCK_RETRY),
-                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-                Err(std::fs::TryLockError::Error(error)) => return Err(error),
-            }
+        // Lock a separate file so the atomic replacement cannot invalidate the lock. A process this app starts shares the
+        // open lock until it execs; `try_lock_settled` looks again briefly before calling it busy.
+        match crate::fsutil::try_lock_settled(&lock) {
+            Ok(()) => Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
         }
-        Ok(None)
     }
 }
 

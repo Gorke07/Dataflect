@@ -69,6 +69,27 @@ pub fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// How often, and how far apart, [`try_lock_settled`] looks again at a lock that reads as held.
+const LOCK_ATTEMPTS: u32 = 5;
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// `File::try_lock` that does not mistake a lock just released for one still held. A lock belongs to the open file, and
+/// a process this app starts (a driver, a terminal) shares every open file until it execs, even those that close on exec:
+/// a lock released while such a process is starting reads as held for a few milliseconds. Looking again briefly tells
+/// that apart from a real owner, which holds the lock far longer. Returns `WouldBlock` only after the last attempt.
+pub(crate) fn try_lock_settled(file: &std::fs::File) -> Result<(), std::fs::TryLockError> {
+    let mut attempt = 1;
+    loop {
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) if attempt < LOCK_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(LOCK_RETRY);
+            }
+            result => return result,
+        }
+    }
+}
+
 /// `create_dir_all` for a folder of private files: what is created is owner-only on unix, and a folder that already existed
 /// with looser permissions (an earlier version used the umask) is tightened. On Windows the folder gets a protected ACL
 /// that its files inherit (this user, SYSTEM and Administrators), so a folder outside the profile (`DATAFLECT_CONFIG_DIR`
@@ -265,6 +286,33 @@ pub(crate) mod acl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_released_while_another_reference_closes_is_taken() {
+        let d = dir("settled-lock");
+        let path = d.join("lock");
+        let owner = std::fs::File::create(&path).unwrap();
+        owner.lock().unwrap();
+        // A second reference to the same open file stands in for a process that is starting: the lock lasts until both close.
+        let starting = owner.try_clone().unwrap();
+        drop(owner);
+        let contender = std::fs::File::open(&path).unwrap();
+        assert!(matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(LOCK_RETRY);
+                drop(starting);
+            });
+            try_lock_settled(&contender).expect("the lock is free once the starting process lets go");
+        });
+
+        // A real owner still holds it after every attempt.
+        let other = std::fs::File::open(&path).unwrap();
+        assert!(matches!(try_lock_settled(&other), Err(std::fs::TryLockError::WouldBlock)));
+        drop(contender);
+        try_lock_settled(&other).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dataflect-fsutil-{name}-{}", std::process::id()));

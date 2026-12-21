@@ -665,7 +665,7 @@ impl Store {
 
     fn try_run_lock(&self) -> io::Result<Option<Lock>> {
         let file = lock_file(&self.directory.join(RUN_LOCK))?;
-        match file.try_lock() {
+        match crate::fsutil::try_lock_settled(&file) {
             Ok(()) => Ok(Some(Lock(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error),
