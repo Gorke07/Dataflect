@@ -334,8 +334,8 @@ fn sqlserver_import_reviews_and_applies_a_csv_file(cx: &mut gpui::TestAppContext
     };
     let notice = |cx: &gpui::VisualTestContext| page.read_with(cx, |page, _| page.postgres.notice.as_ref().map(|entry| entry.label().to_owned()));
     click(cx, "postgres-data-actions");
-    // A SQLite copy stays PostgreSQL's.
-    assert_eq!(page.read_with(cx, |page, cx| page.postgres.picker.as_ref().unwrap().picker.read(cx).labels()), ["Export…", "Import…"]);
+    // A SQLite copy stays PostgreSQL's; a table compares from two snapshots.
+    assert_eq!(page.read_with(cx, |page, cx| page.postgres.picker.as_ref().unwrap().picker.read(cx).labels()), ["Export…", "Import…", "Compare data…"]);
     cx.simulate_input("Import");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();

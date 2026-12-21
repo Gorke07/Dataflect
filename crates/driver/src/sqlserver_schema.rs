@@ -208,7 +208,7 @@ fn facets_sql() -> String {
 }
 
 /// The catalog spelling of a column's type: a system type with its size, or `schema.name` for an alias type.
-fn type_text(name: &str, user_defined: bool, type_schema: &str, system: &str, length: i64, precision: i64, scale: i64) -> String {
+pub(crate) fn type_text(name: &str, user_defined: bool, type_schema: &str, system: &str, length: i64, precision: i64, scale: i64) -> String {
     if user_defined {
         return format!("{type_schema}.{name}");
     }

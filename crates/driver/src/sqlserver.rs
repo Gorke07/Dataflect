@@ -32,7 +32,7 @@ pub(crate) fn valid_source(source: &Source) -> bool {
 fn budget(operation: &str) -> Duration {
     match operation {
         "sql-catalog" => Duration::from_secs(2),
-        "native-schema-snapshot" => Duration::from_secs(30),
+        "native-schema-snapshot" | "native-data-snapshot" => Duration::from_secs(30),
         "native-export-csv" | "native-export-jsonl" => Duration::from_secs(90),
         _ => Duration::from_secs(12),
     }
@@ -218,11 +218,11 @@ fn diagnostic(label: &str, text: &str) -> Vec<crate::values::Value> {
 // Catalog reads (`sqlserver_catalog.go`).
 
 pub(crate) const RELATION_JOIN: &str = " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
-const LOCAL_TABLE_JOIN: &str = "FROM sys.tables AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
+pub(crate) const LOCAL_TABLE_JOIN: &str = "FROM sys.tables AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
 pub(crate) const USER_RELATIONS: &str = " WHERE o.type IN ('U','V') AND o.is_ms_shipped=0
 	AND s.name NOT IN (N'sys',N'INFORMATION_SCHEMA')";
 pub(crate) const SELECT_PERMISSION: &str = "HAS_PERMS_BY_NAME(QUOTENAME(s.name)+N'.'+QUOTENAME(o.name),'OBJECT','SELECT',QUOTENAME(c.name),'COLUMN')=1";
-const ORDINARY_TABLE: &str = " AND DB_ID()>4 AND o.is_external=0 AND o.is_filetable=0 AND o.is_memory_optimized=0 AND o.temporal_type=0 AND NOT EXISTS (SELECT 1 FROM sys.security_predicates AS p JOIN sys.security_policies AS pol ON p.object_id=pol.object_id
+pub(crate) const ORDINARY_TABLE: &str = " AND DB_ID()>4 AND o.is_external=0 AND o.is_filetable=0 AND o.is_memory_optimized=0 AND o.temporal_type=0 AND NOT EXISTS (SELECT 1 FROM sys.security_predicates AS p JOIN sys.security_policies AS pol ON p.object_id=pol.object_id
 		WHERE p.target_object_id=o.object_id AND p.predicate_type=0 AND pol.is_enabled=1)";
 /// The system type ids a grid can show (`sqlServerProjectionKinds`), in order.
 pub(crate) const PROJECTABLE_TYPES: [u8; 28] =

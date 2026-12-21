@@ -216,7 +216,7 @@ pub(crate) fn json_number(text: &str) -> bool {
 
 /// A cell's digest and display, and the value bytes it counts (`nativeDataCellFingerprint`). `raw` is the column in
 /// the format [`crate::values::result_format`] asked for.
-fn fingerprint(kind: &str, oid: u32, raw: Option<&[u8]>) -> Result<(Cell, usize), DataIssue> {
+pub(crate) fn fingerprint(kind: &str, oid: u32, raw: Option<&[u8]>) -> Result<(Cell, usize), DataIssue> {
     let Some(raw) = raw else { return Ok((Cell { digest: digest("null", &[]), display: Value { kind: "null", text: String::new() } }, 0)) };
     let bad = DataIssue::UnsupportedType;
     if kind == "binary" {
@@ -291,7 +291,7 @@ pub(crate) fn fingerprint_value(kind: &str, value: &crate::mysql::Value) -> Resu
     }
 }
 
-fn float_cell(number: f64, display: String) -> Result<(Cell, usize), DataIssue> {
+pub(crate) fn float_cell(number: f64, display: String) -> Result<(Cell, usize), DataIssue> {
     if !number.is_finite() {
         return Err(DataIssue::UnsupportedType);
     }
@@ -717,6 +717,9 @@ pub async fn data_snapshot(source: &Source, object: &Object) -> Result<Snapshot,
     }
     if source.engine == "mysql" {
         return crate::mysql_data::data_snapshot(source, object).await;
+    }
+    if source.engine == "sqlserver" {
+        return crate::sqlserver_data::data_snapshot(source, object).await;
     }
     postgres::with_session(source, BUDGET, async |session| {
         let client = &session.client;

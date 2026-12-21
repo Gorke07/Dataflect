@@ -238,12 +238,17 @@ pub(in super::super) fn data_snapshot(
     if relation.kind != "table" || !valid_relation(endpoint.engine, relation) || ca.is_some_and(|ca| ca.len() > MAX_CA_BYTES || ca.trim().is_empty()) {
         return Err(ProbeError::Rejected.into());
     }
-    let request = Request::new("native-data-snapshot", &endpoint, &password, ca, Some(relation));
+    let request = snapshot_request(&endpoint, &password, ca, relation);
     let response = run_with_driver(&driver_path()?, request, cancellation, TIMEOUT, RESPONSE_BYTES)?;
     if cancellation.is_cancelled() {
         return Err(ProbeError::Cancelled.into());
     }
     parse(&response, endpoint.engine)
+}
+
+/// The snapshot request: the table through the profile's read-only connection, and nothing else.
+fn snapshot_request<'a>(endpoint: &'a Endpoint, password: &'a str, ca: Option<&'a str>, relation: &'a RemoteRelation) -> Request<'a> {
+    Request::new("native-data-snapshot", endpoint, password, ca, Some(relation))
 }
 
 fn parse(response: &[u8], engine: Engine) -> Result<DataSnapshot, DataSnapshotError> {
@@ -637,6 +642,41 @@ fn parse_transfer_review(response: &[u8], plan: &DataTransferPlan) -> Result<Vec
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn sql_server_snapshots_pass_the_wire_gate_only_read_only_and_direct() {
+        let endpoint = Endpoint::parse_for(Engine::SqlServer, "reader@localhost:1433 fixture").unwrap();
+        let relation = RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "table".into() };
+        let request = snapshot_request(&endpoint, "fixture-password", Some("test-ca"), &relation);
+        // The request the comparison sends passes the SQL Server wire gate the driver run applies first.
+        assert_eq!(request.validate_wire(), Ok(()));
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value.as_object().unwrap().keys().collect::<Vec<_>>(), ["operation", "source", "object"]);
+        assert_eq!(
+            (&value["operation"], &value["source"]["engine"], &value["source"]["read_only"]),
+            (&json!("native-data-snapshot"), &json!("sqlserver"), &json!(true))
+        );
+        assert_eq!(value["object"], json!({"schema":"dbo","name":"items","kind":"table"}));
+
+        // Each change below leaves a request the SQL Server driver would refuse, so the app never sends it.
+        let refused = |change: &dyn Fn(&mut Request<'_>)| {
+            let mut request = snapshot_request(&endpoint, "fixture-password", Some("test-ca"), &relation);
+            change(&mut request);
+            assert_eq!(request.validate_wire(), Err(ProbeError::Rejected));
+        };
+        refused(&|request| request.source.read_only = false);
+        refused(&|request| request.source.ssh_bastion = Some("bastion"));
+        refused(&|request| request.source.client_identity_required = true);
+        refused(&|request| request.object = None);
+        refused(&|request| request.sql = Some("SELECT 1"));
+        refused(&|request| request.schema_name = Some("dbo"));
+        let browse: &'static super::super::BrowseRequest = Box::leak(Box::default());
+        refused(&|request| request.browse = Some(browse));
+        let view: &'static RemoteRelation = Box::leak(Box::new(RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "view".into() }));
+        refused(&|request| request.object = Some(view));
+        let long: &'static RemoteRelation = Box::leak(Box::new(RemoteRelation { schema: "dbo".into(), name: "n".repeat(129), kind: "table".into() }));
+        refused(&|request| request.object = Some(long));
+    }
 
     #[test]
     fn signed_transfer_rows_form_a_single_bounded_insert_update_batch() {

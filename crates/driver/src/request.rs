@@ -309,8 +309,9 @@ impl Request {
                         _ => false,
                     }
             }
+            // A table's rows read in one read-only transaction; SQL Server over its read-only direct connection.
             "native-data-snapshot" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -1141,6 +1142,18 @@ mod tests {
         for operation in ["verify-profile", "connection-diagnostics"] {
             let body = format!(r#"{{"operation":"{operation}",{sqlserver}}}"#);
             assert!(Request::parse(operation, body.as_bytes()).is_some(), "{operation}");
+        }
+        // A SQL Server data snapshot: a table through the read-only direct connection, and no other field.
+        let table = r#""object":{"schema":"dbo","name":"t","kind":"table"}"#;
+        let snapshot = |source: &str, extra: &str| format!(r#"{{"operation":"native-data-snapshot",{source},{table}{extra}}}"#);
+        assert!(Request::parse("native-data-snapshot", snapshot(&sqlserver, "").as_bytes()).is_some());
+        for (source, extra) in [
+            (sqlserver.replace("\"read_only\":true", "\"read_only\":false"), ""),
+            (sqlserver.replace("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""), ""),
+            (sqlserver.clone(), r#","sql":"SELECT 1""#),
+            (sqlserver.clone(), r#","native_data_scan":{"limit":1}"#),
+        ] {
+            assert!(Request::parse("native-data-snapshot", snapshot(&source, extra).as_bytes()).is_none(), "{source} {extra}");
         }
         let postgres_diagnostics = format!(r#"{{"operation":"connection-diagnostics",{SOURCE}}}"#);
         assert!(Request::parse("connection-diagnostics", postgres_diagnostics.as_bytes()).is_none());

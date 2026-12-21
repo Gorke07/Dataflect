@@ -190,8 +190,19 @@ impl Report {
     }
 }
 
+/// Whether a comparison reads only two complete snapshots: SQL Server has no key-ordered scan, transfer journal or
+/// reviewed transfer yet, so its tables are compared within the snapshot limits and nothing is offered to transfer.
+fn snapshot_only(engine: Engine) -> bool {
+    engine == Engine::SqlServer
+}
+
 fn compare_source(session: &Session) -> Option<(&RemoteRelation, u64)> {
-    if !session.endpoint.engine.supports_full_workspace() || !session.data_active() || session.data.preview.is_none() || session.data.edit.has_pending() {
+    let engine = session.endpoint.engine;
+    if !(engine.supports_full_workspace() || snapshot_only(engine))
+        || !session.data_active()
+        || session.data.preview.is_none()
+        || session.data.edit.has_pending()
+    {
         return None;
     }
     Some((session.data.selected.as_ref().filter(|object| object.kind == "table")?, session.data.id))
@@ -367,6 +378,7 @@ impl DatabasePage {
             WorkKind::ComparingData,
             move |token| {
                 pair.ensure_current()?;
+                let snapshot_only = snapshot_only(pair.target_login.endpoint.engine);
                 let destination = reconciliation::scope(&pair.target_login.endpoint, &target_table);
                 let store = journal::Store::open_default().ok();
                 let identity = jobs::identity(&pair, &source_table, &target_table);
@@ -380,7 +392,8 @@ impl DatabasePage {
                     pair.ensure_current()?;
                     target_reader.read(cursor).map_err(|error| JobFailure::Data(Failure::Scan(Side::Target, error)))
                 };
-                let lot = store.as_ref().and_then(|store| {
+                // The journal's scopes name only PostgreSQL and MySQL tables: a SQL Server table has no transfer to recover.
+                let lot = store.as_ref().filter(|_| !snapshot_only).and_then(|store| {
                     let (job, pending) = store.status(&destination).ok()?;
                     Some((store, job, pending))
                 });
@@ -447,12 +460,18 @@ impl DatabasePage {
                     return Ok((Comparison::pending(), pair, target_table, recovery, None));
                 }
                 let read = |login: &Login, table: &RemoteRelation, side| {
-                    driver::data_snapshot(login.endpoint.clone(), login.password.clone(), login.ca.as_deref(), table, &token)
-                        .map_err(|error| JobFailure::Data(Failure::Snapshot(side, error)))
+                    let mut snapshot = driver::data_snapshot(login.endpoint.clone(), login.password.clone(), login.ca.as_deref(), table, &token)
+                        .map_err(|error| JobFailure::Data(Failure::Snapshot(side, error)))?;
+                    // Without layout revisions no row is offered for transfer and no deletion is reviewed.
+                    if snapshot_only {
+                        snapshot.layout_revision = None;
+                    }
+                    Ok(snapshot)
                 };
                 let comparison = match pair.read_both(|login| read(login, &source_table, Side::Source), |login| read(login, &target_table, Side::Target)) {
                     Ok((source, target)) => model::compare(&source, &target)?,
-                    Err(JobFailure::Data(Failure::Snapshot(_, DataSnapshotError::Issue(DataSnapshotIssue::Limit)))) => {
+                    // A table beyond the snapshot limits is read in key-ordered pages, which SQL Server does not offer yet.
+                    Err(JobFailure::Data(Failure::Snapshot(_, DataSnapshotError::Issue(DataSnapshotIssue::Limit)))) if !snapshot_only => {
                         let comparison = model::compare_paged(read_source, read_target)?;
                         pair.ensure_current()?;
                         comparison

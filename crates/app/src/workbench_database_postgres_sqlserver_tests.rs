@@ -90,7 +90,7 @@ fn sqlserver_desktop_connects_and_browses_read_only(cx: &mut gpui::TestAppContex
     click(cx, "postgres-page-next");
     assert_page(cx, 1, "51".into(), 11, false, "event");
     click(cx, "postgres-data-actions");
-    assert_eq!(choices(cx), ["Export…"]);
+    assert_eq!(choices(cx), ["Export…", "Compare data…"]);
     choose(cx, "Export");
     let table = save_export(cx, "CSV", "events.csv");
     let csv = std::fs::read_to_string(table).expect("published SQL Server table CSV");

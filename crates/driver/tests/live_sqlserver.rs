@@ -464,6 +464,30 @@ fn sqlserver_reads_match_the_go_driver() {
     imports_need_the_machine_policy(&server);
     #[cfg(feature = "test-machine-policy")]
     imports_apply(&server);
+    server.exec("app", "CREATE SCHEMA dsa;");
+    server.exec("app", "CREATE SCHEMA dsb;");
+    server.exec("app", &DATA_FIXTURE.replace("{s}", "dsa"));
+    server.exec("app", &DATA_FIXTURE.replace("{s}", "dsb"));
+    server.exec("app", "CREATE TYPE dbo.hidden_code FROM int NOT NULL;");
+    server.exec("app", DATA_REFUSAL_FIXTURE);
+    server.exec("master", "CREATE DATABASE dscopy COLLATE Turkish_CI_AS;");
+    server.exec("dscopy", "CREATE USER app FOR LOGIN app;");
+    server.exec("dscopy", "CREATE SCHEMA dsa;");
+    server.exec(
+        "dscopy",
+        &format!("{}\nGRANT SELECT ON SCHEMA::dsa TO app;\nCREATE TABLE dbo.ungranted (id int PRIMARY KEY);", DATA_FIXTURE.replace("{s}", "dsa")),
+    );
+    // Code page 932 maps both the NEC-selected 0xED40 and the IBM 0xFA5C to U+7E8A, which converts back to 0xFA5C:
+    // the stored 0xED40 has no exact Unicode text. In a database whose own collation is Japanese, converting bytes to
+    // varchar stores them untranslated.
+    server.exec("master", "CREATE DATABASE dsjp COLLATE Japanese_CI_AS;");
+    server.exec(
+        "dsjp",
+        "CREATE USER app FOR LOGIN app; ALTER ROLE db_datareader ADD MEMBER app;
+        CREATE TABLE dbo.lossy (id int PRIMARY KEY, v varchar(10)); INSERT INTO dbo.lossy VALUES (1, CONVERT(varchar(10), 0xED40));
+        CREATE TABLE dbo.exact (id int PRIMARY KEY, v varchar(10)); INSERT INTO dbo.exact VALUES (1, CONVERT(varchar(10), 0x93FA967B));",
+    );
+    data_snapshots_read_exact_rows(&server);
 }
 
 const MIGRATION_FIXTURE: &str = "
@@ -2007,5 +2031,287 @@ fn connections_match(server: &Server) {
         for edit in &delegated {
             compare(operation, &request(operation, port, &ca, edit), false);
         }
+    }
+}
+
+/// The same table in each schema `{s}`: every kind of value the snapshot digests, a composite key whose text part
+/// differs only in case, NULLs, Unicode outside the BMP, and code-page text in an explicit collation.
+const DATA_FIXTURE: &str = "
+CREATE TABLE {s}.t (id int NOT NULL, region nvarchar(10) NOT NULL, name nvarchar(40) NULL, latin varchar(20) COLLATE Latin1_General_CI_AS NULL,
+  price decimal(12,4) NULL, cash money NULL, ratio float NULL, small real NULL, blob varbinary(max) NULL, fixed binary(4) NULL,
+  made datetime2(7) NULL, day date NULL, clock time(3) NULL, at datetimeoffset(2) NULL, legacy datetime NULL, guid uniqueidentifier NULL,
+  flag bit NULL, big bigint NULL, CONSTRAINT t_pk PRIMARY KEY (region, id));
+INSERT INTO {s}.t VALUES
+ (1, N'b', N'Ğüş 日本 😀', 'café', 12.5, 12.34, 1234567.5, 1.1, 0xDEADBEEF, 0x01020304, '2024-02-29 13:45:56.1234567', '2024-02-29',
+  '13:45:56.5', '2024-02-29 13:45:56.12 +03:00', '2024-02-29 13:45:56.997', '6F9619FF-8B86-D011-B42D-00C04FC964FF', 1, -9223372036854775808),
+ (2, N'a', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+ (3, N'B', N'', '', 0, -0.5, -2.5e-300, 0, 0x, 0x00000000, '0001-01-01', '9999-12-31', '00:00:00', '9999-12-31 23:59:59.99 +14:00',
+  '1753-01-01', '00000000-0000-0000-0000-000000000000', 0, 9223372036854775807),
+ (10, N'a', N'iki', 'x', -99999999.9999, 922337203685477.5807, 0, -3.4e38, 0x00, 0xFFFFFFFF, '2000-01-01 00:00:00.0000001', '2000-01-01',
+  '23:59:59.999', '2000-01-01 00:00:00 +00:00', '2000-01-01', '11111111-2222-3333-4444-555555555555', 1, 0);
+";
+
+/// Tables a snapshot refuses, each for one reason.
+const DATA_REFUSAL_FIXTURE: &str = "
+CREATE TABLE dbo.ds_float_key (f float PRIMARY KEY, v int);
+CREATE TABLE dbo.ds_surrogate (id int PRIMARY KEY, v nvarchar(5));
+INSERT INTO dbo.ds_surrogate VALUES (1, NCHAR(55296));
+CREATE TABLE dbo.ds_long (id int PRIMARY KEY, body nvarchar(max));
+INSERT INTO dbo.ds_long VALUES (1, REPLICATE(CAST(N'y' AS nvarchar(max)), 1048577));
+CREATE TABLE dbo.ds_long_text (id int PRIMARY KEY, body nvarchar(max));
+INSERT INTO dbo.ds_long_text VALUES (1, REPLICATE(CAST(N'ğ' AS nvarchar(max)), 524289));
+CREATE TABLE dbo.ds_many (id int PRIMARY KEY);
+INSERT INTO dbo.ds_many SELECT TOP (10001) ROW_NUMBER() OVER (ORDER BY (SELECT 1)) FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;
+CREATE TABLE dbo.ds_masked (id int PRIMARY KEY, email nvarchar(40) MASKED WITH (FUNCTION = 'email()') NULL);
+INSERT INTO dbo.ds_masked VALUES (1, N'someone@example.com');
+CREATE TABLE dbo.ds_hidden_type (id int PRIMARY KEY, code dbo.hidden_code);
+CREATE TABLE dbo.ds_hidden_type_key (code dbo.hidden_code PRIMARY KEY, v int);
+CREATE TABLE dbo.ds_rowversion (id int PRIMARY KEY, rv rowversion);
+INSERT INTO dbo.ds_rowversion (id) VALUES (1);
+CREATE TABLE dbo.ds_exactly (id int PRIMARY KEY);
+INSERT INTO dbo.ds_exactly SELECT TOP (10000) ROW_NUMBER() OVER (ORDER BY (SELECT 1)) FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;
+";
+
+/// A data snapshot of `schema.name` in `database` as the app's login takes it, with the request changed by `edit`.
+fn data_snapshot(server: &Server, database: &str, schema: &str, name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> serde_json::Value {
+    let body = request("native-data-snapshot", server.port, &server.ca("ca"), |value| {
+        value["source"]["database"] = database.into();
+        value["object"] = serde_json::json!({"schema": schema, "name": name, "kind": "table"});
+        edit(value);
+    });
+    let outcome = run_timed(&rust_driver(), &["--native-protocol=32", "native-data-snapshot"], &body, true, None, &[]).0;
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+    serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))
+}
+
+/// `nativeDataDigest`, as the app checks a key against its cells.
+fn data_digest(kind: &str, payload: &[u8]) -> String {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"codeyard-data-v1\0");
+    hash.update(kind.as_bytes());
+    hash.update([0]);
+    hash.update(payload);
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The receipt as the app validates it: known kinds, a blob display exactly for binary columns, every key the digests
+/// of its key cells (never NULL), unique keys in ascending order, and a revision on every row exactly when there is a
+/// layout revision.
+fn assert_valid_receipt(snapshot: &serde_json::Value) {
+    let columns = snapshot["columns"].as_array().unwrap();
+    let kinds = ["integer", "decimal", "float", "boolean", "text", "binary", "date", "time", "datetime", "timestamp", "uuid", "json"];
+    let mut key_columns: Vec<(u64, usize)> = Vec::new();
+    for (index, column) in columns.iter().enumerate() {
+        assert!(kinds.contains(&column["kind"].as_str().unwrap()), "{column}");
+        let ordinal = column["primary_key"].as_u64().unwrap();
+        if ordinal > 0 {
+            assert!(!matches!(column["kind"].as_str(), Some("float" | "json")), "{column}");
+            key_columns.push((ordinal, index));
+        }
+    }
+    key_columns.sort_unstable();
+    assert!(!key_columns.is_empty() && key_columns.iter().map(|(ordinal, _)| *ordinal).eq(1..=key_columns.len() as u64), "{snapshot}");
+    let layout = snapshot.get("layout_revision").is_some();
+    let mut previous: Option<Vec<String>> = None;
+    for row in snapshot["rows"].as_array().unwrap() {
+        let cells = row["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), columns.len());
+        assert_eq!(row.get("revision").is_some(), layout, "{row}");
+        let key: Vec<String> = row["key"].as_array().unwrap().iter().map(|digest| digest.as_str().unwrap().to_owned()).collect();
+        for (part, (_, column)) in key.iter().zip(&key_columns) {
+            assert_eq!(*part, cells[*column]["digest"].as_str().unwrap(), "{row}");
+            assert_ne!(cells[*column]["display"]["kind"], "null", "{row}");
+        }
+        for (cell, column) in cells.iter().zip(columns) {
+            let blob = cell["display"]["kind"] == "blob";
+            assert!(cell["display"]["kind"] == "null" || blob == (column["kind"] == "binary"), "{cell} {column}");
+        }
+        assert!(previous.as_ref().is_none_or(|previous| *previous < key), "{snapshot}");
+        previous = Some(key);
+    }
+}
+
+fn data_rows(snapshot: &serde_json::Value) -> &Vec<serde_json::Value> {
+    snapshot["rows"].as_array().unwrap()
+}
+
+fn data_issue(reply: &serde_json::Value) -> &str {
+    reply["native_data_issue"]["code"].as_str().unwrap_or_else(|| panic!("{reply}"))
+}
+
+fn data_snapshots_read_exact_rows(server: &Server) {
+    let none = |_: &mut serde_json::Value| {};
+    let a = data_snapshot(server, "app", "dsa", "t", none)["native_data_snapshot"].clone();
+    let b = data_snapshot(server, "app", "dsb", "t", none)["native_data_snapshot"].clone();
+    let copy = data_snapshot(server, "dscopy", "dsa", "t", none)["native_data_snapshot"].clone();
+    for snapshot in [&a, &b, &copy] {
+        assert_valid_receipt(snapshot);
+        assert_eq!(snapshot["deletion_supported"], false, "{snapshot}");
+        assert_eq!(data_rows(snapshot).len(), 4, "{snapshot}");
+    }
+    // The same rows in another schema or another database (with another default collation) are equal, cell for cell
+    // and row for row; only the layout, which binds the table and the database, differs.
+    assert_eq!((&a["columns"], &a["rows"]), (&b["columns"], &b["rows"]));
+    assert_eq!((&a["columns"], &a["rows"]), (&copy["columns"], &copy["rows"]));
+    let layouts = [&a, &b, &copy].map(|snapshot| snapshot["layout_revision"].as_str().unwrap().to_owned());
+    assert!(layouts.iter().all(|layout| layout.len() == 64) && layouts[0] != layouts[1] && layouts[0] != layouts[2] && layouts[1] != layouts[2]);
+    // Taken again, nothing changes.
+    assert_eq!(data_snapshot(server, "app", "dsa", "t", none)["native_data_snapshot"], a);
+
+    let columns: Vec<(String, String, String, u64)> = a["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| {
+            let text = |field: &str| column[field].as_str().unwrap().to_owned();
+            (text("name"), text("data_type"), text("kind"), column["primary_key"].as_u64().unwrap())
+        })
+        .collect();
+    let spelled: Vec<(&str, &str, &str, u64)> =
+        columns.iter().map(|(name, data_type, kind, key)| (name.as_str(), data_type.as_str(), kind.as_str(), *key)).collect();
+    assert_eq!(
+        spelled,
+        [
+            ("id", "int", "integer", 2),
+            ("region", "nvarchar(10)", "text", 1),
+            ("name", "nvarchar(40)", "text", 0),
+            ("latin", "varchar(20)", "text", 0),
+            ("price", "decimal(12,4)", "decimal", 0),
+            ("cash", "money", "decimal", 0),
+            ("ratio", "float", "float", 0),
+            ("small", "real", "float", 0),
+            ("blob", "varbinary(max)", "binary", 0),
+            ("fixed", "binary(4)", "binary", 0),
+            ("made", "datetime2(7)", "datetime", 0),
+            ("day", "date", "date", 0),
+            ("clock", "time(3)", "time", 0),
+            ("at", "datetimeoffset(2)", "timestamp", 0),
+            ("legacy", "datetime", "datetime", 0),
+            ("guid", "uniqueidentifier", "uuid", 0),
+            ("flag", "bit", "boolean", 0),
+            ("big", "bigint", "integer", 0),
+        ]
+    );
+    let row = |snapshot: &serde_json::Value, id: i64, region: &str| -> serde_json::Value {
+        let key = vec![data_digest("text", region.as_bytes()), data_digest("integer", id.to_string().as_bytes())];
+        data_rows(snapshot).iter().find(|row| row["key"] == serde_json::json!(key)).cloned().unwrap_or_else(|| panic!("({region}, {id}): {snapshot}"))
+    };
+    let digests =
+        |row: &serde_json::Value| -> Vec<String> { row["cells"].as_array().unwrap().iter().map(|cell| cell["digest"].as_str().unwrap().to_owned()).collect() };
+    // Exact canonical values: Unicode text, digits and power of ten, the bits of a float, ISO times without trailing
+    // zeros, a datetimeoffset with its offset, lowercase GUIDs.
+    let first = digests(&row(&a, 1, "b"));
+    let want: [(&str, &[u8]); 18] = [
+        ("integer", b"1"),
+        ("text", b"b"),
+        ("text", "Ğüş 日本 😀".as_bytes()),
+        ("text", "café".as_bytes()),
+        ("decimal", b"125e-1"),
+        ("decimal", b"1234e-2"),
+        ("float", &1234567.5f64.to_bits().to_be_bytes()),
+        ("float", &f64::from(1.1f32).to_bits().to_be_bytes()),
+        ("binary", &[0xDE, 0xAD, 0xBE, 0xEF]),
+        ("binary", &[1, 2, 3, 4]),
+        ("datetime", b"2024-02-29 13:45:56.1234567"),
+        ("date", b"2024-02-29"),
+        ("time", b"13:45:56.5"),
+        ("timestamp", b"2024-02-29 13:45:56.12 +03:00"),
+        ("datetime", b"2024-02-29 13:45:56.997"),
+        ("uuid", b"6f9619ff-8b86-d011-b42d-00c04fc964ff"),
+        ("boolean", b"true"),
+        ("integer", b"-9223372036854775808"),
+    ];
+    for (index, (kind, payload)) in want.iter().enumerate() {
+        assert_eq!(first[index], data_digest(kind, payload), "{}", columns[index].0);
+    }
+    let nulls = digests(&row(&a, 2, "a"));
+    assert!(nulls[2..].iter().all(|digest| *digest == data_digest("null", &[])), "{nulls:?}");
+    let empty = digests(&row(&a, 3, "B"));
+    assert_eq!((&empty[2], &empty[3], &empty[8]), (&data_digest("text", b""), &data_digest("text", b""), &data_digest("binary", b"")));
+    assert_eq!((&empty[10], &empty[13]), (&data_digest("datetime", b"0001-01-01 00:00:00"), &data_digest("timestamp", b"9999-12-31 23:59:59.99 +14:00")));
+    // Displays: text cut as the other engines cut it, binary as a blob.
+    let shown = row(&a, 1, "b");
+    assert_eq!(shown["cells"][2]["display"], serde_json::json!({"kind": "text", "text": "Ğüş 日本 😀"}));
+    assert_eq!(shown["cells"][7]["display"], serde_json::json!({"kind": "text", "text": "1.1"}));
+    assert_eq!(shown["cells"][8]["display"]["kind"], "blob");
+
+    // One changed value changes exactly that cell and that row's revision.
+    server.exec("app", "UPDATE dsb.t SET price = 12.5001 WHERE id = 1 AND region = N'b';");
+    let changed = data_snapshot(server, "app", "dsb", "t", none)["native_data_snapshot"].clone();
+    assert_valid_receipt(&changed);
+    assert_eq!(changed["layout_revision"], b["layout_revision"]);
+    for (before, after) in data_rows(&b).iter().zip(data_rows(&changed)) {
+        assert_eq!(before["key"], after["key"]);
+        if before["key"] == row(&b, 1, "b")["key"] {
+            assert_ne!(before["revision"], after["revision"]);
+            let (old, new) = (digests(before), digests(after));
+            let differing: Vec<usize> = (0..old.len()).filter(|&index| old[index] != new[index]).collect();
+            assert_eq!(differing, [4]);
+        } else {
+            assert_eq!(before, after);
+        }
+    }
+    // Trailing zeros of a decimal are not a change; DDL is a new layout.
+    server.exec("app", "UPDATE dsb.t SET price = 12.50 WHERE id = 1 AND region = N'b';");
+    assert_eq!(data_snapshot(server, "app", "dsb", "t", none)["native_data_snapshot"], b);
+    server.exec("app", "ALTER TABLE dsb.t ADD extra int NULL; ALTER TABLE dsb.t DROP COLUMN extra;");
+    let altered = data_snapshot(server, "app", "dsb", "t", none)["native_data_snapshot"].clone();
+    assert_eq!(altered["rows"], b["rows"]);
+    assert_ne!(altered["layout_revision"], b["layout_revision"]);
+
+    // Refusals, as PostgreSQL and MySQL refuse: no key, a float key, a type without an exact digest, a value without
+    // exact text, the limits, and tables the login cannot read in full.
+    for (database, schema, name, code) in [
+        ("app", "dbo", "keyless", "unsupported_key"),
+        ("app", "dbo", "heap", "unsupported_key"),
+        ("app", "dbo", "ds_float_key", "unsupported_key"),
+        ("app", "dbo", "items", "unsupported_type"),
+        ("app", "dbo", "kinds", "unsupported_type"),
+        ("app", "dbo", "ds_surrogate", "unsupported_type"),
+        ("dsjp", "dbo", "lossy", "unsupported_type"),
+        ("app", "dbo", "ds_long", "limit"),
+        ("app", "dbo", "ds_long_text", "limit"),
+        ("app", "dbo", "ds_many", "limit"),
+        ("app", "dbo", "secret", "target_unavailable"),
+        ("app", "dbo", "ds_masked", "target_unavailable"),
+        ("app", "dbo", "partial", "target_unavailable"),
+        ("app", "dbo", "hidden_key", "target_unavailable"),
+        ("app", "dbo", "history_items", "target_unavailable"),
+        ("app", "dbo", "item_names", "target_unavailable"),
+        ("app", "dbo", "missing", "target_unavailable"),
+        ("dscopy", "dbo", "ungranted", "target_unavailable"),
+    ] {
+        assert_eq!(data_issue(&data_snapshot(server, database, schema, name, none)), code, "{database}.{schema}.{name}");
+    }
+    // Code-page text that survives its round trip is its Unicode text: 0x93FA967B is 日本 in code page 932.
+    let japanese = data_snapshot(server, "dsjp", "dbo", "exact", none);
+    assert_eq!(data_rows(&japanese["native_data_snapshot"])[0]["cells"][1]["digest"], data_digest("text", "日本".as_bytes()), "{japanese}");
+    // An alias type is read as its base type and spelled by its name, as a key too.
+    for (name, position) in [("ds_hidden_type", 1), ("ds_hidden_type_key", 0)] {
+        let aliased = data_snapshot(server, "app", "dbo", name, none);
+        let column = &aliased["native_data_snapshot"]["columns"][position];
+        assert_eq!((&column["data_type"], &column["kind"]), (&"dbo.hidden_code".into(), &"integer".into()), "{aliased}");
+    }
+    // A rowversion is its stored bytes, a binary column.
+    let versioned = data_snapshot(server, "app", "dbo", "ds_rowversion", none);
+    assert_eq!(versioned["native_data_snapshot"]["columns"][1]["kind"], "binary", "{versioned}");
+    assert_eq!(versioned["native_data_snapshot"]["rows"][0]["cells"][1]["display"]["kind"], "blob", "{versioned}");
+    let exactly = data_snapshot(server, "app", "dbo", "ds_exactly", none);
+    assert_eq!(data_rows(&exactly["native_data_snapshot"]).len(), 10_000);
+    assert_valid_receipt(&exactly["native_data_snapshot"]);
+    // A login without a user in the database cannot connect to it.
+    let stranger = data_snapshot(server, "app", "dsa", "t", |value| {
+        value["source"]["user"] = "other".into();
+        value["source"]["password"] = "Other-Secret-1".into();
+    });
+    assert_eq!(data_issue(&stranger), "target_unavailable");
+    // Only a read-only direct connection is read; a view is not a table.
+    for edit in [
+        (|value: &mut serde_json::Value| value["source"]["read_only"] = false.into()) as fn(&mut serde_json::Value),
+        |value| value["source"]["ssh_bastion"] = "jump".into(),
+        |value| value["object"]["kind"] = "view".into(),
+    ] {
+        assert_eq!(data_issue(&data_snapshot(server, "app", "dsa", "t", edit)), "invalid_request");
     }
 }

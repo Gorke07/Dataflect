@@ -14,6 +14,7 @@ const MIGRATION_APPLY: &str = "native-migration-apply";
 const IMPORT_INSPECT: &str = "native-import-inspect";
 const IMPORT_PREVIEW: &str = "native-import-preview";
 const IMPORT_APPLY: &str = "native-import-apply";
+const DATA_SNAPSHOT: &str = "native-data-snapshot";
 const EDIT_RESPONSE_BYTES: u64 = 4096;
 const EDIT_BATCH_REVIEW_BYTES: u64 = 32 * 1024;
 const EDIT_TIMEOUT: Duration = Duration::from_secs(32);
@@ -133,6 +134,8 @@ impl Request<'_> {
                     && self.native_import.as_ref().is_some_and(|payload| payload.valid_for_sqlserver(self.operation))
                     && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
             }
+            // A data comparison reads one table through the read-only connection; scans and probes stay refused.
+            DATA_SNAPSHOT => self.object.is_some_and(|object| object.kind == "table" && relation(object)) && self.browse.is_none(),
             "native-export-csv" | "native-export-jsonl" if self.sql.is_some() => self.object.is_none() && self.browse.is_none() && sql,
             "native-export-csv" | "native-export-jsonl" => {
                 self.object.is_some_and(|object| object.kind == "table" && relation(object))

@@ -747,3 +747,207 @@ fn native_workspace_compares_complete_table_data_across_saved_endpoints(cx: &mut
     }));
     store.remove(&source).unwrap();
 }
+
+#[cfg(unix)]
+const SQLSERVER_COMPARE_FIXTURE: &str = "DATAFLECT_TEST_SQLSERVER_DATA_COMPARE";
+
+/// A SQL Server comparison reads two complete snapshots through the real request builder and wire gate, offers no
+/// transfer (SQL Server has none yet) and reports a table beyond the snapshot limits instead of scanning it.
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires the isolated SQL Server data comparison test companion"]
+fn sqlserver_compares_table_snapshots_without_scans(cx: &mut gpui::TestAppContext) {
+    let fixture = std::path::PathBuf::from(std::env::var_os(SQLSERVER_COMPARE_FIXTURE).expect("isolated SQL Server comparison fixture"));
+    assert_eq!(std::env::var_os("DATAFLECT_STATE_DIR").map(std::path::PathBuf::from), Some(fixture.join("state")));
+    let _english = crate::i18n::LangGuard::set("en");
+    let ca = read_ca(&fixture.join("ca.pem")).unwrap();
+    let profile = |name, address| {
+        let endpoint = Endpoint::parse_for(Engine::SqlServer, address).unwrap();
+        Profile::new(name, endpoint, Some(ca.clone()), Environment::Staging).unwrap()
+    };
+    let source = profile("SQL Server compare source", "reader@127.0.0.1:11433 source_db");
+    let target = profile("SQL Server compare target", "reader@127.0.0.1:11433 target_db");
+    let store = Store::open_default().unwrap();
+    store.save(&source).unwrap();
+    store.save(&target).unwrap();
+    let relation = RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "table".into() };
+
+    let (workbench, cx) = crate::qa_workbench_tests::setup(cx);
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    workbench.update_in(cx, |_, window, cx| window.dispatch_action(Box::new(OpenDatabaseManager), cx));
+    let page = workbench.read_with(cx, |workbench, _| match workbench.tabs.page.clone() {
+        Some(Page::Database(page)) => page,
+        _ => panic!("Database Manager did not open"),
+    });
+    page.update_in(cx, |page, window, cx| {
+        page.connect_postgres(source.endpoint.clone(), source.ca.clone(), Some(source.clone()), "source password".into(), window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |page, window, cx| page.open_postgres_relation(relation.clone(), window, cx));
+    cx.run_until_parked();
+
+    let enter = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    let type_pick = |cx: &mut gpui::VisualTestContext, value: &str| {
+        page.update_in(cx, |page, _, cx| {
+            let picker = &page.postgres.picker.as_ref().expect("comparison picker open").picker;
+            picker.update(cx, |picker, cx| picker.set_query(value.into(), cx));
+        });
+        cx.run_until_parked();
+    };
+    let compare = |cx: &mut gpui::VisualTestContext, table: &str| {
+        let bounds = cx.debug_bounds("postgres-data-actions").expect("data actions are painted");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let labels = page.read_with(cx, |page, cx| page.postgres.picker.as_ref().unwrap().picker.read(cx).labels());
+        assert!(labels.iter().any(|label| label == "Compare data…"), "{labels:?}");
+        cx.simulate_input("Compare data");
+        enter(cx);
+        type_pick(cx, "SQL Server compare target");
+        enter(cx);
+        type_pick(cx, "target password");
+        enter(cx);
+        type_pick(cx, table);
+        enter(cx);
+    };
+
+    compare(cx, "items");
+    page.read_with(cx, |page, _| {
+        let report =
+            page.postgres.data_report.as_ref().unwrap_or_else(|| panic!("comparison did not open: {:?}", page.postgres.notice.as_ref().map(Notice::label)));
+        let result = &report.comparison;
+        assert!(!result.paged);
+        assert_eq!(result.key_columns, ["id"]);
+        assert_eq!((result.source_only, result.target_only, result.changed, result.unchanged, result.omitted), (1, 1, 1, 1, 0));
+        let value = |text: &str| DisplayValue::Text { value: text.to_owned(), truncated: false };
+        let find = |id: &str| result.differences.iter().find(|row| row.key == [value(id)]).unwrap();
+        assert_eq!((find("2").kind, find("3").kind, find("1").kind), (DifferenceKind::SourceOnly, DifferenceKind::TargetOnly, DifferenceKind::Changed));
+        assert_eq!(find("1").cells[0].source, Some(value("İzmir")));
+        assert_eq!(find("1").cells[0].target, Some(value("Izmir")));
+        // Nothing is offered for transfer and no deletion is reviewed, though the target is a staging connection.
+        assert!(report.transfer.is_none());
+        assert!(result.differences.iter().all(|row| !row.can_transfer()));
+        assert!(!result.target_deletion_unverified);
+    });
+    let close = cx.debug_bounds("postgres-data-comparison-close").expect("comparison is painted");
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    compare(cx, "big");
+    page.read_with(cx, |page, _| {
+        assert!(page.postgres.data_report.is_none());
+        let notice = page.postgres.notice.as_ref().map(Notice::label).expect("the limit is reported");
+        assert!(notice.contains("exceeds the comparison limits"), "{notice}");
+    });
+    store.remove(&target).unwrap();
+    store.remove(&source).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn sqlserver_mock_companion_exercises_data_comparison() {
+    use std::fs;
+
+    const TEST: &str = "workbench::database_glue::postgres::schema_compare::data::tests::sqlserver_compares_table_snapshots_without_scans";
+    let (fixture, executable) = crate::workbench::database_glue::postgres::tests::sqlserver::stage_sqlserver_mock(
+        r#"#!/bin/sh
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = '--native-protocol=32' ] || exit 1
+printf 'dataflect-database-driver native-protocol=32\n'
+request=$(/bin/cat)
+directory=${0%/*}
+has() {
+    case "$request" in *"$1"*) ;; *) exit 1 ;; esac
+}
+lacks() {
+    case "$request" in *"$1"*) exit 1 ;; *) ;; esac
+}
+printf '%s\n' "$2" >> "$directory/operations"
+has '"engine":"sqlserver"'
+has '"read_only":true'
+case "$request" in
+  *'"database":"source_db"'*) side=source; has '"password":"source password"' ;;
+  *'"database":"target_db"'*) side=target; has '"password":"target password"' ;;
+  *) exit 1 ;;
+esac
+case "$2" in
+  verify-profile) printf '{"profile_verified":true}\n' ;;
+  objects) printf '{"objects":[{"schema":"dbo","name":"items","kind":"table"},{"schema":"dbo","name":"big","kind":"table"}]}\n' ;;
+  sql-catalog) printf '{"sql_catalog":{"tables":[{"schema":"dbo","name":"items","columns":["id","name"]}],"truncated":false}}\n' ;;
+  open-object|relation-structure)
+    has '"object":{"schema":"dbo","name":"items","kind":"table"}'
+    /bin/cat "$directory/$2.json" ;;
+  native-data-snapshot)
+    lacks '"native_data_scan"'
+    lacks '"native_data_probe"'
+    lacks '"browse"'
+    case "$request" in
+      *'"object":{"schema":"dbo","name":"items","kind":"table"}'*) /bin/cat "$directory/snapshot-$side.json" ;;
+      *'"object":{"schema":"dbo","name":"big","kind":"table"}'*) printf '{"native_data_issue":{"code":"limit"}}\n' ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    let write = |name: &str, value: serde_json::Value| fs::write(fixture.path().join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+    let text = |value: &str| serde_json::json!({"kind":"text","text":value});
+    write(
+        "open-object.json",
+        serde_json::json!({"grid":{"columns":["id","name"],"rows":[[text("1"), text("İzmir")], [text("2"), text("iki")]],"more_rows":false,"hidden_columns":0}}),
+    );
+    let columns = [("id", "int", false, 1), ("name", "nvarchar(40)", true, 0)].map(|(name, data_type, nullable, primary_key)| {
+        serde_json::json!({"name":name, "data_type":data_type, "nullable":nullable, "primary_key":primary_key, "identity":false, "generated":false})
+    });
+    write(
+        "relation-structure.json",
+        serde_json::json!({"structure":{
+            "relation": {"schema":"dbo", "name":"items", "kind":"table"},
+            "columns": columns,
+            "constraints": [{"name":"PK_items","kind":"Primary key","definition":{"text":"PRIMARY KEY ([id])","truncated":false}}],
+            "indexes": [], "columns_truncated": false, "constraints_truncated": false, "indexes_truncated": false
+        }}),
+    );
+    // Digests as the driver writes them: the key is the digest of its key cell.
+    let digest = |seed: char| seed.to_string().repeat(64);
+    let row = |id: &str, key: char, name: &str, value: char, revision: char| {
+        serde_json::json!({
+            "revision": digest(revision),
+            "key": [digest(key)],
+            "cells": [{"digest": digest(key), "display": text(id)}, {"digest": digest(value), "display": text(name)}]
+        })
+    };
+    let snapshot = |layout: char, rows: Vec<serde_json::Value>| {
+        serde_json::json!({"native_data_snapshot":{
+            "layout_revision": digest(layout),
+            "columns": [
+                {"name":"id","data_type":"int","kind":"integer","primary_key":1},
+                {"name":"name","data_type":"nvarchar(40)","kind":"text","primary_key":0}
+            ],
+            "rows": rows,
+            "deletion_supported": false
+        }})
+    };
+    write("snapshot-source.json", snapshot('a', vec![row("1", '1', "İzmir", 'b', 'c'), row("2", '2', "iki", 'd', 'e'), row("4", '4', "dört", 'f', '0')]));
+    write("snapshot-target.json", snapshot('9', vec![row("1", '1', "Izmir", '5', '6'), row("3", '3', "üç", '7', '8'), row("4", '4', "dört", 'f', '0')]));
+    fs::write(fixture.path().join("ca.pem"), "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n").unwrap();
+    let child = Command::new(executable)
+        .args(["--exact", TEST, "--ignored", "--test-threads=1", "--nocapture"])
+        .env("DATAFLECT_STATE_DIR", fixture.path().join("state"))
+        .env("DATAFLECT_CONFIG_DIR", fixture.path().join("config"))
+        .env(SQLSERVER_COMPARE_FIXTURE, fixture.path())
+        .output()
+        .expect("run isolated GPUI comparison test");
+    assert!(
+        child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+        "isolated GPUI comparison test failed ({})\n{}\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let operations = fs::read_to_string(fixture.path().join("operations")).unwrap();
+    assert_eq!(operations.lines().filter(|operation| *operation == "native-data-snapshot").count(), 4, "{operations}");
+    assert!(!operations.lines().any(|operation| matches!(operation, "native-data-scan" | "native-data-probe" | "native-data-transfer")), "{operations}");
+}
