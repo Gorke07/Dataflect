@@ -454,6 +454,9 @@ fn sqlserver_reads_match_the_go_driver() {
     server.exec("app", "CREATE SCHEMA msrc;");
     server.exec("app", "CREATE SCHEMA mdst;");
     server.exec("app", MIGRATION_FIXTURE);
+    server.exec("master", "CREATE DATABASE mig;");
+    server.exec("mig", MIGRATION_SOURCE_FIXTURE);
+    server.exec("app", MIGRATION_TARGET_FIXTURE);
     migrations_need_the_machine_policy(&server);
     #[cfg(feature = "test-machine-policy")]
     migrations_apply(&server);
@@ -477,8 +480,30 @@ CREATE TABLE msrc.timed (id int NOT NULL CONSTRAINT timed_pk PRIMARY KEY, valid_
 CREATE TABLE mdst.timed (id int NOT NULL CONSTRAINT timed_pk PRIMARY KEY, valid_from datetime2 GENERATED ALWAYS AS ROW START NOT NULL,
   valid_to datetime2 GENERATED ALWAYS AS ROW END NOT NULL, PERIOD FOR SYSTEM_TIME (valid_from, valid_to))
   WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = mdst.timed_history));
+CREATE TABLE msrc.plain (id int PRIMARY KEY, qty int NOT NULL DEFAULT 0, CHECK (qty >= 0), code nvarchar(8) NULL UNIQUE, extra int NULL);
+CREATE TABLE mdst.plain (id int PRIMARY KEY, qty int NOT NULL DEFAULT 0, CHECK (qty >= 0), code nvarchar(8) NULL UNIQUE);
+CREATE TABLE msrc.plain_child (id int PRIMARY KEY, pid int NULL REFERENCES msrc.plain (id), extra int NULL);
+CREATE TABLE mdst.plain_child (id int PRIMARY KEY, pid int NULL REFERENCES mdst.plain (id));
+CREATE TABLE msrc.denied (id int NOT NULL CONSTRAINT denied_pk PRIMARY KEY, extra int NULL);
+CREATE TABLE mdst.denied (id int NOT NULL CONSTRAINT denied_pk PRIMARY KEY);
 GRANT SELECT ON SCHEMA::msrc TO app;
 GRANT SELECT, ALTER ON SCHEMA::mdst TO app;
+DENY ALTER ON mdst.denied TO app;
+";
+
+/// A source in another database, and its target in the app database.
+const MIGRATION_SOURCE_FIXTURE: &str = "
+CREATE USER app FOR LOGIN app;
+GRANT VIEW DEFINITION TO app;
+EXEC('CREATE SCHEMA xdb');
+CREATE TABLE xdb.items (id int PRIMARY KEY, extra int NULL, born datetime NULL, price money NULL);
+GRANT SELECT ON SCHEMA::xdb TO app;
+";
+
+const MIGRATION_TARGET_FIXTURE: &str = "
+EXEC('CREATE SCHEMA xdb');
+CREATE TABLE xdb.items (id int PRIMARY KEY);
+GRANT SELECT, ALTER ON SCHEMA::xdb TO app;
 ";
 
 const MIGRATION_REVIEW: &str = "native-migration-review";
@@ -486,12 +511,19 @@ const MIGRATION_APPLY: &str = "native-migration-apply";
 
 /// A migration from `msrc` to `mdst` of the app database, read-only for a review and writable for an apply.
 fn migration_request(operation: &str, port: u16, ca: &str, steps: &[serde_json::Value], digest: Option<&str>) -> Vec<u8> {
+    migration_request_between(operation, port, ca, ("app", "msrc", "mdst"), steps, digest)
+}
+
+/// A migration into the app database from `route`: the source database, the source schema and the target schema.
+fn migration_request_between(operation: &str, port: u16, ca: &str, route: (&str, &str, &str), steps: &[serde_json::Value], digest: Option<&str>) -> Vec<u8> {
+    let (database, source_schema, target_schema) = route;
     request(operation, port, ca, |value| {
         value["source"]["read_only"] = (operation == MIGRATION_REVIEW).into();
         let source = value["source"].clone();
-        let mut input = serde_json::json!({"source_schema": "msrc", "target_schema": "mdst", "environment": "staging", "steps": steps});
+        let mut input = serde_json::json!({"source_schema": source_schema, "target_schema": target_schema, "environment": "staging", "steps": steps});
         input["source"] = source;
         input["source"]["read_only"] = true.into();
+        input["source"]["database"] = database.into();
         if let Some(digest) = digest {
             input["digest"] = digest.into();
         }
@@ -564,13 +596,14 @@ fn migrations_apply(server: &Server) {
     let port = server.port;
     let policy = server.dir.path().join("machine-policy.json");
     let policy = policy.to_str().unwrap().to_owned();
-    let send = |operation: &str, steps: &[serde_json::Value], digest: Option<&str>| -> serde_json::Value {
-        let body = migration_request(operation, port, &ca, steps, digest);
+    let send_between = |route: (&str, &str, &str), operation: &str, steps: &[serde_json::Value], digest: Option<&str>| -> serde_json::Value {
+        let body = migration_request_between(operation, port, &ca, route, steps, digest);
         let env = [("DATAFLECT_TEST_MACHINE_POLICY", policy.as_str())];
         let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &env).0;
         assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
         serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))
     };
+    let send = |operation: &str, steps: &[serde_json::Value], digest: Option<&str>| send_between(("app", "msrc", "mdst"), operation, steps, digest);
     let issue = |reply: &serde_json::Value| reply["native_migration_issue"]["code"].as_str().unwrap_or_default().to_owned();
     let steps = |table: &str| migration_steps(&snapshot(server, "msrc"), &snapshot(server, "mdst"), table);
     let columns = |schema: &str, table: &str| -> serde_json::Value {
@@ -623,8 +656,14 @@ fn migrations_apply(server: &Server) {
     // A table another session holds is a lock that could not be taken, and nothing is added.
     std::thread::scope(|scope| {
         let holder =
-            scope.spawn(|| server.sql("app", "BEGIN TRAN; SELECT TOP (1) 1 FROM mdst.locked WITH (TABLOCKX, HOLDLOCK); WAITFOR DELAY '00:00:12'; ROLLBACK;"));
-        std::thread::sleep(Duration::from_secs(4));
+            scope.spawn(|| server.sql("app", "BEGIN TRAN; SELECT TOP (1) 1 FROM mdst.locked WITH (TABLOCKX, HOLDLOCK); WAITFOR DELAY '00:00:25'; ROLLBACK;"));
+        let held = "SET NOCOUNT ON; SELECT 'n=' + CONVERT(varchar(5), COUNT(*)) FROM sys.dm_tran_locks
+            WHERE resource_type = 'OBJECT' AND resource_associated_entity_id = OBJECT_ID('mdst.locked') AND request_mode = 'X'";
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !server.sql("app", held).unwrap_or_default().contains("n=1") {
+            assert!(Instant::now() < deadline, "the other session never locked the table");
+            std::thread::sleep(Duration::from_millis(200));
+        }
         assert_eq!(issue(&send(MIGRATION_APPLY, &locked, Some(&digest))), "lock_unavailable");
         holder.join().unwrap();
     });
@@ -636,6 +675,44 @@ fn migrations_apply(server: &Server) {
     assert_eq!(issue(&send(MIGRATION_REVIEW, &steps("binary_names"), None)), "unsupported_plan");
     // Adding a column to a system-versioned table also alters its history table.
     assert_eq!(issue(&send(MIGRATION_REVIEW, &steps("timed"), None)), "unsupported_plan");
+
+    // Constraints declared without a name get random names, yet identical tables match: a primary key, a default, a
+    // check, a unique constraint and a foreign key.
+    for table in ["plain", "plain_child"] {
+        let added = steps(table);
+        let review = send(MIGRATION_REVIEW, &added, None);
+        let digest = review["native_migration"]["digest"].as_str().unwrap_or_else(|| panic!("{table}: {review}")).to_owned();
+        let applied = send(MIGRATION_APPLY, &added, Some(&digest));
+        assert_eq!(applied["native_migration"]["applied"], 1, "{table}: {applied}");
+    }
+
+    // A review the login could not apply says so before the apply.
+    assert_eq!(issue(&send(MIGRATION_REVIEW, &steps("denied"), None)), "requires_review_privileges");
+
+    // A server DDL trigger stops a migration as a database one does.
+    server.exec("master", "CREATE TRIGGER mig_server_guard ON ALL SERVER FOR ALTER_TABLE AS SET NOCOUNT ON;");
+    assert_eq!(issue(&send(MIGRATION_REVIEW, &steps("binary_names"), None)), "event_triggers");
+    server.exec("master", "DROP TRIGGER mig_server_guard ON ALL SERVER;");
+
+    // A source in another database, with the same schema name on both sides; the policy rule names the target.
+    let route = ("mig", "xdb", "xdb");
+    let added = migration_steps(&snapshot_in(server, "mig", "xdb"), &snapshot(server, "xdb"), "items");
+    assert_eq!(added.len(), 3, "{added:?}");
+    let review = send_between(route, MIGRATION_REVIEW, &added, None);
+    assert_eq!(
+        review["native_migration"]["statements"],
+        serde_json::json!([
+            "ALTER TABLE [xdb].[items] ADD [extra] int NULL;",
+            "ALTER TABLE [xdb].[items] ADD [born] datetime NULL;",
+            "ALTER TABLE [xdb].[items] ADD [price] money NULL;"
+        ]),
+        "{review}"
+    );
+    let digest = review["native_migration"]["digest"].as_str().unwrap().to_owned();
+    let applied = send_between(route, MIGRATION_APPLY, &added, Some(&digest));
+    assert_eq!(applied["native_migration"]["applied"], 3, "{applied}");
+    let columns_in = |database: &str| snapshot_in(server, database, "xdb")["snapshot"]["tables"][0]["columns"].clone();
+    assert_eq!(columns_in("app"), columns_in("mig"));
 }
 
 const SNAPSHOT_FIXTURE: &str = "
@@ -651,7 +728,14 @@ GRANT SELECT ON SCHEMA::snap TO app;
 
 /// A snapshot as the app's login takes it.
 fn snapshot(server: &Server, schema: &str) -> serde_json::Value {
-    let body = request("native-schema-snapshot", server.port, &server.ca("ca"), |value| value["schema_name"] = schema.into());
+    snapshot_in(server, "app", schema)
+}
+
+fn snapshot_in(server: &Server, database: &str, schema: &str) -> serde_json::Value {
+    let body = request("native-schema-snapshot", server.port, &server.ca("ca"), |value| {
+        value["schema_name"] = schema.into();
+        value["source"]["database"] = database.into();
+    });
     let outcome = run_timed(&rust_driver(), &["--native-protocol=32", "native-schema-snapshot"], &body, true, None, &[]).0;
     assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
     serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))

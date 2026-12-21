@@ -66,14 +66,24 @@ fn columns_sql() -> String {
     )
 }
 
+/// A foreign key's name, or for a name SQL Server made up its columns and target: `([a],[b]) [schema].[table]([x],[y])`,
+/// without the schema when the target is in the table's own. Needs `f` and its target `r`.
+const FOREIGN_KEY_NAME: &str = "CASE WHEN f.is_system_named=1 THEN N'('+(SELECT STRING_AGG(QUOTENAME(COL_NAME(x.parent_object_id,x.parent_column_id))
+	 COLLATE DATABASE_DEFAULT,N',') WITHIN GROUP (ORDER BY x.constraint_column_id) FROM sys.foreign_key_columns AS x WHERE x.constraint_object_id=f.object_id)
+	 +N') '+CASE WHEN r.schema_id=f.schema_id THEN N'' ELSE QUOTENAME(SCHEMA_NAME(r.schema_id)) COLLATE DATABASE_DEFAULT+N'.' END
+	 +QUOTENAME(r.name) COLLATE DATABASE_DEFAULT+N'('
+	 +(SELECT STRING_AGG(QUOTENAME(COL_NAME(x.referenced_object_id,x.referenced_column_id)) COLLATE DATABASE_DEFAULT,N',')
+	 WITHIN GROUP (ORDER BY x.constraint_column_id) FROM sys.foreign_key_columns AS x WHERE x.constraint_object_id=f.object_id)+N')'
+	ELSE f.name COLLATE DATABASE_DEFAULT END";
+
 fn foreign_keys_sql() -> String {
     format!(
-        "SELECT f.parent_object_id,f.object_id,f.name,SCHEMA_NAME(r.schema_id),r.name,f.update_referential_action,f.delete_referential_action,
+        "SELECT f.parent_object_id,f.object_id,{FOREIGN_KEY_NAME},SCHEMA_NAME(r.schema_id),r.name,f.update_referential_action,f.delete_referential_action,
 	CAST(f.is_disabled AS bit),CAST(f.is_not_trusted AS bit),CAST(f.is_not_for_replication AS bit),fc.constraint_column_id,
 	COL_NAME(fc.parent_object_id,fc.parent_column_id),COL_NAME(fc.referenced_object_id,fc.referenced_column_id)
 	FROM sys.foreign_keys AS f JOIN sys.objects AS r ON r.object_id=f.referenced_object_id
 	JOIN sys.foreign_key_columns AS fc ON fc.constraint_object_id=f.object_id
-	WHERE f.parent_object_id IN ({RELATIONS}) ORDER BY f.parent_object_id,CONVERT(varbinary(256),f.name),fc.constraint_column_id"
+	WHERE f.parent_object_id IN ({RELATIONS}) ORDER BY f.parent_object_id,CONVERT(varbinary(max),{FOREIGN_KEY_NAME}),fc.constraint_column_id"
     )
 }
 
@@ -151,6 +161,11 @@ fn append_proof(table: &Table, physical: &[Physical]) -> Result<AppendProof, Fai
 
 /// Every definition that is not a column or a foreign key, one row per facet part: the table, the facet name and its
 /// parts in order. A NULL part is a definition the login may not see.
+///
+/// SQL Server names a constraint declared without a name at random, so two identical tables would differ by those
+/// names: such a constraint is named by what it is instead. A primary key is `primary key`, a unique constraint
+/// `unique` and its columns, a default `default` and its column, a check `check`, its column and the SHA-256 of its
+/// definition.
 fn facets_sql() -> String {
     format!(
         "SELECT o.object_id,N'object definition',0,CASE WHEN o.type='V' THEN OBJECT_DEFINITION(o.object_id) COLLATE DATABASE_DEFAULT ELSE
@@ -162,7 +177,11 @@ fn facets_sql() -> String {
 	 JOIN sys.data_spaces AS d ON d.data_space_id=hi.data_space_id WHERE t.object_id=o.object_id) END
 	FROM sys.objects AS o WHERE o.object_id IN ({RELATIONS})
 	UNION ALL
-	SELECT i.object_id,N'index '+i.name,0,CONCAT(i.type_desc COLLATE DATABASE_DEFAULT,N'|',i.is_unique,N'|',i.is_primary_key,N'|',i.is_unique_constraint,N'|',
+	SELECT i.object_id,N'index '+CASE WHEN EXISTS(SELECT 1 FROM sys.key_constraints AS kc WHERE kc.parent_object_id=i.object_id
+	 AND kc.unique_index_id=i.index_id AND kc.is_system_named=1) THEN CASE WHEN i.is_primary_key=1 THEN N'primary key' ELSE N'unique '
+	 +(SELECT STRING_AGG(QUOTENAME(COL_NAME(k.object_id,k.column_id)) COLLATE DATABASE_DEFAULT,N',') WITHIN GROUP (ORDER BY k.key_ordinal)
+	  FROM sys.index_columns AS k WHERE k.object_id=i.object_id AND k.index_id=i.index_id AND k.key_ordinal>0) END
+	 ELSE i.name COLLATE DATABASE_DEFAULT END,0,CONCAT(i.type_desc COLLATE DATABASE_DEFAULT,N'|',i.is_unique,N'|',i.is_primary_key,N'|',i.is_unique_constraint,N'|',
 	 i.is_disabled,N'|',i.ignore_dup_key,N'|',i.fill_factor,N'|',i.is_padded,N'|',i.allow_row_locks,N'|',i.allow_page_locks,N'|',
 	 i.has_filter,N'|',i.filter_definition COLLATE DATABASE_DEFAULT,N'|',
 	 (SELECT STRING_AGG(CONCAT(QUOTENAME(COL_NAME(k.object_id,k.column_id)) COLLATE DATABASE_DEFAULT,N' ',k.key_ordinal,N' ',k.is_descending_key,N' ',k.is_included_column,
@@ -170,18 +189,21 @@ fn facets_sql() -> String {
 	  FROM sys.index_columns AS k WHERE k.object_id=i.object_id AND k.index_id=i.index_id))
 	FROM sys.indexes AS i WHERE i.object_id IN ({RELATIONS}) AND i.index_id>0 AND i.is_hypothetical=0
 	UNION ALL
-	SELECT c.parent_object_id,N'constraint '+c.name,0,CONCAT(c.is_disabled,N'|',c.is_not_trusted,N'|',c.is_not_for_replication,N'|',
+	SELECT c.parent_object_id,N'constraint '+CASE WHEN c.is_system_named=1 THEN N'check '
+	 +ISNULL(QUOTENAME(COL_NAME(c.parent_object_id,c.parent_column_id)) COLLATE DATABASE_DEFAULT+N' ',N'')
+	 +CONVERT(nvarchar(64),HASHBYTES('SHA2_256',c.definition),2) ELSE c.name COLLATE DATABASE_DEFAULT END,0,CONCAT(c.is_disabled,N'|',c.is_not_trusted,N'|',c.is_not_for_replication,N'|',
 	 COL_NAME(c.parent_object_id,c.parent_column_id) COLLATE DATABASE_DEFAULT,N'|')+c.definition COLLATE DATABASE_DEFAULT
 	FROM sys.check_constraints AS c WHERE c.parent_object_id IN ({RELATIONS})
 	UNION ALL
-	SELECT d.parent_object_id,N'constraint '+d.name COLLATE DATABASE_DEFAULT,0,CONCAT(COL_NAME(d.parent_object_id,d.parent_column_id) COLLATE DATABASE_DEFAULT,N'|')+d.definition COLLATE DATABASE_DEFAULT
+	SELECT d.parent_object_id,N'constraint '+CASE WHEN d.is_system_named=1 THEN N'default '
+	 +QUOTENAME(COL_NAME(d.parent_object_id,d.parent_column_id)) COLLATE DATABASE_DEFAULT ELSE d.name COLLATE DATABASE_DEFAULT END,0,CONCAT(COL_NAME(d.parent_object_id,d.parent_column_id) COLLATE DATABASE_DEFAULT,N'|')+d.definition COLLATE DATABASE_DEFAULT
 	FROM sys.default_constraints AS d WHERE d.parent_object_id IN ({RELATIONS})
 	UNION ALL
 	SELECT r.parent_id,N'trigger '+r.name,0,CONCAT(r.is_disabled,N'|',r.is_instead_of_trigger,N'|',r.is_not_for_replication,N'|')+OBJECT_DEFINITION(r.object_id) COLLATE DATABASE_DEFAULT
 	FROM sys.triggers AS r WHERE r.parent_id IN ({RELATIONS})
 	UNION ALL
-	SELECT f.parent_object_id,N'foreign key '+f.name,0,CONCAT(f.is_disabled,N'|',f.is_not_trusted,N'|',f.is_not_for_replication)
-	FROM sys.foreign_keys AS f WHERE f.parent_object_id IN ({RELATIONS})"
+	SELECT f.parent_object_id,N'foreign key '+{FOREIGN_KEY_NAME},0,CONCAT(f.is_disabled,N'|',f.is_not_trusted,N'|',f.is_not_for_replication)
+	FROM sys.foreign_keys AS f JOIN sys.objects AS r ON r.object_id=f.referenced_object_id WHERE f.parent_object_id IN ({RELATIONS})"
     )
 }
 
@@ -446,6 +468,11 @@ async fn read(conn: &mut tds::Conn, schema: &str) -> Result<(Snapshot, bool), Fa
     Ok((snapshot, complete))
 }
 
+/// SQL Server 2022 (16.x) or later, whose catalog has every column the snapshot reads.
+pub(crate) fn supported(version: &str) -> bool {
+    version.split_once('.').and_then(|(major, _)| major.parse::<i64>().ok()).is_some_and(|major| major >= 16)
+}
+
 /// The snapshot of `schema` on an open session, for a migration: the schema is named, not listed, and a schema the
 /// session cannot see is empty.
 pub(crate) async fn snapshot_on(conn: &mut tds::Conn, schema: &str) -> Result<Snapshot, SnapshotError> {
@@ -469,9 +496,17 @@ pub(crate) async fn schema_snapshot(source: &Source, schema: &str) -> Result<Sna
     if !namespaces.iter().any(|name| name == schema) {
         return Err(unavailable());
     }
-    let (snapshot, complete) = crate::sqlserver::with_session(source, "native-schema-snapshot", async |session, _| read(&mut session.conn, schema).await)
-        .await
-        .map_err(SnapshotError::Issue)?;
+    let read = crate::sqlserver::with_session(source, "native-schema-snapshot", async |session, _| {
+        if !supported(&session.version) {
+            return Ok(None);
+        }
+        read(&mut session.conn, schema).await.map(Some)
+    })
+    .await
+    .map_err(SnapshotError::Issue)?;
+    let Some((snapshot, complete)) = read else {
+        return Err(SnapshotError::Schema(crate::schema::SchemaError::new("Schema snapshots need SQL Server 2022 or later.")));
+    };
     crate::schema::finish(snapshot, schema, namespaces, complete).map_err(SnapshotError::Schema)
 }
 

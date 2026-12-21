@@ -25,6 +25,18 @@ Anlık görüntü bir şemanın tablolarını ve görünümlerini anlatır: süt
 - `trigger <ad>`: etkin olup olmadığı, INSTEAD OF olup olmadığı ve tanımı.
 - `foreign key <ad>`: etkin olup olmadığı ve güvenilirliği. Anahtarın kendisi `foreign_keys` içinde.
 
+**Adsız kısıtlar.** SQL Server, adı verilmeden bildirilen her kısıta rastgele bir ad verir (`PK__orders__3213E83F…`, `DF__…`). Bu adlar anahtar olarak kullanılsaydı iki özdeş tablo farklı görünürdü. Bu yüzden böyle kısıtlar ne olduklarıyla adlandırılıyor:
+
+- birincil anahtar: `index primary key`;
+- unique kısıt: `index unique [a],[b]`;
+- varsayılan: `constraint default [sütun]`;
+- check kısıtı: `constraint check [sütun] <tanımın SHA-256'sı>`;
+- foreign key: `([a]) [tablo]([x])`. Hedef başka bir şemadaysa şema adı da yazılıyor.
+
+Aynı sütunlarda iki adsız unique kısıt aynı ada düşer ve o şemanın anlık görüntüsü reddedilir. Bu çok seyrek bir durum.
+
+Anlık görüntü yalnız SQL Server 2022 ve sonrasında alınıyor, çünkü katalogdan okunan `ledger_type` gibi sütunlar daha eski sürümlerde yok. Eski sürümde anlık görüntü açık bir hata mesajıyla reddediliyor.
+
 Sütunun `type` alanı katalogdaki yazımdır, örneğin `nvarchar(10)`, `decimal(9,2)`, `varchar(max)`; takma türlerde `şema.ad`. `options` alanı üç metinden oluşan bir JSON dizisidir:
 
 1. `IDENTITY(seed,artış)`, `ROWGUIDCOL`, `SPARSE`, `PERSISTED`, `HIDDEN`, `MASKED` gibi işaretler;
@@ -54,7 +66,7 @@ Kaynak tablonun hedeften sonra gelen nullable sütunları hedef tabloya ekleniyo
 
 - `structure`: tablonun bütün facet haritasının özeti.
 - Her sütunun `declaration`'ı: anlık görüntüdeki alanlar artı ANSI_PADDING, FILESTREAM, XML şeması, column set, graph türü ve takma tür bilgisi.
-- `add_type`: yalnız varsayılansız, identity'siz, hesaplanmamış, seçeneksiz, yerleşik türdeki nullable sütunlarda dolu. Etiketler `sqlserver_int`, `sqlserver_decimal`, `sqlserver_nvarchar` gibi. Desteklenen türler: tamsayılar, `bit`, `float`, `real`, `date`, `uniqueidentifier`, `decimal`/`numeric`, `time`/`datetime2`/`datetimeoffset` ve karakter ile ikili türler (`max` dahil). Karakter ve ikili sütunlar ANSI_PADDING ON ile bildirilmiş olmalı.
+- `add_type`: yalnız varsayılansız, identity'siz, hesaplanmamış, seçeneksiz, yerleşik türdeki nullable sütunlarda dolu. Etiketler `sqlserver_int`, `sqlserver_decimal`, `sqlserver_nvarchar` gibi. Desteklenen türler: tamsayılar, `bit`, `float`, `real`, `money`, `smallmoney`, `date`, `datetime`, `smalldatetime`, `uniqueidentifier`, `decimal`/`numeric`, `time`/`datetime2`/`datetimeoffset` ve karakter ile ikili türler (`max` dahil). Karakter ve ikili sütunlar ANSI_PADDING ON ile bildirilmiş olmalı.
 
 Şu tablolarda kanıt yok, çünkü sütun eklemek tablonun ötesine uzanıyor:
 
@@ -67,6 +79,8 @@ Kaynak tablonun hedeften sonra gelen nullable sütunları hedef tabloya ekleniyo
 
 - Migration, SQL yazmadaki gibi yalnız yönetilen makine politikasının tam bir kuralıyla izinli (`policy::sqlserver_row_write`). Politika bağlanmadan önce, ilk ifadeden önce ve commit'ten önce okunuyor.
 - Etkin bir veritabanı ya da sunucu DDL tetikleyicisi varsa migration `event_triggers` ile duruyor. Bu kontrol her ifadeden önce yineleniyor. Logon tetikleyicileri DDL'de çalışmadığı için sayılmıyor.
+- İnceleme, girişin her tabloda `ALTER` izni olup olmadığına bakıyor. İzin yoksa uygulama aşamasında genel bir hatayla düşmek yerine inceleme `requires_review_privileges` ile duruyor.
+- Kaynağın anlık görüntüsü, hedefin iki anlık görüntüsü ve ifadeler tek bir 30 saniyelik sürenin içinde kalıyor. Uygulamanın migration için tanıdığı süre 35 saniye.
 - Sunucu tetikleyicileri yalnız `VIEW ANY DEFINITION` izniyle görünüyor. Bu izin yoksa, yani tetikleyici olmadığı kanıtlanamıyorsa, migration `requires_review_privileges` ile duruyor.
 - Uygulama serializable bir transaction açıyor ve her tabloyu `TABLOCKX,HOLDLOCK` ile kilitliyor. Kilit 2 saniyede alınamazsa sonuç `lock_unavailable`.
 - Hedefin anlık görüntüsü kilitten sonra aynı oturumda alınıyor. İfadeler çalıştıktan sonra hedef tablolar kaynakla birebir eşleşmeli. Tablo kimlikleri (`object_id` ve oluşturulma zamanı) ve veritabanı kimliği (broker GUID) de değişmemiş olmalı. Hiçbiri tutmazsa sonuç `stale` ve transaction geri alınıyor.
@@ -90,7 +104,13 @@ Sürüm etiketi `dataflect-sqlserver-migration-v1`.
 - veritabanı DDL tetikleyicisi varken inceleme de uygulama da `event_triggers` veriyor;
 - başka bir oturum tabloyu kilitlerken `lock_unavailable` dönüyor ve sütun eklenmiyor; kilit kalkınca aynı özetle uygulama başarılı;
 - farklı collation'lı sütunda `unsupported_plan`;
-- temporal tabloda `unsupported_plan`.
+- temporal tabloda `unsupported_plan`;
+- adsız PK, varsayılan, check, unique ve foreign key'i olan özdeş tablolara sütun ekleniyor;
+- `ALTER` izni olmayan tabloda `requires_review_privileges`;
+- sunucu düzeyinde bir DDL tetikleyicisi varken `event_triggers`;
+- başka bir veritabanındaki kaynaktan aynı adlı şemaya `datetime` ve `money` sütunları ekleniyor, ardından iki tablo birebir eşleşiyor.
+
+Kilit testi, öteki oturumun kilidi aldığını `sys.dm_tran_locks` üzerinden bekliyor. Sabit bir bekleme süresine dayanmıyor.
 
 Uygulama, anlık görüntüdeki `sqlserver_*` etiketlerini tanıyor ve türü katalog yazımından yeniden kuruyor. Uygulamada migration önizlemesi ve uygulama düğmesi 4. aşamada gelecek.
 

@@ -6,6 +6,7 @@
   "mdst",
   "msrc",
   "snap",
+  "xdb",
   "şema"
  ],
  "schema_name": "msrc",
@@ -52,6 +53,50 @@
    "object": {
     "kind": "table",
     "name": "binary_names",
+    "schema": "msrc"
+   }
+  },
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 1,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "extra",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    }
+   ],
+   "facets": {
+    "index denied_pk": "1813cbeffe84765baa343b5e1f82e7ecf40b8e64f4426c50064e2692721be272",
+    "object definition": "40b3bd76c3ba566e822afa64837f6fe18d0976391b10d739efae4dac55524291"
+   },
+   "foreign_keys": [],
+   "migration_append": {
+    "columns": [
+     {
+      "declaration": "c6a3cab5e6f9eae4fb38cca81d3db2f6470ed68e58329d406333b5b66fce2f9a",
+      "name": "id"
+     },
+     {
+      "add_type": "sqlserver_int",
+      "declaration": "24589579b5bb11b34a3ab51ec71aa1e5fdfd7643067c51ebcba082782b5e16ac",
+      "name": "extra"
+     }
+    ],
+    "structure": "ab6dda61d6aba9efb58252be855182c50cb2e0aa6acb51387ef261f8ce868054"
+   },
+   "object": {
+    "kind": "table",
+    "name": "denied",
     "schema": "msrc"
    }
   },
@@ -236,6 +281,151 @@
    "object": {
     "kind": "table",
     "name": "orders",
+    "schema": "msrc"
+   }
+  },
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 1,
+     "type": "int"
+    },
+    {
+     "default": "((0))",
+     "name": "qty",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "code",
+     "nullable": true,
+     "options": "[\"\",\"\",\"SQL_Latin1_General_CP1_CI_AS\"]",
+     "primary_key": 0,
+     "type": "nvarchar(8)"
+    },
+    {
+     "default": null,
+     "name": "extra",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    }
+   ],
+   "facets": {
+    "constraint check [qty] 0ABC13CEB36A37C2D137DD87D64644DA3F0319C381DD46E2C4C6E8CDD19AC3FA": "59d6b1619b8901238de2ca531f4d7cc10d156678f7fdf8d85c9a9f4e84f33c45",
+    "constraint default [qty]": "9917bf0f3102b67f929c27aafd4a30ba47e9e5170a81c35ed0af0d6fe4a260cd",
+    "index primary key": "1813cbeffe84765baa343b5e1f82e7ecf40b8e64f4426c50064e2692721be272",
+    "index unique [code]": "b1758a17cbf3f9cc9d5df87b091bc5150e970ec126169dafbfd0f4568a20906b",
+    "object definition": "40b3bd76c3ba566e822afa64837f6fe18d0976391b10d739efae4dac55524291"
+   },
+   "foreign_keys": [],
+   "migration_append": {
+    "columns": [
+     {
+      "declaration": "c6a3cab5e6f9eae4fb38cca81d3db2f6470ed68e58329d406333b5b66fce2f9a",
+      "name": "id"
+     },
+     {
+      "declaration": "d5ddda2fa145444d29b04472243fa9941e9fdd67d8a4ab8323746f3efd34764d",
+      "name": "qty"
+     },
+     {
+      "add_type": "sqlserver_nvarchar",
+      "declaration": "4c7e5dfe32ebb4e86c909b10b14442d7e605851c3effbdff5edd0b4c74062782",
+      "name": "code"
+     },
+     {
+      "add_type": "sqlserver_int",
+      "declaration": "24589579b5bb11b34a3ab51ec71aa1e5fdfd7643067c51ebcba082782b5e16ac",
+      "name": "extra"
+     }
+    ],
+    "structure": "dcc21d583c73ac554546aa0341d1249f5d30481997804db22a625ed6fc4d8561"
+   },
+   "object": {
+    "kind": "table",
+    "name": "plain",
+    "schema": "msrc"
+   }
+  },
+  {
+   "columns": [
+    {
+     "default": null,
+     "name": "id",
+     "nullable": false,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 1,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "pid",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    },
+    {
+     "default": null,
+     "name": "extra",
+     "nullable": true,
+     "options": "[\"\",\"\",\"\"]",
+     "primary_key": 0,
+     "type": "int"
+    }
+   ],
+   "facets": {
+    "foreign key ([pid]) [plain]([id])": "a58ecc45f36235fc6417f453d7f5e2a1866cac30c131292bcc9d920ac2b03a6b",
+    "index primary key": "1813cbeffe84765baa343b5e1f82e7ecf40b8e64f4426c50064e2692721be272",
+    "object definition": "40b3bd76c3ba566e822afa64837f6fe18d0976391b10d739efae4dac55524291"
+   },
+   "foreign_keys": [
+    {
+     "columns": [
+      {
+       "from": "pid",
+       "to": "id"
+      }
+     ],
+     "match": "NONE",
+     "name": "([pid]) [plain]([id])",
+     "on_delete": "NO ACTION",
+     "on_update": "NO ACTION",
+     "target_name": "plain",
+     "target_schema": "msrc"
+    }
+   ],
+   "migration_append": {
+    "columns": [
+     {
+      "declaration": "c6a3cab5e6f9eae4fb38cca81d3db2f6470ed68e58329d406333b5b66fce2f9a",
+      "name": "id"
+     },
+     {
+      "add_type": "sqlserver_int",
+      "declaration": "9020a891a951f4dfd3692d72916c298e747d337dc11e4280aa45513add112468",
+      "name": "pid"
+     },
+     {
+      "add_type": "sqlserver_int",
+      "declaration": "24589579b5bb11b34a3ab51ec71aa1e5fdfd7643067c51ebcba082782b5e16ac",
+      "name": "extra"
+     }
+    ],
+    "structure": "98678db86a2272f48da9fbbf2bf91bd9cf60ec92dc400b998005584bfe053c29"
+   },
+   "object": {
+    "kind": "table",
+    "name": "plain_child",
     "schema": "msrc"
    }
   },

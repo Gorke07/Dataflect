@@ -20,8 +20,9 @@ use crate::sqlserver::{quote, valid_direct_source, valid_identifier};
 use crate::sqlserver_schema::SnapshotError;
 use crate::tds::{self, Conn, Param, Token, Value};
 
-/// Two snapshots of the target, one of the source and the statements, within one budget.
-const BUDGET: Duration = Duration::from_secs(45);
+/// The source's snapshot, two of the target's and the statements, within one budget that ends before the app's
+/// 35-second deadline for a migration.
+const BUDGET: Duration = Duration::from_secs(30);
 
 /// The session every statement runs under: errors end the transaction, locks wait 2 s, and columns are declared
 /// with the settings a snapshot expects.
@@ -51,7 +52,8 @@ pub(crate) fn column_type(family: &str, data_type: &str) -> Option<String> {
     let number = |text: &str, lower: i64, upper: i64| text.parse::<i64>().ok().filter(|value| (lower..=upper).contains(value) && value.to_string() == text);
     let arguments = data_type.strip_prefix(family).and_then(|rest| rest.strip_prefix('(')).and_then(|rest| rest.strip_suffix(')'));
     let valid = match family {
-        "tinyint" | "smallint" | "int" | "bigint" | "bit" | "float" | "real" | "date" | "uniqueidentifier" => data_type == family,
+        "tinyint" | "smallint" | "int" | "bigint" | "bit" | "float" | "real" | "money" | "smallmoney" | "date" | "datetime" | "smalldatetime"
+        | "uniqueidentifier" => data_type == family,
         "decimal" | "numeric" => arguments
             .and_then(|args| args.split_once(','))
             .is_some_and(|(precision, scale)| number(precision, 1, 38).is_some_and(|precision| number(scale, 0, precision).is_some())),
@@ -148,6 +150,15 @@ async fn no_ddl_triggers(conn: &mut Conn) -> Result<(), Stop> {
         return Err(Stop::EventTriggers);
     }
     Ok(())
+}
+
+/// Whether the login may alter the table, as `ALTER TABLE` needs.
+async fn may_alter(conn: &mut Conn, schema: &str, table: &str) -> Result<bool, Stop> {
+    let name = format!("{}.{}", quote(schema), quote(table));
+    let rows = query(conn, "SELECT CAST(CASE WHEN HAS_PERMS_BY_NAME(@name,'OBJECT','ALTER')=1 THEN 1 ELSE 0 END AS bit)", &[("name", Param::Text(&name))])
+        .await
+        .map_err(|_| Stop::TargetUnavailable)?;
+    crate::sqlserver::flag(rows.first().and_then(|row| row.first()).ok_or(Stop::Failed)?).map_err(|_| Stop::Failed)
 }
 
 async fn identity(conn: &mut Conn, schema: &str, table: &str) -> Result<Option<Identity>, Stop> {
@@ -264,6 +275,10 @@ async fn migrate(conn: &mut Conn, apply: bool, target: &Source, input: &Input, d
             None if apply => return Err(Stop::Stale),
             None => return Err(Stop::TargetUnavailable),
         };
+        // A review the apply could not carry out says so now.
+        if !may_alter(conn, schema, table).await? {
+            return Err(Stop::RequiresReviewPrivileges);
+        }
         if apply {
             let lock = format!("SELECT TOP (1) 1 FROM {}.{} WITH (TABLOCKX,HOLDLOCK)", quote(schema), quote(table));
             query(conn, &lock, &[]).await.map_err(|error| if lock_error(&error) { Stop::LockUnavailable } else { Stop::TargetUnavailable })?;
@@ -315,27 +330,34 @@ async fn migrate(conn: &mut Conn, apply: bool, target: &Source, input: &Input, d
     Ok(Receipt { digest: String::new(), statements: Vec::new(), applied: statements.len() })
 }
 
-/// The source schema's snapshot, on a read-only session of its own.
+/// The source schema's snapshot, on a session of its own that ends before the target's begins. A schema the login
+/// cannot see is empty, and its tables are then missing from the plan.
 async fn source_snapshot(source: &Source, schema: &str) -> Result<Snapshot, Stop> {
-    crate::sqlserver_schema::schema_snapshot(source, schema).await.map_err(|error| match error {
+    let mut session = crate::sqlserver::connect_verified(source).await.map_err(|_| Stop::SourceUnavailable)?;
+    if !crate::sqlserver_schema::supported(&session.version) {
+        session.conn.close().await;
+        return Err(Stop::UnsupportedPlan);
+    }
+    let snapshot = crate::sqlserver_schema::snapshot_on(&mut session.conn, schema).await.map_err(|error| match error {
         SnapshotError::Issue(crate::issue::Issue::Timeout | crate::issue::Issue::Cancelled) => Stop::Cancelled,
         _ => Stop::SourceUnavailable,
-    })
+    });
+    session.conn.close().await;
+    snapshot
 }
 
 /// A review or apply between two SQL Server 2022 connections, after the request checks and the policy.
 pub(crate) async fn run(apply: bool, target: &Source, input: &Input) -> Result<Receipt, Stop> {
-    let desired = source_snapshot(&input.source, &input.source_schema).await?;
     let deadline = std::time::Instant::now() + BUDGET;
     let mut limits = crate::postgres::Limits::new(deadline, true);
     let committing = Cell::new(false);
     let mut session = None;
     let result = limits
         .run(async {
+            let desired = source_snapshot(&input.source, &input.source_schema).await?;
             session = Some(crate::sqlserver::connect_verified(target).await.map_err(|_| Stop::TargetUnavailable)?);
             let session = session.as_mut().ok_or(Stop::Failed)?;
-            let major = session.version.split_once('.').and_then(|(major, _)| major.parse::<i64>().ok());
-            if major.is_none_or(|major| major < 16) {
+            if !crate::sqlserver_schema::supported(&session.version) {
                 return Err(Stop::UnsupportedPlan);
             }
             migrate(&mut session.conn, apply, target, input, &desired, &committing).await
@@ -373,6 +395,9 @@ mod tests {
         assert_eq!(column_type("nchar", "nchar(max)"), None);
         assert_eq!(column_type("varbinary", "varbinary(8000)").as_deref(), Some("varbinary(8000)"));
         assert_eq!(column_type("xml", "xml"), None);
+        assert_eq!(column_type("money", "money").as_deref(), Some("money"));
+        assert_eq!(column_type("datetime", "datetime").as_deref(), Some("datetime"));
+        assert_eq!(column_type("datetime", "datetime(3)"), None);
         assert_eq!(column_type("int", "dbo.int"), None);
         assert!(collated("nvarchar") && !collated("varbinary") && padded("varbinary"));
     }

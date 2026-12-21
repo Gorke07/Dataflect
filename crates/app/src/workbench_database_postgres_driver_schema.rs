@@ -113,7 +113,11 @@ pub(in super::super) enum AppendType {
     SqlserverBit,
     SqlserverFloat,
     SqlserverReal,
+    SqlserverMoney,
+    SqlserverSmallmoney,
     SqlserverDate,
+    SqlserverDatetime,
+    SqlserverSmalldatetime,
     SqlserverUniqueidentifier,
     SqlserverDecimal,
     SqlserverNumeric,
@@ -518,7 +522,11 @@ impl AppendType {
             (Engine::SqlServer, SqlserverBit) => ("bit", None, "bit"),
             (Engine::SqlServer, SqlserverFloat) => ("float", None, "float"),
             (Engine::SqlServer, SqlserverReal) => ("real", None, "real"),
+            (Engine::SqlServer, SqlserverMoney) => ("money", None, "money"),
+            (Engine::SqlServer, SqlserverSmallmoney) => ("smallmoney", None, "smallmoney"),
             (Engine::SqlServer, SqlserverDate) => ("date", None, "date"),
+            (Engine::SqlServer, SqlserverDatetime) => ("datetime", None, "datetime"),
+            (Engine::SqlServer, SqlserverSmalldatetime) => ("smalldatetime", None, "smalldatetime"),
             (Engine::SqlServer, SqlserverUniqueidentifier) => ("uniqueidentifier", None, "uniqueidentifier"),
             (Engine::SqlServer, SqlserverDecimal) => return decimal_sql(data_type, "decimal", "decimal", 38, 38),
             (Engine::SqlServer, SqlserverNumeric) => return decimal_sql(data_type, "numeric", "numeric", 38, 38),
@@ -779,6 +787,8 @@ mod tests {
             (SqlserverNvarchar, "nvarchar(4000)", "nvarchar(4000)"),
             (SqlserverVarbinary, "varbinary(8000)", "varbinary(8000)"),
             (SqlserverChar, "char(1)", "char(1)"),
+            (SqlserverMoney, "money", "money"),
+            (SqlserverSmalldatetime, "smalldatetime", "smalldatetime"),
         ] {
             assert_eq!(kind.sql_for(Engine::SqlServer, declaration).as_deref(), Some(expected), "{declaration}");
         }
@@ -830,6 +840,10 @@ mod tests {
             .filter_map(|(proof, column)| proof.add_type?.sql_for(Engine::SqlServer, &column.data_type))
             .collect();
         assert_eq!(sql, ["nvarchar(20)", "nvarchar(40)", "decimal(10,2)", "datetime2(3)", "varbinary(16)"]);
+        // Constraints SQL Server named are named by what they are.
+        let facets: Vec<_> = table("plain").facets.keys().map(String::as_str).collect();
+        assert!(facets.contains(&"index primary key") && facets.contains(&"constraint default [qty]") && facets.contains(&"index unique [code]"), "{facets:?}");
+        assert_eq!(table("plain_child").foreign_keys[0].name, "([pid]) [plain]([id])");
         // A system-versioned table and its history have no proof.
         assert!(table("timed").migration_append.is_none() && table("timed_history").migration_append.is_none());
     }
