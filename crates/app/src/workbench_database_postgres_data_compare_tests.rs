@@ -751,12 +751,12 @@ fn native_workspace_compares_complete_table_data_across_saved_endpoints(cx: &mut
 #[cfg(unix)]
 const SQLSERVER_COMPARE_FIXTURE: &str = "DATAFLECT_TEST_SQLSERVER_DATA_COMPARE";
 
-/// A SQL Server comparison reads two complete snapshots through the real request builder and wire gate, offers no
-/// transfer (SQL Server has none yet) and reports a table beyond the snapshot limits instead of scanning it.
+/// A SQL Server comparison reads two complete snapshots through the real request builder and wire gate; a table beyond the
+/// snapshot limits is read in key-ordered scan pages. Nothing is offered for transfer (SQL Server has none yet).
 #[cfg(unix)]
 #[gpui::test]
 #[ignore = "requires the isolated SQL Server data comparison test companion"]
-fn sqlserver_compares_table_snapshots_without_scans(cx: &mut gpui::TestAppContext) {
+fn sqlserver_compares_snapshots_and_scanned_pages(cx: &mut gpui::TestAppContext) {
     let fixture = std::path::PathBuf::from(std::env::var_os(SQLSERVER_COMPARE_FIXTURE).expect("isolated SQL Server comparison fixture"));
     assert_eq!(std::env::var_os("DATAFLECT_STATE_DIR").map(std::path::PathBuf::from), Some(fixture.join("state")));
     let _english = crate::i18n::LangGuard::set("en");
@@ -837,9 +837,16 @@ fn sqlserver_compares_table_snapshots_without_scans(cx: &mut gpui::TestAppContex
 
     compare(cx, "big");
     page.read_with(cx, |page, _| {
-        assert!(page.postgres.data_report.is_none());
-        let notice = page.postgres.notice.as_ref().map(Notice::label).expect("the limit is reported");
-        assert!(notice.contains("exceeds the comparison limits"), "{notice}");
+        let report = page
+            .postgres
+            .data_report
+            .as_ref()
+            .unwrap_or_else(|| panic!("paged comparison did not open: {:?}", page.postgres.notice.as_ref().map(Notice::label)));
+        let result = &report.comparison;
+        assert!(result.paged);
+        assert_eq!((result.source_only, result.target_only, result.changed, result.unchanged), (2, 1, 1, 0));
+        assert!(report.transfer.is_none());
+        assert!(result.differences.iter().all(|row| !row.can_transfer()));
     });
     store.remove(&target).unwrap();
     store.remove(&source).unwrap();
@@ -850,7 +857,7 @@ fn sqlserver_compares_table_snapshots_without_scans(cx: &mut gpui::TestAppContex
 fn sqlserver_mock_companion_exercises_data_comparison() {
     use std::fs;
 
-    const TEST: &str = "workbench::database_glue::postgres::schema_compare::data::tests::sqlserver_compares_table_snapshots_without_scans";
+    const TEST: &str = "workbench::database_glue::postgres::schema_compare::data::tests::sqlserver_compares_snapshots_and_scanned_pages";
     let (fixture, executable) = crate::workbench::database_glue::postgres::tests::sqlserver::stage_sqlserver_mock(
         r#"#!/bin/sh
 set -eu
@@ -886,6 +893,15 @@ case "$2" in
     case "$request" in
       *'"object":{"schema":"dbo","name":"items","kind":"table"}'*) /bin/cat "$directory/snapshot-$side.json" ;;
       *'"object":{"schema":"dbo","name":"big","kind":"table"}'*) printf '{"native_data_issue":{"code":"limit"}}\n' ;;
+      *) exit 1 ;;
+    esac ;;
+  native-data-scan)
+    lacks '"native_data_probe"'
+    lacks '"native_data_snapshot"'
+    lacks '"browse"'
+    case "$request" in
+      *'"object":{"schema":"dbo","name":"big","kind":"table"}'*) /bin/cat "$directory/scan-$side-big.json" ;;
+      *'"object":{"schema":"dbo","name":"items","kind":"table"}'*) /bin/cat "$directory/scan-$side-items.json" ;;
       *) exit 1 ;;
     esac ;;
   *) exit 1 ;;
@@ -932,6 +948,22 @@ esac
     };
     write("snapshot-source.json", snapshot('a', vec![row("1", '1', "İzmir", 'b', 'c'), row("2", '2', "iki", 'd', 'e'), row("4", '4', "dört", 'f', '0')]));
     write("snapshot-target.json", snapshot('9', vec![row("1", '1', "Izmir", '5', '6'), row("3", '3', "üç", '7', '8'), row("4", '4', "dört", 'f', '0')]));
+    // The pages of the paged comparison: the source is `items` (its revisions are the snapshot's), the target `big`. Each
+    // is one page keyed by its integer id, with no layout, as no transfer is offered.
+    let page = |rows: &[(i64, char)]| {
+        serde_json::json!({"native_data_scan":{
+            "columns": [
+                {"name":"id","data_type":"int","kind":"integer","primary_key":1},
+                {"name":"name","data_type":"nvarchar(40)","kind":"text","primary_key":0}
+            ],
+            "shape": digest('e'),
+            "through": rows.last().map(|(id, _)| vec![*id]),
+            "has_more": false,
+            "rows": rows.iter().map(|(id, revision)| serde_json::json!({"key":[id], "revision": digest(*revision)})).collect::<Vec<_>>()
+        }})
+    };
+    write("scan-source-items.json", page(&[(1, 'c'), (2, 'e'), (4, '0')]));
+    write("scan-target-big.json", page(&[(2, 'c'), (3, 'd')]));
     fs::write(fixture.path().join("ca.pem"), "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n").unwrap();
     let child = Command::new(executable)
         .args(["--exact", TEST, "--ignored", "--test-threads=1", "--nocapture"])
@@ -949,5 +981,7 @@ esac
     );
     let operations = fs::read_to_string(fixture.path().join("operations")).unwrap();
     assert_eq!(operations.lines().filter(|operation| *operation == "native-data-snapshot").count(), 4, "{operations}");
-    assert!(!operations.lines().any(|operation| matches!(operation, "native-data-scan" | "native-data-probe" | "native-data-transfer")), "{operations}");
+    // The big table is read in one page per side; nothing probes or transfers.
+    assert_eq!(operations.lines().filter(|operation| *operation == "native-data-scan").count(), 2, "{operations}");
+    assert!(!operations.lines().any(|operation| matches!(operation, "native-data-probe" | "native-data-transfer")), "{operations}");
 }

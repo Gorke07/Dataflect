@@ -147,13 +147,34 @@ pub(in super::super) fn data_scan(
     {
         return Err(ProbeError::Rejected.into());
     }
-    let mut request = Request::new(OPERATION, endpoint, password, ca, Some(relation));
-    request.native_data_scan = Some(Payload { limit, cursor });
+    let request = scan_request(endpoint, password, ca, relation, limit, cursor);
     let reply = run_with_driver(&driver_path()?, request, cancellation, TIMEOUT, RESPONSE_BYTES)?;
     if cancellation.is_cancelled() {
         return Err(ProbeError::Cancelled.into());
     }
     parse(&reply, endpoint.engine, limit, cursor)
+}
+
+/// The scan request of one page: the table with the page's size and cursor. The driver's wire gate checks this same
+/// request, so the tests can check what the app sends.
+fn scan_request<'a>(
+    endpoint: &'a Endpoint,
+    password: &'a str,
+    ca: Option<&'a str>,
+    relation: &'a RemoteRelation,
+    limit: usize,
+    cursor: Option<&'a DataScanCursor>,
+) -> Request<'a> {
+    let mut request = Request::new(OPERATION, endpoint, password, ca, Some(relation));
+    request.native_data_scan = Some(Payload { limit, cursor });
+    request
+}
+
+/// The probe request of the keys of one layout, as [`scan_request`] builds the scan.
+fn probe_request<'a>(peer: DataTransferEndpoint<'a>, layout_revision: Digest, keys: &'a [Vec<KeyPart>]) -> Request<'a> {
+    let mut request = Request::new("native-data-probe", peer.endpoint, peer.password, peer.ca, Some(peer.relation));
+    request.native_data_probe = Some(ProbePayload { layout_revision, keys });
+    request
 }
 
 pub(in super::super) fn data_probe(
@@ -178,8 +199,7 @@ pub(in super::super) fn data_probe(
     {
         return Err(ProbeError::Rejected.into());
     }
-    let mut request = Request::new("native-data-probe", peer.endpoint, peer.password, peer.ca, Some(peer.relation));
-    request.native_data_probe = Some(ProbePayload { layout_revision, keys });
+    let request = probe_request(peer, layout_revision, keys);
     let reply = run_with_driver(&driver_path()?, request, cancellation, TIMEOUT, 8192)?;
     if cancellation.is_cancelled() {
         return Err(ProbeError::Cancelled.into());
@@ -280,6 +300,16 @@ fn key_bounds(engine: Engine, columns: &[DataColumn]) -> Option<Vec<KeyDomain>> 
 }
 
 fn integer_key_domain(engine: Engine, data_type: &str) -> Option<KeyDomain> {
+    // SQL Server spells each integer type exactly; tinyint is the one unsigned type, as the driver's bounds take it.
+    if engine == Engine::SqlServer {
+        return match data_type {
+            "tinyint" => Some(KeyDomain::Integer(0..=i64::from(u8::MAX))),
+            "smallint" => Some(KeyDomain::Integer(i64::from(i16::MIN)..=i64::from(i16::MAX))),
+            "int" => Some(KeyDomain::Integer(i64::from(i32::MIN)..=i64::from(i32::MAX))),
+            "bigint" => Some(KeyDomain::Integer(i64::MIN..=i64::MAX)),
+            _ => None,
+        };
+    }
     let unsigned = engine == Engine::Mysql && data_type.ends_with(" unsigned");
     let data_type = if unsigned { data_type.strip_suffix(" unsigned")? } else { data_type };
     let bits = match engine {
@@ -309,6 +339,7 @@ fn integer_key_domain(engine: Engine, data_type: &str) -> Option<KeyDomain> {
                 _ => return None,
             }
         }
+        // Returned above: SQL Server's integer types are not one bit width.
         Engine::SqlServer => return None,
     };
     if unsigned {
@@ -341,6 +372,103 @@ mod tests {
 
     fn postgres(reply: &Value, cursor: Option<&DataScanCursor>) -> Result<DataScanPage, DataScanError> {
         parse(reply.to_string().as_bytes(), Engine::Postgres, 2, cursor)
+    }
+
+    #[test]
+    fn sql_server_integer_keys_take_the_range_of_their_exact_type() {
+        let domains = |data_type: &str| {
+            key_bounds(Engine::SqlServer, &[DataColumn { name: "id".into(), data_type: data_type.into(), kind: DataKind::Integer, primary_key: 1 }])
+        };
+        let contains = |data_type: &str, value: i64| domains(data_type).is_some_and(|bounds| bounds[0].contains(KeyPart::Integer(value)));
+        assert!(contains("tinyint", 0) && contains("tinyint", 255) && !contains("tinyint", -1) && !contains("tinyint", 256));
+        assert!(contains("smallint", -32_768) && !contains("smallint", 32_768));
+        assert!(contains("int", i64::from(i32::MIN)) && !contains("int", i64::from(i32::MAX) + 1));
+        assert!(contains("bigint", i64::MIN) && contains("bigint", i64::MAX));
+        // An alias type, a decimal and a bit are not keys the scan pages by.
+        for data_type in ["dbo.hidden_code", "decimal(10,0)", "bit"] {
+            assert!(domains(data_type).is_none(), "{data_type}");
+        }
+    }
+
+    #[test]
+    fn sql_server_pages_are_read_with_their_key_domains() {
+        let reply = |keys: &[Value], through: Value| {
+            json!({"native_data_scan": {
+                "columns": [
+                    {"name":"tenant", "data_type":"tinyint", "kind":"integer", "primary_key":1},
+                    {"name":"id", "data_type":"bigint", "kind":"integer", "primary_key":2},
+                    {"name":"label", "data_type":"nvarchar(40)", "kind":"text", "primary_key":0}
+                ],
+                "layout_revision":"c".repeat(64),
+                "shape":"a".repeat(64),
+                "through":through,
+                "has_more":false,
+                "rows":keys.iter().map(|key| json!({"key":key,"revision":"b".repeat(64)})).collect::<Vec<_>>()
+            }})
+        };
+        let page = parse(reply(&[json!([0, -1]), json!([255, 9])], json!([255, 9])).to_string().as_bytes(), Engine::SqlServer, 10, None).unwrap();
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.layout_revision.is_some());
+        // A tinyint part above 255 is not a key of its column, whatever the reply says.
+        assert!(parse(reply(&[json!([256, 9])], json!([256, 9])).to_string().as_bytes(), Engine::SqlServer, 10, None).is_err());
+        // The same reply under PostgreSQL's key domains is not a SQL Server key either: the engines do not mix.
+        assert!(parse(reply(&[json!([255, 9])], json!([255, 9])).to_string().as_bytes(), Engine::Mysql, 10, None).is_err());
+    }
+
+    #[test]
+    fn sql_server_scans_and_probes_pass_the_wire_gate_only_read_only_and_direct() {
+        let endpoint = Endpoint::parse_for(Engine::SqlServer, "reader@localhost:1433 fixture").unwrap();
+        let relation = RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "table".into() };
+        let scan = scan_request(&endpoint, "fixture-password", Some("test-ca"), &relation, 1024, None);
+        // The request the comparison sends passes the SQL Server wire gate the driver run applies first.
+        assert_eq!(scan.validate_wire(), Ok(()));
+        let value = serde_json::to_value(&scan).unwrap();
+        assert_eq!(value.as_object().unwrap().keys().collect::<Vec<_>>(), ["operation", "source", "object", "native_data_scan"]);
+        assert_eq!(
+            (&value["operation"], &value["source"]["engine"], &value["source"]["read_only"]),
+            (&json!("native-data-scan"), &json!("sqlserver"), &json!(true))
+        );
+        assert_eq!(value["native_data_scan"], json!({"limit": 1024}));
+        let cursor = DataScanCursor {
+            after: vec![KeyPart::Integer(0), KeyPart::Integer(-5)],
+            through: vec![KeyPart::Integer(255), KeyPart::Integer(9)],
+            shape: Digest::from_hex(&"a".repeat(64)).unwrap(),
+        };
+        assert_eq!(scan_request(&endpoint, "fixture-password", Some("test-ca"), &relation, 1024, Some(&cursor)).validate_wire(), Ok(()));
+
+        let layout = Digest::from_hex(&"c".repeat(64)).unwrap();
+        let keys = vec![vec![KeyPart::Integer(0), KeyPart::Integer(5)], vec![KeyPart::Integer(255), KeyPart::Integer(9)]];
+        let peer = || DataTransferEndpoint { endpoint: &endpoint, password: "fixture-password", ca: Some("test-ca"), relation: &relation };
+        let probe = probe_request(peer(), layout, &keys);
+        assert_eq!(probe.validate_wire(), Ok(()));
+        let value = serde_json::to_value(&probe).unwrap();
+        assert_eq!(value["operation"], json!("native-data-probe"));
+        assert_eq!(value["native_data_probe"], json!({"layout_revision": "c".repeat(64), "keys": [[0, 5], [255, 9]]}));
+
+        // Each change leaves a request the SQL Server driver would refuse, so the app never sends it.
+        let refused_scan = |change: &dyn Fn(&mut Request<'_>)| {
+            let mut request = scan_request(&endpoint, "fixture-password", Some("test-ca"), &relation, 1024, None);
+            change(&mut request);
+            assert_eq!(request.validate_wire(), Err(ProbeError::Rejected));
+        };
+        refused_scan(&|request| request.source.read_only = false);
+        refused_scan(&|request| request.source.ssh_bastion = Some("bastion"));
+        refused_scan(&|request| request.source.client_identity_required = true);
+        refused_scan(&|request| request.object = None);
+        refused_scan(&|request| request.sql = Some("SELECT 1"));
+        refused_scan(&|request| request.schema_name = Some("dbo"));
+        let view: &'static RemoteRelation = Box::leak(Box::new(RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "view".into() }));
+        refused_scan(&|request| request.object = Some(view));
+        let refused_probe = |change: &dyn Fn(&mut Request<'_>)| {
+            let mut request = probe_request(peer(), layout, &keys);
+            change(&mut request);
+            assert_eq!(request.validate_wire(), Err(ProbeError::Rejected));
+        };
+        refused_probe(&|request| request.source.read_only = false);
+        refused_probe(&|request| request.source.ssh_bastion = Some("bastion"));
+        refused_probe(&|request| request.object = None);
+        refused_probe(&|request| request.native_data_scan = Some(Payload { limit: 1, cursor: None }));
+        refused_probe(&|request| request.object = Some(view));
     }
 
     #[test]

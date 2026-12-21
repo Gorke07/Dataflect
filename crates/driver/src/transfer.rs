@@ -258,7 +258,7 @@ fn validate(target: &Source, object: Option<&Object>, input: &Input) -> Result<(
             if let Some(key) = &row.typed_key {
                 let typed = key.iter().any(|part| !matches!(part, KeyPart::Integer(_)));
                 if !typed
-                    || !data_scan::supports(key, mysql)
+                    || !data_scan::supports(key, if mysql { "mysql" } else { "postgres" })
                     || key.len() > data_scan::MAX_KEY_PARTS
                     || !data_scan::same_shape(key, first.typed_key.as_ref().expect("same form"))
                 {

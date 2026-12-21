@@ -46,7 +46,7 @@ const SESSION: &str = "SET XACT_ABORT ON; SET LOCK_TIMEOUT 4000; SET TEXTSIZE 21
 
 /// How a column is read and digested, by system type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Read {
+pub(crate) enum Read {
     Integer,
     Bit,
     Decimal,
@@ -64,7 +64,7 @@ enum Read {
 
 impl Read {
     /// The read of a system type id, or `None` for a type whose stored value cannot be digested exactly.
-    fn of(system_type: i64) -> Option<Self> {
+    pub(crate) fn of(system_type: i64) -> Option<Self> {
         Some(match system_type {
             // tinyint, smallint, int, bigint
             48 | 52 | 56 | 127 => Self::Integer,
@@ -108,7 +108,7 @@ impl Read {
 }
 
 /// A table's identity: its object id and creation time, and the time of its last DDL.
-struct Table {
+pub(crate) struct Table {
     id: i64,
     created: String,
     modified: String,
@@ -117,7 +117,7 @@ struct Table {
 /// One column as the catalog describes it; the layout revision digests all of it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[allow(non_snake_case)]
-struct Column {
+pub(crate) struct Column {
     Name: String,
     ID: i64,
     SystemType: i64,
@@ -141,7 +141,7 @@ struct Column {
 }
 
 /// A failure while setting up or reading the catalog, as the PostgreSQL snapshot reports one.
-fn unavailable<E>(_: E) -> DataIssue {
+pub(crate) fn unavailable<E>(_: E) -> DataIssue {
     DataIssue::TargetUnavailable
 }
 
@@ -158,14 +158,14 @@ fn flag(value: &Value) -> Result<bool, DataIssue> {
 }
 
 /// Runs a batch and reads its reply to the end.
-async fn exec(conn: &mut Conn, sql: &str) -> Result<(), tds::Error> {
+pub(crate) async fn exec(conn: &mut Conn, sql: &str) -> Result<(), tds::Error> {
     conn.batch(sql).await?;
     while conn.next().await?.is_some() {}
     Ok(())
 }
 
 /// The ordinary, readable table the request names.
-async fn read_table(conn: &mut Conn, object: &Object) -> Result<Table, DataIssue> {
+pub(crate) async fn read_table(conn: &mut Conn, object: &Object) -> Result<Table, DataIssue> {
     let sql = format!(
         "SELECT o.object_id,CONVERT(varchar(33),o.create_date,126),CONVERT(varchar(33),o.modify_date,126)
 	{LOCAL_TABLE_JOIN}{USER_RELATIONS}{EXACT_OBJECT}{ORDINARY_TABLE} AND o.is_node=0 AND o.is_edge=0"
@@ -200,7 +200,7 @@ fn columns_sql() -> String {
     )
 }
 
-async fn read_columns(conn: &mut Conn, table: &Table) -> Result<Vec<Column>, DataIssue> {
+pub(crate) async fn read_columns(conn: &mut Conn, table: &Table) -> Result<Vec<Column>, DataIssue> {
     let (found, _) = sqlserver::rows(conn, &columns_sql(), &[("object_id", Param::Int(table.id))], usize::MAX).await.map_err(unavailable)?;
     let mut columns = Vec::with_capacity(found.len());
     for row in &found {
@@ -255,7 +255,7 @@ async fn read_columns(conn: &mut Conn, table: &Table) -> Result<Vec<Column>, Dat
 
 /// The snapshot columns, the position of each key column and the read of every column, with the refusals of
 /// `nativeDataColumns`: an unreadable column first, then the column limit, then the key, then each column's type.
-fn shape(columns: &[Column]) -> Result<(Vec<DataColumn>, Vec<usize>, Vec<Read>), DataIssue> {
+pub(crate) fn shape(columns: &[Column]) -> Result<(Vec<DataColumn>, Vec<usize>, Vec<Read>), DataIssue> {
     if columns.is_empty() || columns.iter().any(|column| !column.readable) {
         return Err(DataIssue::TargetUnavailable);
     }
@@ -306,6 +306,11 @@ fn plain_name(name: &str) -> bool {
 /// The statement reading every row: each column as its read needs it, then whether a value was too long to read
 /// (`limit`) and whether a single-byte text did not survive its round trip through Unicode (`unsupported_type`).
 fn select(object: &Object, columns: &[Column], reads: &[Read]) -> String {
+    select_rows(object, columns, reads, MAX_ROWS + 1, " WITH (TABLOCK,HOLDLOCK)", "")
+}
+
+/// The statement of [`select`] with its row limit, its table hint (with its leading space) and a tail after the table.
+pub(crate) fn select_rows(object: &Object, columns: &[Column], reads: &[Read], top: usize, hint: &str, tail: &str) -> String {
     let mut projection = Vec::with_capacity(columns.len() + 2);
     let mut guards = Vec::new();
     let mut inexact = Vec::new();
@@ -343,7 +348,7 @@ fn select(object: &Object, columns: &[Column], reads: &[Read]) -> String {
     };
     projection.push(any(&guards));
     projection.push(any(&inexact));
-    format!("SELECT TOP ({}) {} FROM {}.{} WITH (TABLOCK,HOLDLOCK)", MAX_ROWS + 1, projection.join(","), quote(&object.schema), quote(&object.name))
+    format!("SELECT TOP ({top}) {} FROM {}.{}{hint}{tail}", projection.join(","), quote(&object.schema), quote(&object.name))
 }
 
 /// The date of a wall clock, `YYYY-MM-DD`.
@@ -403,16 +408,26 @@ fn fingerprint(read: Read, value: &Value) -> Result<(Cell, usize), DataIssue> {
     }
 }
 
-/// Every row in key order, within the row, value and reply limits, with a complete and unique key.
-async fn collect_rows(conn: &mut Conn, statement: &str, columns: &[DataColumn], reads: &[Read], primary: &[usize]) -> Result<Vec<DataRow>, DataIssue> {
-    let head = Snapshot { layout_revision: "0".repeat(64), columns: columns.to_vec(), rows: Vec::new(), deletion_supported: false };
-    let mut wire_bytes = crate::json::go_encoded_len(&DataReply { native_data_snapshot: &head }) + 1;
+/// A row as [`walk_rows`] hands it over: the fingerprinted row and the values the statement returned for it.
+pub(crate) type RowVisit<'a> = dyn FnMut(DataRow, &[Value]) -> Result<(), DataIssue> + 'a;
+
+/// Runs `statement` (a [`select_rows`] statement over `columns`) and fingerprints each row in reply order, within the
+/// value limits, with a complete and unique key. A row past `max_rows` is `limit`.
+pub(crate) async fn walk_rows(
+    conn: &mut Conn,
+    statement: &str,
+    arguments: &[(&str, Param<'_>)],
+    columns: &[DataColumn],
+    reads: &[Read],
+    primary: &[usize],
+    max_rows: usize,
+    visit: &mut RowVisit<'_>,
+) -> Result<(), DataIssue> {
     let mut order: Vec<usize> = (0..columns.len()).collect();
     order.sort_by(|&a, &b| columns[a].name.cmp(&columns[b].name));
     let mut seen_keys = std::collections::HashSet::new();
-    let (mut raw_bytes, mut headed) = (0, false);
-    let mut rows: Vec<DataRow> = Vec::new();
-    conn.query(statement, &[]).await.map_err(unavailable)?;
+    let (mut raw_bytes, mut headed, mut count) = (0, false, 0usize);
+    conn.query(statement, arguments).await.map_err(unavailable)?;
     while let Some(token) = conn.next().await.map_err(|_| DataIssue::Failed)? {
         let values = match token {
             Token::Columns(header) if !headed => {
@@ -429,9 +444,10 @@ async fn collect_rows(conn: &mut Conn, statement: &str, columns: &[DataColumn], 
         if !headed || values.len() != columns.len() + 2 {
             return Err(DataIssue::Failed);
         }
-        if rows.len() == MAX_ROWS {
+        if count == max_rows {
             return Err(DataIssue::Limit);
         }
+        count += 1;
         for (flag, issue) in [(&values[columns.len()], DataIssue::Limit), (&values[columns.len() + 1], DataIssue::UnsupportedType)] {
             match flag {
                 Value::Bool(false) => {}
@@ -456,12 +472,25 @@ async fn collect_rows(conn: &mut Conn, statement: &str, columns: &[DataColumn], 
             return Err(DataIssue::UnsupportedKey);
         }
         let row = DataRow { revision: data::row_revision(columns, &cells, &order), key, cells };
+        visit(row, &values[..columns.len()])?;
+    }
+    Ok(())
+}
+
+/// Every row in key order, within the row, value and reply limits, with a complete and unique key.
+async fn collect_rows(conn: &mut Conn, statement: &str, columns: &[DataColumn], reads: &[Read], primary: &[usize]) -> Result<Vec<DataRow>, DataIssue> {
+    let head = Snapshot { layout_revision: "0".repeat(64), columns: columns.to_vec(), rows: Vec::new(), deletion_supported: false };
+    let mut wire_bytes = crate::json::go_encoded_len(&DataReply { native_data_snapshot: &head }) + 1;
+    let mut rows: Vec<DataRow> = Vec::new();
+    walk_rows(conn, statement, &[], columns, reads, primary, MAX_ROWS, &mut |row, _| {
         wire_bytes += crate::json::go_encoded_len(&row) + usize::from(!rows.is_empty());
         if wire_bytes > data::OUTPUT_LIMIT {
             return Err(DataIssue::Limit);
         }
         rows.push(row);
-    }
+        Ok(())
+    })
+    .await?;
     // Lowercase hexadecimal digests sort as their bytes: the order of the app's key map.
     rows.sort_by(|left, right| left.key.cmp(&right.key));
     Ok(rows)
@@ -469,7 +498,14 @@ async fn collect_rows(conn: &mut Conn, statement: &str, columns: &[DataColumn], 
 
 /// The layout revision: the connection, the database's identity and collation, the table's object id and creation
 /// time, the time of its last DDL and every column as the catalog describes it.
-async fn layout(conn: &mut Conn, source: &Source, object: &Object, table: &Table, catalog: &[Column], columns: &[DataColumn]) -> Result<String, DataIssue> {
+pub(crate) async fn layout(
+    conn: &mut Conn,
+    source: &Source,
+    object: &Object,
+    table: &Table,
+    catalog: &[Column],
+    columns: &[DataColumn],
+) -> Result<String, DataIssue> {
     #[derive(Serialize)]
     #[allow(non_snake_case)]
     struct Definition<'a> {
@@ -573,6 +609,15 @@ mod tests {
         assert_eq!(display(Read::Float, &Value::Float(1234567.5)), "1.2345675e+06");
         let nulls = [Read::Integer, Read::Unicode, Read::Binary, Read::Offset].map(|read| cell(read, &Value::Null).digest);
         assert!(nulls.iter().all(|digest| *digest == data::digest("null", &[])));
+    }
+
+    #[test]
+    fn keys_digest_as_the_scan_and_probe_identify_them() {
+        // A scan or probe names a row by the identity of its key parts; the snapshot names it by its key cells.
+        for number in [0, -1, 255, i64::from(i32::MIN), i64::MAX] {
+            let cell = cell(Read::Integer, &Value::Int(number));
+            assert_eq!(cell.digest, crate::data_scan::identity(&vec![crate::data_scan::KeyPart::Integer(number)]), "{number}");
+        }
     }
 
     #[test]

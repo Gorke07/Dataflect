@@ -32,7 +32,7 @@ pub(crate) fn valid_source(source: &Source) -> bool {
 fn budget(operation: &str) -> Duration {
     match operation {
         "sql-catalog" => Duration::from_secs(2),
-        "native-schema-snapshot" | "native-data-snapshot" => Duration::from_secs(30),
+        "native-schema-snapshot" | "native-data-snapshot" | "native-data-scan" | "native-data-probe" => Duration::from_secs(30),
         "native-export-csv" | "native-export-jsonl" => Duration::from_secs(90),
         _ => Duration::from_secs(12),
     }

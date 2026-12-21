@@ -96,11 +96,12 @@ pub(crate) fn same_shape(left: &Key, right: &Key) -> bool {
     left.len() == right.len() && left.iter().zip(right).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b))
 }
 
-/// `supportsEngine`: UUID parts only on PostgreSQL, unsigned ones only on MySQL.
-pub(crate) fn supports(key: &Key, mysql: bool) -> bool {
+/// `supportsEngine`: UUID parts only on PostgreSQL, unsigned ones only on MySQL. SQL Server keys are integers only:
+/// its uniqueidentifier orders by bytes, not by its text, and its unsigned integers are not a part kind.
+pub(crate) fn supports(key: &Key, engine: &str) -> bool {
     key.iter().all(|part| match part {
-        KeyPart::Uuid(_) => !mysql,
-        KeyPart::Unsigned(_) => mysql,
+        KeyPart::Uuid(_) => engine == "postgres",
+        KeyPart::Unsigned(_) => engine == "mysql",
         KeyPart::Integer(_) => true,
     })
 }
@@ -434,14 +435,14 @@ impl ScanInput {
     }
 
     /// `validNativeDataScan` for the scan's own fields.
-    fn valid(&self, mysql: bool) -> bool {
+    fn valid(&self, engine: &str) -> bool {
         if !(1..=MAX_PAGE_ROWS).contains(&self.limit) {
             return false;
         }
         match (&self.after, &self.through, &self.shape) {
             (None, None, None) => true,
             (Some(after), Some(through), Some(shape)) => {
-                same_shape(after, through) && supports(after, mysql) && compare(after, through) == Ordering::Less && valid_digest(shape)
+                same_shape(after, through) && supports(after, engine) && compare(after, through) == Ordering::Less && valid_digest(shape)
             }
             _ => false,
         }
@@ -552,13 +553,16 @@ fn scan_inventory_issue(input: &ScanInput, issue: DataIssue) -> DataIssue {
     }
 }
 
-/// `native-data-scan` for a table of a read-only PostgreSQL or MySQL connection.
+/// `native-data-scan` for a table of a read-only PostgreSQL, MySQL or SQL Server connection.
 pub async fn scan(source: &Source, object: &Object, input: &ScanInput) -> Result<Scan, DataIssue> {
-    let mysql = source.engine == "mysql";
-    if !valid_table(object) || !input.valid(mysql) {
+    if !valid_table(object) || !input.valid(&source.engine) {
         return Err(DataIssue::InvalidRequest);
     }
-    let page = if mysql { scan_mysql(source, object, input).await? } else { scan_postgres(source, object, input).await? };
+    let page = match source.engine.as_str() {
+        "mysql" => scan_mysql(source, object, input).await?,
+        "sqlserver" => scan_sqlserver(source, object, input).await?,
+        _ => scan_postgres(source, object, input).await?,
+    };
     if crate::json::go_encoded_len(&ScanReply { native_data_scan: &page }) > OUTPUT_LIMIT {
         return Err(DataIssue::Limit);
     }
@@ -701,11 +705,11 @@ impl ProbeInput {
     }
 
     /// `nativeDataProbeKeys`: keys of one shape the engine supports, each once, in the order asked.
-    fn identities(&self, mysql: bool) -> Option<Vec<String>> {
+    fn identities(&self, engine: &str) -> Option<Vec<String>> {
         let first = self.keys.first()?;
         let mut order = Vec::with_capacity(self.keys.len());
         for key in &self.keys {
-            if !same_shape(key, first) || !supports(key, mysql) {
+            if !same_shape(key, first) || !supports(key, engine) {
                 return None;
             }
             let identity = identity(key);
@@ -742,8 +746,7 @@ fn probe_inventory_issue(issue: DataIssue) -> DataIssue {
 
 /// `native-data-probe` for a table of a read-only PostgreSQL or MySQL connection.
 pub async fn probe(source: &Source, object: &Object, input: &ProbeInput) -> Result<Probe, DataIssue> {
-    let mysql = source.engine == "mysql";
-    let order = match input.identities(mysql) {
+    let order = match input.identities(&source.engine) {
         Some(order) if valid_table(object) && valid_digest(&input.layout_revision) => order,
         _ => return Err(DataIssue::InvalidRequest),
     };
@@ -755,10 +758,10 @@ pub async fn probe(source: &Source, object: &Object, input: &ProbeInput) -> Resu
         captured.insert(identity.to_owned(), revision);
         Ok(())
     };
-    if mysql {
-        probe_mysql(source, object, input, &mut capture).await?;
-    } else {
-        probe_postgres(source, object, input, &mut capture).await?;
+    match source.engine.as_str() {
+        "mysql" => probe_mysql(source, object, input, &mut capture).await?,
+        "sqlserver" => probe_sqlserver(source, object, input, &mut capture).await?,
+        _ => probe_postgres(source, object, input, &mut capture).await?,
     }
     Ok(Probe { revisions: order.iter().map(|identity| captured.get(identity).cloned()).collect() })
 }
@@ -821,6 +824,237 @@ async fn probe_mysql(source: &Source, object: &Object, input: &ProbeInput, captu
     .await
 }
 
+/// The session of a SQL Server scan or probe: serializable, so the rows a page or a probe reads keep their state until
+/// the transaction ends. Its range locks cover the keys read and the gaps between them, so writers outside the range
+/// are not held up, as a table lock would hold them; schema stability makes DDL wait for the transaction.
+const SQLSERVER_SESSION: &str =
+    "SET XACT_ABORT ON; SET LOCK_TIMEOUT 4000; SET TEXTSIZE 2147483647; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRANSACTION";
+
+/// The bounds of a SQL Server key: one to sixteen integer columns, each spelled exactly as `tinyint` (0 to 255),
+/// `smallint`, `int` or `bigint`. An alias type has another name and is refused, and a decimal, uuid or text key
+/// would not compare as its digest does.
+fn sqlserver_key_fields(columns: &[DataColumn], primary: &[usize]) -> Result<(Vec<String>, Vec<Bound>), DataIssue> {
+    if primary.is_empty() || primary.len() > MAX_KEY_PARTS {
+        return Err(DataIssue::UnsupportedKey);
+    }
+    let mut names = Vec::with_capacity(primary.len());
+    let mut bounds = Vec::with_capacity(primary.len());
+    for &position in primary {
+        let field = &columns[position];
+        bounds.push(match (field.kind, field.data_type.as_str()) {
+            ("integer", "tinyint") => Bound::Integer { min: 0, max: i64::from(u8::MAX) },
+            ("integer", "smallint") => Bound::Integer { min: i64::from(i16::MIN), max: i64::from(i16::MAX) },
+            ("integer", "int") => Bound::Integer { min: i64::from(i32::MIN), max: i64::from(i32::MAX) },
+            ("integer", "bigint") => Bound::Integer { min: i64::MIN, max: i64::MAX },
+            _ => return Err(DataIssue::UnsupportedKey),
+        });
+        names.push(field.name.clone());
+    }
+    Ok((names, bounds))
+}
+
+/// The parameters of a key, named `prefix` and the part's index, for the statements of [`sqlserver_range`].
+fn sqlserver_bind(prefix: &str, key: &Key) -> Vec<(String, i64)> {
+    key.iter()
+        .enumerate()
+        .filter_map(|(index, part)| match part {
+            KeyPart::Integer(number) => Some((format!("{prefix}{index}"), *number)),
+            KeyPart::Uuid(_) | KeyPart::Unsigned(_) => None,
+        })
+        .collect()
+}
+
+/// The arguments of [`sqlserver_bind`] as the query takes them.
+fn sqlserver_arguments(bound: &[(String, i64)]) -> Vec<(&str, crate::tds::Param<'_>)> {
+    bound.iter().map(|(name, number)| (name.as_str(), crate::tds::Param::Int(*number))).collect()
+}
+
+/// The keys past `after` by `compare`, and by `last` at the final part. T-SQL has no row comparison, so there is one
+/// term per part, with the parts before it equal, as MySQL writes it. Each part is compared as its column's own type,
+/// so the index is used and no implicit conversion of the column happens.
+fn sqlserver_range(keys: &[String], types: &[&str], prefix: &str, compare: &str, last: &str) -> String {
+    let terms: Vec<String> = (0..keys.len())
+        .map(|index| {
+            let mut parts: Vec<String> = (0..index).map(|earlier| format!("{}=CONVERT({},@{prefix}{earlier})", keys[earlier], types[earlier])).collect();
+            let operator = if index + 1 == keys.len() { last } else { compare };
+            parts.push(format!("{}{operator}CONVERT({},@{prefix}{index})", keys[index], types[index]));
+            format!("({})", parts.join(" AND "))
+        })
+        .collect();
+    format!("({})", terms.join(" OR "))
+}
+
+/// The key of a row, from its key columns, when every part is an integer within its range.
+fn sqlserver_key_of(primary: &[usize], values: &[crate::tds::Value], bounds: &[Bound]) -> Result<Key, DataIssue> {
+    let key: Option<Key> = primary
+        .iter()
+        .map(|&position| match &values[position] {
+            crate::tds::Value::Int(number) => Some(KeyPart::Integer(*number)),
+            _ => None,
+        })
+        .collect();
+    key.filter(|key| fits(key, bounds)).ok_or(DataIssue::UnsupportedKey)
+}
+
+/// The high-water key of a SQL Server table: its last key in key order, or none for an empty table.
+async fn sqlserver_high_water(conn: &mut crate::tds::Conn, object: &Object, keys: &[String], bounds: &[Bound]) -> Result<Option<Key>, DataIssue> {
+    let descending: Vec<String> = keys.iter().map(|key| format!("{key} DESC")).collect();
+    let statement = format!(
+        "SELECT TOP (1) {} FROM {}.{} ORDER BY {}",
+        keys.join(","),
+        crate::sqlserver::quote(&object.schema),
+        crate::sqlserver::quote(&object.name),
+        descending.join(",")
+    );
+    let (found, _) = crate::sqlserver::rows(conn, &statement, &[], 1).await.map_err(crate::sqlserver_data::unavailable)?;
+    let Some(row) = found.first() else { return Ok(None) };
+    let key: Option<Key> = row
+        .iter()
+        .map(|value| match value {
+            crate::tds::Value::Int(number) => Some(KeyPart::Integer(*number)),
+            _ => None,
+        })
+        .collect();
+    key.filter(|key| key.len() == bounds.len() && fits(key, bounds)).map(Some).ok_or(DataIssue::UnsupportedKey)
+}
+
+/// The scan page of a SQL Server table on a verified session, in one serializable transaction. The rows, the layout
+/// and the high-water key describe one state, and a continued page reads the range its first page fixed.
+async fn sqlserver_scan_page(conn: &mut crate::tds::Conn, source: &Source, object: &Object, input: &ScanInput) -> Result<Scan, DataIssue> {
+    use crate::sqlserver_data;
+    sqlserver_data::exec(conn, SQLSERVER_SESSION).await.map_err(sqlserver_data::unavailable)?;
+    // The first statement takes schema stability on the table, which DDL waits for until the transaction ends.
+    let pin = format!("SELECT TOP (1) 1 FROM {}.{}", crate::sqlserver::quote(&object.schema), crate::sqlserver::quote(&object.name));
+    sqlserver_data::exec(conn, &pin).await.map_err(sqlserver_data::unavailable)?;
+    let table = sqlserver_data::read_table(conn, object).await?;
+    let catalog = sqlserver_data::read_columns(conn, &table).await?;
+    let (columns, primary, reads) = sqlserver_data::shape(&catalog).map_err(|issue| scan_inventory_issue(input, issue))?;
+    let shape = shape(source, object, &columns)?;
+    if input.shape.as_ref().is_some_and(|expected| *expected != shape) {
+        return Err(DataIssue::Stale);
+    }
+    let (names, bounds) = sqlserver_key_fields(&columns, &primary)?;
+    let keys: Vec<String> = names.iter().map(|name| crate::sqlserver::quote(name)).collect();
+    let types: Vec<&str> = primary.iter().map(|&position| columns[position].data_type.as_str()).collect();
+    let high_water = if input.after.is_none() { sqlserver_high_water(conn, object, &keys, &bounds).await? } else { None };
+    let through = checked_range(input, high_water, &bounds)?;
+    let mut page = Scan { columns: columns.clone(), shape, layout_revision: String::new(), through: through.clone(), has_more: false, rows: Vec::new() };
+    if let Some(through) = through {
+        let limit = usize::try_from(input.limit).unwrap_or_default();
+        let mut conditions = Vec::with_capacity(2);
+        let mut bound = Vec::new();
+        if let Some(after) = &input.after {
+            conditions.push(sqlserver_range(&keys, &types, "a", ">", ">"));
+            bound.extend(sqlserver_bind("a", after));
+        }
+        conditions.push(sqlserver_range(&keys, &types, "t", "<", "<="));
+        bound.extend(sqlserver_bind("t", &through));
+        let tail = format!(" WHERE {} ORDER BY {}", conditions.join(" AND "), keys.join(","));
+        let statement = sqlserver_data::select_rows(object, &catalog, &reads, limit + 1, "", &tail);
+        let arguments = sqlserver_arguments(&bound);
+        let mut fill = PageFill { page: &mut page, last: input.after.clone(), through, size: limit };
+        sqlserver_data::walk_rows(conn, &statement, &arguments, &columns, &reads, &primary, limit + 1, &mut |row, values| {
+            let key = sqlserver_key_of(&primary, values, &bounds)?;
+            fill.accept(key, row.revision)
+        })
+        .await?;
+    }
+    first_page_complete(input, &page)?;
+    if input.after.is_none() {
+        // Optional evidence for a later transfer, from the same transaction; unreadable metadata leaves it out.
+        page.layout_revision = sqlserver_data::layout(conn, source, object, &table, &catalog, &columns).await.unwrap_or_default();
+    }
+    sqlserver_data::exec(conn, "IF @@TRANCOUNT>0 ROLLBACK").await.map_err(|_| DataIssue::Failed)?;
+    Ok(page)
+}
+
+/// `native-data-scan` for a SQL Server table, on SQL Server 2022 or later.
+async fn scan_sqlserver(source: &Source, object: &Object, input: &ScanInput) -> Result<Scan, DataIssue> {
+    if !crate::sqlserver::valid_identifier(&object.schema) || !crate::sqlserver::valid_identifier(&object.name) {
+        return Err(DataIssue::InvalidRequest);
+    }
+    sqlserver_outcome(
+        crate::sqlserver::with_session(source, "native-data-scan", async |session, _| {
+            if !crate::sqlserver_schema::supported(&session.version) {
+                return Ok(Err(DataIssue::TargetUnavailable));
+            }
+            Ok(sqlserver_scan_page(&mut session.conn, source, object, input).await)
+        })
+        .await,
+    )
+}
+
+/// The outcome of a SQL Server operation: its own issue, or a budget or cancellation, else an unavailable target as
+/// PostgreSQL reports a connection that cannot be opened and verified.
+fn sqlserver_outcome<T>(outcome: Result<Result<T, DataIssue>, crate::issue::Issue>) -> Result<T, DataIssue> {
+    match outcome {
+        Ok(result) => result,
+        Err(crate::issue::Issue::Timeout | crate::issue::Issue::Cancelled) => Err(DataIssue::Cancelled),
+        Err(_) => Err(DataIssue::TargetUnavailable),
+    }
+}
+
+/// The rows of a SQL Server probe on a verified session: each requested key's current revision, read under the same
+/// layout proof and serializable locks that keep an absent key absent until the transaction ends.
+async fn sqlserver_probe_page(
+    conn: &mut crate::tds::Conn,
+    source: &Source,
+    object: &Object,
+    input: &ProbeInput,
+    capture: &mut Capture<'_>,
+) -> Result<(), DataIssue> {
+    use crate::sqlserver_data;
+    sqlserver_data::exec(conn, SQLSERVER_SESSION).await.map_err(sqlserver_data::unavailable)?;
+    let pin = format!("SELECT TOP (1) 1 FROM {}.{}", crate::sqlserver::quote(&object.schema), crate::sqlserver::quote(&object.name));
+    sqlserver_data::exec(conn, &pin).await.map_err(sqlserver_data::unavailable)?;
+    let table = sqlserver_data::read_table(conn, object).await?;
+    let catalog = sqlserver_data::read_columns(conn, &table).await?;
+    let (columns, primary, reads) = sqlserver_data::shape(&catalog).map_err(probe_inventory_issue)?;
+    let layout = sqlserver_data::layout(conn, source, object, &table, &catalog, &columns).await.map_err(probe_layout_issue)?;
+    if layout != input.layout_revision {
+        return Err(DataIssue::Stale);
+    }
+    let (names, bounds) = sqlserver_key_fields(&columns, &primary)?;
+    if !input.keys.iter().all(|key| fits(key, &bounds)) {
+        return Err(DataIssue::InvalidRequest);
+    }
+    let keys: Vec<String> = names.iter().map(|name| crate::sqlserver::quote(name)).collect();
+    let types: Vec<&str> = primary.iter().map(|&position| columns[position].data_type.as_str()).collect();
+    let mut bound = Vec::new();
+    let mut terms = Vec::with_capacity(input.keys.len());
+    for (index, key) in input.keys.iter().enumerate() {
+        let prefix = format!("q{index}x");
+        let parts: Vec<String> = keys.iter().zip(&types).enumerate().map(|(part, (name, kind))| format!("{name}=CONVERT({kind},@{prefix}{part})")).collect();
+        terms.push(format!("({})", parts.join(" AND ")));
+        bound.extend(sqlserver_bind(&prefix, key));
+    }
+    let statement = sqlserver_data::select_rows(object, &catalog, &reads, input.keys.len() + 1, "", &format!(" WHERE {}", terms.join(" OR ")));
+    let arguments = sqlserver_arguments(&bound);
+    sqlserver_data::walk_rows(conn, &statement, &arguments, &columns, &reads, &primary, input.keys.len() + 1, &mut |row, _| {
+        let identity = row.key.concat();
+        capture(&identity, row.revision)
+    })
+    .await?;
+    sqlserver_data::exec(conn, "IF @@TRANCOUNT>0 ROLLBACK").await.map_err(|_| DataIssue::Failed)?;
+    Ok(())
+}
+
+/// `native-data-probe` for a SQL Server table, on SQL Server 2022 or later.
+async fn probe_sqlserver(source: &Source, object: &Object, input: &ProbeInput, capture: &mut Capture<'_>) -> Result<(), DataIssue> {
+    if !crate::sqlserver::valid_identifier(&object.schema) || !crate::sqlserver::valid_identifier(&object.name) {
+        return Err(DataIssue::InvalidRequest);
+    }
+    sqlserver_outcome(
+        crate::sqlserver::with_session(source, "native-data-probe", async |session, _| {
+            if !crate::sqlserver_schema::supported(&session.version) {
+                return Ok(Err(DataIssue::TargetUnavailable));
+            }
+            Ok(sqlserver_probe_page(&mut session.conn, source, object, input, capture).await)
+        })
+        .await,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -859,5 +1093,60 @@ mod tests {
             DataColumn { name: "isim".into(), data_type: "text".into(), kind: "text", primary_key: 0 },
         ];
         assert_eq!(shape(&source, &object, &columns).unwrap(), "c4e9a73f862c025fbe10f4070f995e9cc8a0e1f5b3db7c5bff6cba8ce3b8cae9");
+    }
+
+    fn sqlserver_column(name: &str, kind: &'static str, data_type: &str, primary_key: usize) -> DataColumn {
+        DataColumn { name: name.into(), data_type: data_type.into(), kind, primary_key }
+    }
+
+    #[test]
+    fn sqlserver_keys_are_integers_of_the_four_exact_types() {
+        let bounds = |data_type: &str| {
+            let columns = [sqlserver_column("k", "integer", data_type, 1)];
+            sqlserver_key_fields(&columns, &[0]).map(|(_, bounds)| bounds)
+        };
+        let fits_at = |data_type: &str, number: i64| bounds(data_type).is_ok_and(|bounds| fits(&vec![KeyPart::Integer(number)], &bounds));
+        // tinyint is unsigned; the other three are signed and as wide as their type.
+        assert!(fits_at("tinyint", 0) && fits_at("tinyint", 255));
+        assert!(!fits_at("tinyint", -1) && !fits_at("tinyint", 256));
+        assert!(fits_at("smallint", -32_768) && !fits_at("smallint", 32_768));
+        assert!(fits_at("int", i64::from(i32::MIN)) && !fits_at("int", i64::from(i32::MAX) + 1));
+        assert!(fits_at("bigint", i64::MIN) && fits_at("bigint", i64::MAX));
+        // An alias type, a decimal, a bit and a float are not keys here.
+        for data_type in ["dbo.myint", "decimal(10,0)", "numeric(10,0)", "money", "real", "uniqueidentifier"] {
+            assert_eq!(bounds(data_type).err(), Some(DataIssue::UnsupportedKey), "{data_type}");
+        }
+        let bit = [sqlserver_column("k", "boolean", "bit", 1)];
+        assert_eq!(sqlserver_key_fields(&bit, &[0]).err(), Some(DataIssue::UnsupportedKey));
+        let pair = [sqlserver_column("a", "integer", "int", 2), sqlserver_column("b", "integer", "bigint", 1)];
+        let (names, _) = sqlserver_key_fields(&pair, &[1, 0]).unwrap();
+        assert_eq!(names, ["b", "a"]);
+    }
+
+    #[test]
+    fn sqlserver_ranges_expand_keys_as_tsql_terms() {
+        let keys = ["[a]".to_owned(), "[b]".to_owned()];
+        assert_eq!(sqlserver_range(&keys, &["int", "bigint"], "a", ">", ">"), "(([a]>CONVERT(int,@a0)) OR ([a]=CONVERT(int,@a0) AND [b]>CONVERT(bigint,@a1)))");
+        assert_eq!(
+            sqlserver_range(&keys, &["int", "bigint"], "t", "<", "<="),
+            "(([a]<CONVERT(int,@t0)) OR ([a]=CONVERT(int,@t0) AND [b]<=CONVERT(bigint,@t1)))"
+        );
+        assert_eq!(sqlserver_range(&keys[..1], &["tinyint"], "t", "<", "<="), "(([a]<=CONVERT(tinyint,@t0)))");
+        let key = vec![KeyPart::Integer(3), KeyPart::Integer(-4)];
+        assert_eq!(sqlserver_bind("q1x", &key), [("q1x0".to_owned(), 3), ("q1x1".to_owned(), -4)]);
+    }
+
+    #[test]
+    fn sqlserver_keys_are_integers_on_scan_and_probe() {
+        let uuid = Key::from([KeyPart::Uuid("00000000-0000-0000-0000-00000000000a".into())]);
+        let unsigned = Key::from([KeyPart::Unsigned(1)]);
+        let integer = Key::from([KeyPart::Integer(1)]);
+        assert!(supports(&integer, "sqlserver") && !supports(&uuid, "sqlserver") && !supports(&unsigned, "sqlserver"));
+        assert!(supports(&uuid, "postgres") && supports(&unsigned, "mysql") && !supports(&unsigned, "postgres"));
+        let probe = |keys: Vec<Key>| ProbeInput { layout_revision: "a".repeat(64), keys };
+        assert!(probe(vec![integer.clone(), Key::from([KeyPart::Integer(2)])]).identities("sqlserver").is_some());
+        assert!(probe(vec![uuid]).identities("sqlserver").is_none());
+        let scan = ScanInput { limit: 10, after: Some(unsigned.clone()), through: Some(Key::from([KeyPart::Unsigned(2)])), shape: Some("a".repeat(64)) };
+        assert!(!scan.valid("sqlserver") && scan.valid("mysql"));
     }
 }

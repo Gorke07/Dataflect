@@ -15,6 +15,8 @@ const IMPORT_INSPECT: &str = "native-import-inspect";
 const IMPORT_PREVIEW: &str = "native-import-preview";
 const IMPORT_APPLY: &str = "native-import-apply";
 const DATA_SNAPSHOT: &str = "native-data-snapshot";
+const DATA_SCAN: &str = "native-data-scan";
+const DATA_PROBE: &str = "native-data-probe";
 const EDIT_RESPONSE_BYTES: u64 = 4096;
 const EDIT_BATCH_REVIEW_BYTES: u64 = 32 * 1024;
 const EDIT_TIMEOUT: Duration = Duration::from_secs(32);
@@ -70,8 +72,8 @@ impl Request<'_> {
             || self.schema_name.is_some() != (self.operation == SNAPSHOT)
             || self.native_import.is_some() != import
             || self.native_data_transfer.is_some()
-            || self.native_data_scan.is_some()
-            || self.native_data_probe.is_some()
+            || self.native_data_scan.is_some() != (self.operation == DATA_SCAN)
+            || self.native_data_probe.is_some() != (self.operation == DATA_PROBE)
             || self.native_sql_write.is_some() != sql_write
             || self.native_migration.is_some() != migration
         {
@@ -134,8 +136,8 @@ impl Request<'_> {
                     && self.native_import.as_ref().is_some_and(|payload| payload.valid_for_sqlserver(self.operation))
                     && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
             }
-            // A data comparison reads one table through the read-only connection; scans and probes stay refused.
-            DATA_SNAPSHOT => self.object.is_some_and(|object| object.kind == "table" && relation(object)) && self.browse.is_none(),
+            // A data comparison, a page of its scan or a probe reads one table through the read-only connection.
+            DATA_SNAPSHOT | DATA_SCAN | DATA_PROBE => self.object.is_some_and(|object| object.kind == "table" && relation(object)) && self.browse.is_none(),
             "native-export-csv" | "native-export-jsonl" if self.sql.is_some() => self.object.is_none() && self.browse.is_none() && sql,
             "native-export-csv" | "native-export-jsonl" => {
                 self.object.is_some_and(|object| object.kind == "table" && relation(object))

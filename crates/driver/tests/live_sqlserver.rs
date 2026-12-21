@@ -488,6 +488,9 @@ fn sqlserver_reads_match_the_go_driver() {
         CREATE TABLE dbo.exact (id int PRIMARY KEY, v varchar(10)); INSERT INTO dbo.exact VALUES (1, CONVERT(varchar(10), 0x93FA967B));",
     );
     data_snapshots_read_exact_rows(&server);
+    server.exec("app", "CREATE SCHEMA sc;");
+    server.exec("app", SCAN_FIXTURE);
+    data_scans_and_probes_read_exact_pages(&server);
 }
 
 const MIGRATION_FIXTURE: &str = "
@@ -2314,4 +2317,183 @@ fn data_snapshots_read_exact_rows(server: &Server) {
     ] {
         assert_eq!(data_issue(&data_snapshot(server, "app", "dsa", "t", edit)), "invalid_request");
     }
+}
+
+/// Integer-keyed tables for scans and probes: boundary keys, a 1,500-row table that takes two pages, a composite key of
+/// `tinyint` and `bigint`, and a text key that is refused.
+const SCAN_FIXTURE: &str = "
+CREATE TABLE sc.items (id int NOT NULL PRIMARY KEY, label nvarchar(40) NULL, price decimal(12,4) NULL);
+INSERT INTO sc.items VALUES (-2147483648, N'low', 1.5), (2147483647, NULL, NULL), (0, N'zero', 0);
+CREATE TABLE sc.many (id smallint NOT NULL PRIMARY KEY, v int NULL);
+INSERT INTO sc.many SELECT TOP (1500) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS smallint), 0
+  FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;
+CREATE TABLE sc.tenants (tenant tinyint NOT NULL, id bigint NOT NULL, note varchar(20) NULL, CONSTRAINT sc_tenants_pk PRIMARY KEY (tenant, id));
+INSERT INTO sc.tenants VALUES (0, -9223372036854775808, 'low'), (0, 5, NULL), (255, 6, 'high'), (255, 9223372036854775807, NULL);
+CREATE TABLE sc.keyed_text (code nvarchar(10) NOT NULL PRIMARY KEY, v int NULL);
+INSERT INTO sc.keyed_text VALUES (N'a', 1);
+";
+
+/// One scan request of `schema.name` in `database`, through the app's read-only login.
+fn data_operation(server: &Server, operation: &str, database: &str, schema: &str, name: &str, field: &str, input: serde_json::Value) -> serde_json::Value {
+    let body = request(operation, server.port, &server.ca("ca"), |value| {
+        value["source"]["database"] = database.into();
+        value["object"] = serde_json::json!({"schema": schema, "name": name, "kind": "table"});
+        value[field] = input;
+    });
+    let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &[]).0;
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+    serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))
+}
+
+/// Every page of a scan in key order, as the app reads them: the keys, their revisions, the layout and the shape. Each
+/// continued page must name the same shape and through key, and the scan must end.
+struct Scanned {
+    keys: Vec<serde_json::Value>,
+    revisions: Vec<String>,
+    layout: Option<String>,
+    shape: String,
+    pages: usize,
+}
+
+fn scan_all(server: &Server, database: &str, schema: &str, name: &str, limit: usize) -> Scanned {
+    let mut scanned = Scanned { keys: Vec::new(), revisions: Vec::new(), layout: None, shape: String::new(), pages: 0 };
+    let mut cursor: Option<(serde_json::Value, serde_json::Value)> = None;
+    loop {
+        let input = match &cursor {
+            None => serde_json::json!({"limit": limit}),
+            Some((after, through)) => serde_json::json!({"limit": limit, "after": after, "through": through, "shape": scanned.shape}),
+        };
+        let reply = data_operation(server, "native-data-scan", database, schema, name, "native_data_scan", input)["native_data_scan"].clone();
+        assert!(reply.is_object(), "{reply}");
+        scanned.pages += 1;
+        assert!(scanned.pages < 100, "the scan never ends");
+        if cursor.is_none() {
+            scanned.shape = reply["shape"].as_str().unwrap().to_owned();
+            scanned.layout = reply.get("layout_revision").map(|layout| layout.as_str().unwrap().to_owned());
+        } else {
+            assert_eq!(reply["shape"], scanned.shape, "{reply}");
+            assert!(reply.get("layout_revision").is_none(), "{reply}");
+        }
+        let rows = reply["rows"].as_array().unwrap();
+        assert!(rows.len() <= limit, "{reply}");
+        for row in rows {
+            scanned.keys.push(row["key"].clone());
+            scanned.revisions.push(row["revision"].as_str().unwrap().to_owned());
+        }
+        if !reply["has_more"].as_bool().unwrap() {
+            return scanned;
+        }
+        assert_eq!(rows.len(), limit, "{reply}");
+        cursor = Some((rows.last().unwrap()["key"].clone(), reply["through"].clone()));
+    }
+}
+
+fn data_scans_and_probes_read_exact_pages(server: &Server) {
+    let none = |_: &mut serde_json::Value| {};
+    let snapshot = data_snapshot(server, "app", "sc", "many", none)["native_data_snapshot"].clone();
+    assert_valid_receipt(&snapshot);
+    let whole = data_rows(&snapshot);
+    assert_eq!(whole.len(), 1500, "{snapshot}");
+    // The snapshot orders rows by key digest; the scan orders them by key. Each row is matched by its key digest.
+    let revision_of = |id: i64| -> String {
+        let digest = data_digest("integer", id.to_string().as_bytes());
+        whole.iter().find(|row| row["key"][0] == digest.as_str()).unwrap_or_else(|| panic!("{id}: {snapshot}"))["revision"].as_str().unwrap().to_owned()
+    };
+    // Pages of 1,024 and of 300 rows each take the snapshot's keys and revisions, in key order, with its layout.
+    for limit in [1024, 300] {
+        let scanned = scan_all(server, "app", "sc", "many", limit);
+        assert_eq!(scanned.keys.len(), whole.len(), "limit {limit}");
+        assert_eq!(scanned.pages, whole.len().div_ceil(limit), "limit {limit}");
+        assert_eq!(scanned.layout.as_deref(), snapshot["layout_revision"].as_str(), "limit {limit}");
+        for (index, key) in scanned.keys.iter().enumerate() {
+            let id = index as i64 + 1;
+            assert_eq!(key, &serde_json::json!([id]), "limit {limit} row {index}");
+            assert_eq!(scanned.revisions[index], revision_of(id), "limit {limit} row {id}");
+        }
+    }
+    // Probes read the same revisions, and an absent key has none; the layout proof is the scan's.
+    let layout = snapshot["layout_revision"].as_str().unwrap().to_owned();
+    let probe = |keys: serde_json::Value| -> Vec<serde_json::Value> {
+        let reply =
+            data_operation(server, "native-data-probe", "app", "sc", "many", "native_data_probe", serde_json::json!({"layout_revision": layout, "keys": keys}));
+        reply["native_data_probe"]["revisions"].as_array().unwrap().clone()
+    };
+    let known = |id: i64| serde_json::Value::from(revision_of(id));
+    assert_eq!(probe(serde_json::json!([[5], [1500], [2000], [1]])), [known(5), known(1500), serde_json::Value::Null, known(1)]);
+
+    // A changed row changes its revision only; a deleted row is absent to a probe, and the layout is unchanged.
+    server.exec("app", "UPDATE sc.many SET v = 7 WHERE id = 700; DELETE FROM sc.many WHERE id = 1500;");
+    let changed = scan_all(server, "app", "sc", "many", 1024);
+    assert_eq!(changed.layout.as_deref(), Some(layout.as_str()));
+    assert_eq!(changed.keys.len(), 1499);
+    for (index, revision) in changed.revisions.iter().enumerate() {
+        let id = index as i64 + 1;
+        if id == 700 {
+            assert_ne!(revision, &revision_of(700), "row 700 changed");
+        } else {
+            assert_eq!(revision, &revision_of(id), "row {id} is unchanged");
+        }
+    }
+    assert_eq!(probe(serde_json::json!([[700], [1500]])), [serde_json::Value::from(changed.revisions[699].clone()), serde_json::Value::Null]);
+
+    // Composite keys and boundary values, through pages of one row.
+    let tenants = scan_all(server, "app", "sc", "tenants", 1);
+    assert_eq!(
+        tenants.keys,
+        [
+            serde_json::json!([0, -9223372036854775808i64]),
+            serde_json::json!([0, 5]),
+            serde_json::json!([255, 6]),
+            serde_json::json!([255, 9223372036854775807i64])
+        ]
+    );
+    assert_eq!(tenants.pages, 4);
+    let items = scan_all(server, "app", "sc", "items", 1024);
+    assert_eq!(items.keys, [serde_json::json!([-2147483648]), serde_json::json!([0]), serde_json::json!([2147483647])]);
+    let tenant_probe = data_operation(
+        server,
+        "native-data-probe",
+        "app",
+        "sc",
+        "tenants",
+        "native_data_probe",
+        serde_json::json!({"layout_revision": tenants.layout, "keys": [[255, 6], [0, 6]]}),
+    );
+    let revisions = tenant_probe["native_data_probe"]["revisions"].as_array().unwrap();
+    assert_eq!((revisions[0].is_string(), revisions[1].is_null()), (true, true), "{tenant_probe}");
+    assert_eq!(revisions[0], tenants.revisions[2]);
+
+    // A stale layout or shape is refused, and a change of the table's columns is a new layout.
+    server.exec("app", "ALTER TABLE sc.many ADD extra int NULL;");
+    assert_eq!(
+        data_issue(&data_operation(
+            server,
+            "native-data-probe",
+            "app",
+            "sc",
+            "many",
+            "native_data_probe",
+            serde_json::json!({"layout_revision": layout, "keys": [[5]]})
+        )),
+        "stale"
+    );
+    let continued = serde_json::json!({"limit": 5, "after": [5], "through": [9], "shape": changed.shape});
+    assert_eq!(data_issue(&data_operation(server, "native-data-scan", "app", "sc", "many", "native_data_scan", continued)), "stale");
+    server.exec("app", "ALTER TABLE sc.many DROP COLUMN extra;");
+
+    // Keys the scan refuses, as the snapshot refuses them, and a table of more rows than a snapshot holds, paged.
+    for (schema, name, code) in [
+        ("sc", "keyed_text", "unsupported_key"),
+        ("dbo", "ds_hidden_type_key", "unsupported_key"),
+        ("dbo", "ds_float_key", "unsupported_key"),
+        ("dbo", "keyless", "unsupported_key"),
+        ("dbo", "ds_masked", "target_unavailable"),
+        ("dbo", "ds_long", "limit"),
+    ] {
+        let reply = data_operation(server, "native-data-scan", "app", schema, name, "native_data_scan", serde_json::json!({"limit": 10}));
+        assert_eq!(data_issue(&reply), code, "{schema}.{name}");
+    }
+    let many = data_operation(server, "native-data-scan", "app", "dbo", "ds_many", "native_data_scan", serde_json::json!({"limit": 1024}));
+    assert_eq!(many["native_data_scan"]["rows"].as_array().unwrap().len(), 1024, "{many}");
+    assert_eq!(many["native_data_scan"]["has_more"], true, "{many}");
 }

@@ -286,13 +286,13 @@ impl Request {
                     && (self.operation == "query" || self.sql_cursor.is_none())
             }
             "native-data-scan" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
                     && self.object.is_some()
                     && self.native_data_scan.as_ref().is_some_and(crate::data_scan::ScanInput::decodes)
                     && self.no_other_fields()
             }
             "native-data-probe" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
                     && self.object.is_some()
                     && self.native_data_probe.as_ref().is_some_and(crate::data_scan::ProbeInput::decodes)
                     && self.no_other_fields()
@@ -1154,6 +1154,30 @@ mod tests {
             (sqlserver.clone(), r#","native_data_scan":{"limit":1}"#),
         ] {
             assert!(Request::parse("native-data-snapshot", snapshot(&source, extra).as_bytes()).is_none(), "{source} {extra}");
+        }
+        // A SQL Server scan page and a probe over the same read-only direct connection, each with its own fields only.
+        let digest = "a".repeat(64);
+        let scan = |source: &str, input: &str| format!(r#"{{"operation":"native-data-scan",{source},{table},"native_data_scan":{input}}}"#);
+        let probe = |source: &str, keys: &str| {
+            format!(r#"{{"operation":"native-data-probe",{source},{table},"native_data_probe":{{"layout_revision":"{digest}","keys":{keys}}}}}"#)
+        };
+        assert!(Request::parse("native-data-scan", scan(&sqlserver, r#"{"limit":1024}"#).as_bytes()).is_some());
+        let cursor = format!(r#"{{"limit":5,"after":[1],"through":[9],"shape":"{digest}"}}"#);
+        assert!(Request::parse("native-data-scan", scan(&sqlserver, &cursor).as_bytes()).is_some());
+        assert!(Request::parse("native-data-probe", probe(&sqlserver, "[[1],[2]]").as_bytes()).is_some());
+        // Writable connections, SSH hops, other fields and a cursor without its shape stay with Go.
+        let writable = sqlserver.replace("\"read_only\":true", "\"read_only\":false");
+        let hop = sqlserver.replace("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\"");
+        for body in [
+            scan(&writable, r#"{"limit":1}"#),
+            scan(&hop, r#"{"limit":1}"#),
+            format!(r#"{{"operation":"native-data-scan",{sqlserver},{table},"native_data_scan":{{"limit":1}},"sql":"SELECT 1"}}"#),
+            scan(&sqlserver, r#"{"limit":1,"after":[1]}"#),
+            probe(&writable, "[[1]]"),
+            probe(&hop, "[[1]]"),
+        ] {
+            let operation = if body.contains("native-data-scan") { "native-data-scan" } else { "native-data-probe" };
+            assert!(Request::parse(operation, body.as_bytes()).is_none(), "{body}");
         }
         let postgres_diagnostics = format!(r#"{{"operation":"connection-diagnostics",{SOURCE}}}"#);
         assert!(Request::parse("connection-diagnostics", postgres_diagnostics.as_bytes()).is_none());
