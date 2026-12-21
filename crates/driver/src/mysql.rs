@@ -1445,9 +1445,31 @@ pub(crate) fn grid_cell(value: &Value, column: &Column) -> crate::values::Value 
     }
 }
 
-/// `mysqlBackupVersion`: the first `major.minor.patch` of `text`, when it names MySQL 8.4 or later 8.x or MariaDB
-/// 11.8 or later 11.x as `flavor` says, else "".
+/// The release lines the driver supports: MySQL 8.4 or later 8.x, and the MariaDB long-term lines 10.11, 11.4 and
+/// 11.8 (with any later 11.x, as before). MariaDB's short-term lines (11.0 to 11.3, 11.5 to 11.7) and anything before
+/// 10.11 stay refused: they are out of maintenance and were never run against the driver. The restore also reads
+/// `COLLATION_CHARACTER_SET_APPLICABILITY.FULL_COLLATION_NAME`, which MariaDB added in 10.10.
+fn supported_release(flavor: &str, major: u64, minor: u64) -> bool {
+    match flavor {
+        "mysql" => major == 8 && minor >= 4,
+        "mariadb" => major == 10 && minor == 11 || major == 11 && (minor == 4 || minor >= 8),
+        _ => false,
+    }
+}
+
+/// MariaDB 10.x puts `5.5.5-` before its version in the handshake so that old replication clients accept it, and a
+/// proxy can pass that spelling on as `VERSION()`. The real version follows the prefix.
+fn without_replication_prefix(text: &str) -> &str {
+    match text.strip_prefix("5.5.5-") {
+        Some(rest) if rest.to_lowercase().contains("mariadb") => rest,
+        _ => text,
+    }
+}
+
+/// `mysqlBackupVersion`: the first `major.minor.patch` of `text`, when it names a supported release line of `flavor`
+/// (see [`supported_release`]), else "".
 pub(crate) fn backup_version(text: &str, flavor: &str) -> String {
+    let text = without_replication_prefix(text);
     let bytes = text.as_bytes();
     let digits = |from: usize| bytes[from..].iter().take_while(|byte| byte.is_ascii_digit()).count();
     if text.to_lowercase().contains("mariadb") != (flavor == "mariadb") {
@@ -1474,15 +1496,15 @@ pub(crate) fn backup_version(text: &str, flavor: &str) -> String {
         // `strconv.Atoi` of an out-of-range number gives 0.
         let value = |from: usize, count: usize| text[from..from + count].parse::<u64>().unwrap_or(0);
         let (major_number, minor_number) = (value(start, major), value(dot + 1, minor));
-        let supported = flavor == "mysql" && major_number == 8 && minor_number >= 4 || flavor == "mariadb" && major_number == 11 && minor_number >= 8;
-        return if supported { text[start..second + 1 + patch].to_owned() } else { String::new() };
+        return if supported_release(flavor, major_number, minor_number) { text[start..second + 1 + patch].to_owned() } else { String::new() };
     }
     String::new()
 }
 
 /// `mysqlServerFlavor`: `mysql` for MySQL 8.4 or later 8.x Community, Enterprise or Homebrew builds, `mariadb` for
-/// MariaDB 11.8 or later 11.x, else nothing.
+/// a supported MariaDB line (10.11, 11.4, 11.8 or later 11.x; see [`supported_release`]), else nothing.
 pub(crate) fn server_flavor(version: &str, comment: &str) -> Option<&'static str> {
+    let version = without_replication_prefix(version);
     // `mysqlBackupVersion`: the first `major.minor.patch` in the text.
     let numbers = |text: &str| -> Option<(u64, u64)> {
         let bytes = text.as_bytes();
@@ -1507,9 +1529,9 @@ pub(crate) fn server_flavor(version: &str, comment: &str) -> Option<&'static str
         None
     };
     if version.to_lowercase().contains("mariadb") {
-        return numbers(version).filter(|&(major, minor)| major == 11 && minor >= 8).map(|_| "mariadb");
+        return numbers(version).filter(|&(major, minor)| supported_release("mariadb", major, minor)).map(|_| "mariadb");
     }
-    numbers(version).filter(|&(major, minor)| major == 8 && minor >= 4)?;
+    numbers(version).filter(|&(major, minor)| supported_release("mysql", major, minor))?;
     let comment = comment.to_lowercase();
     (comment.contains("mysql community server") || comment.contains("mysql enterprise server") || comment == "homebrew").then_some("mysql")
 }
@@ -2229,9 +2251,38 @@ mod tests {
         assert_eq!(server_flavor("8.0.40", "MySQL Community Server - GPL"), None);
         assert_eq!(server_flavor("8.4.2-2", "Percona Server (GPL)"), None);
         assert_eq!(server_flavor("11.8.10-MariaDB", "Homebrew"), Some("mariadb"));
-        assert_eq!(server_flavor("5.5.5-11.8.2-MariaDB-log", ""), None);
-        assert_eq!(server_flavor("11.4.5-MariaDB", ""), None);
+        // The long-term MariaDB lines, with or without the replication prefix MariaDB 10.x sends.
+        assert_eq!(server_flavor("5.5.5-11.8.2-MariaDB-log", ""), Some("mariadb"));
+        assert_eq!(server_flavor("11.4.5-MariaDB", ""), Some("mariadb"));
+        assert_eq!(server_flavor("11.4.14-MariaDB", "Homebrew"), Some("mariadb"));
+        assert_eq!(server_flavor("10.11.20-MariaDB", "Homebrew"), Some("mariadb"));
+        assert_eq!(server_flavor("5.5.5-10.11.6-MariaDB-1:10.11.6+maria~ubu2204", "mariadb.org binary distribution"), Some("mariadb"));
+        assert_eq!(server_flavor("12.0.2-MariaDB", ""), None);
+        // Short-term and unmaintained lines stay refused.
+        for version in ["10.6.21-MariaDB", "10.10.7-MariaDB", "11.0.6-MariaDB", "11.3.2-MariaDB", "11.5.2-MariaDB", "11.7.2-MariaDB", "5.5.5-10.6.18-MariaDB"] {
+            assert_eq!(server_flavor(version, ""), None, "{version}");
+        }
+        // The prefix is MariaDB's only: a MySQL 5.5.5 stays a MySQL 5.5.
+        assert_eq!(server_flavor("5.5.5-8.4.3", "MySQL Community Server - GPL"), None);
         assert_eq!(server_flavor("v.8.4.1", "homebrew"), Some("mysql"));
+    }
+
+    #[test]
+    fn backup_versions_name_supported_lines() {
+        // `--version` of the Homebrew clients of each long-term MariaDB line.
+        let tools = [
+            ("mariadb-dump  Ver 10.19 Distrib 10.11.20-MariaDB, for osx10.23 (arm64)", "10.11.20"),
+            ("/opt/homebrew/opt/mariadb@11.4/bin/mariadb-dump from 11.4.14-MariaDB, client 10.19 for osx10.23 (arm64)", "11.4.14"),
+            ("/opt/homebrew/opt/mariadb@11.8/bin/mariadb from 11.8.10-MariaDB, client 15.2 for osx10.23 (arm64)", "11.8.10"),
+            ("mariadb-dump  Ver 10.19 Distrib 10.6.21-MariaDB, for Linux (x86_64)", ""),
+            ("mariadb from 11.7.2-MariaDB, client 15.2 for Linux (x86_64)", ""),
+        ];
+        for (text, release) in tools {
+            assert_eq!(backup_version(text, "mariadb"), release, "{text}");
+            assert_eq!(backup_version(text, "mysql"), "", "{text}");
+        }
+        assert_eq!(backup_version("5.5.5-10.11.20-MariaDB-log", "mariadb"), "10.11.20");
+        assert_eq!(backup_version("mysqldump  Ver 8.4.13 for macos15.7 on arm64 (Homebrew)", "mysql"), "8.4.13");
     }
 
     #[test]

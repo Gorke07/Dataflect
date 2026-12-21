@@ -148,10 +148,12 @@ impl Tools {
 fn tool_directories(flavor: &str) -> Vec<PathBuf> {
     let mut directories = Vec::new();
     if cfg!(target_os = "macos") {
-        let formula = if flavor == "mariadb" { "mariadb@11.8".to_owned() } else { format!("{flavor}@8.4") };
+        // The newest supported MariaDB line first. Each line's client pair was run against servers of all three
+        // lines (the live recovery tests), with the same restore results.
+        let formulas: &[&str] = if flavor == "mariadb" { &["mariadb@11.8", "mariadb@11.4", "mariadb@10.11"] } else { &["mysql@8.4"] };
         for base in ["/opt/homebrew", "/usr/local"] {
             let base = Path::new(base);
-            directories.push(base.join("opt").join(&formula).join("bin"));
+            directories.extend(formulas.iter().map(|formula| base.join("opt").join(formula).join("bin")));
             directories.push(base.join("opt").join(flavor).join("bin"));
             directories.push(base.join("bin"));
         }
@@ -165,7 +167,7 @@ fn tool_directories(flavor: &str) -> Vec<PathBuf> {
     directories.extend(if flavor == "mysql" {
         crate::win::program_files(&["MySQL", "MySQL Server 8.4", "bin"])
     } else {
-        crate::win::program_files(&["MariaDB 11.8", "bin"])
+        ["MariaDB 11.8", "MariaDB 11.4", "MariaDB 10.11"].into_iter().flat_map(|install| crate::win::program_files(&[install, "bin"])).collect::<Vec<_>>()
     });
     directories
 }

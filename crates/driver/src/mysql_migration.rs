@@ -137,8 +137,8 @@ struct Server {
     CaseMode: i64,
 }
 
-/// `nativeMySQLMigrationServer`: MySQL 8.4 or MariaDB 11.8 without Galera, identified by its UUID; a target must be
-/// writable and take InnoDB table locks.
+/// `nativeMySQLMigrationServer`: MySQL 8.4 or MariaDB 10.11, 11.4 or 11.8 without Galera, identified by its UUID; a
+/// target must be writable and take InnoDB table locks.
 async fn server(conn: &mut Conn, target: bool) -> Result<Server, Fail> {
     let row = catalog::row(
         conn,
@@ -166,7 +166,9 @@ async fn server(conn: &mut Conn, target: bool) -> Result<Server, Fail> {
     let id = if flavor == "mysql" && release.starts_with("8.4.") {
         let row = catalog::row(conn, "SELECT @@global.server_uuid", &[]).await?;
         row.first().cloned().flatten().ok_or(Fail::Database(None))?
-    } else if flavor == "mariadb" && release.starts_with("11.8.") {
+    } else if flavor == "mariadb" && ["10.11.", "11.4.", "11.8."].iter().any(|line| release.starts_with(line)) {
+        // Every long-term line has the identity (`server_uid`), the Galera switch and the InnoDB dictionary view
+        // (`INNODB_SYS_TABLES`) this reads, and plans the same `ADD COLUMN` under `LOCK TABLES`.
         let row = catalog::row(conn, "SELECT @@global.server_uid,@@global.wsrep_provider", &[]).await?;
         let (id, provider) = (row.first().cloned().flatten(), row.get(1).cloned().flatten());
         let (Some(id), Some(provider)) = (id, provider) else { return Err(Fail::Database(None)) };

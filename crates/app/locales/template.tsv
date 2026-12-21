@@ -2096,7 +2096,7 @@ Inspect row {}
 Install	
 Install Language Services	
 Install PostgreSQL client tools (pg_dump and pg_restore). Use version 16 or later for system trust, or add the issuer’s CA certificate when using older tools.	
-Install a matching client pair from one installation. MySQL 8.4 uses mysql and mysqldump. MariaDB 11.8 uses mariadb and mariadb-dump.	
+Install a matching client pair from one installation. MySQL 8.4 uses mysql and mysqldump. MariaDB 10.11, 11.4 and 11.8 use mariadb and mariadb-dump.	
 Install and Restart	
 Install from File…	
 Install from Folder…	

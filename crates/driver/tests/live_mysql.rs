@@ -1,6 +1,8 @@
 //! Differential tests against real MySQL and MariaDB servers: disposable instances with TLS from a test CA, started
 //! from the local Homebrew builds (`DATAFLECT_TEST_MYSQL_BIN`, else `mysql@8.4`; `DATAFLECT_TEST_MARIADB_BIN`, else
-//! `mariadb@11.8`). Without them the tests skip with a visible line, unless `DATAFLECT_REQUIRE_TOOLS=1`.
+//! `mariadb@11.8`; the older long-term MariaDB lines from `DATAFLECT_TEST_MARIADB_11_4_BIN`, else `mariadb@11.4`, and
+//! `DATAFLECT_TEST_MARIADB_10_11_BIN`, else `mariadb@10.11`). Without them the tests skip with a visible line, unless
+//! `DATAFLECT_REQUIRE_TOOLS=1`.
 
 mod common;
 
@@ -11,18 +13,27 @@ use std::time::{Duration, Instant};
 
 use common::{Bastion, certificates, checked, client_certificates};
 
-/// Which server a test runs against.
+/// Which server a test runs against: MySQL 8.4, or one of the supported MariaDB long-term lines. `MariaDb` is 11.8,
+/// the line the Go build's replies were recorded on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flavor {
     MySql,
     MariaDb,
+    MariaDb114,
+    MariaDb1011,
 }
 
 impl Flavor {
+    fn mariadb(self) -> bool {
+        self != Self::MySql
+    }
+
     fn bin(self) -> Option<PathBuf> {
         let (variable, default, server) = match self {
             Self::MySql => ("DATAFLECT_TEST_MYSQL_BIN", "/opt/homebrew/opt/mysql@8.4/bin", "mysqld"),
             Self::MariaDb => ("DATAFLECT_TEST_MARIADB_BIN", "/opt/homebrew/opt/mariadb@11.8/bin", "mariadbd"),
+            Self::MariaDb114 => ("DATAFLECT_TEST_MARIADB_11_4_BIN", "/opt/homebrew/opt/mariadb@11.4/bin", "mariadbd"),
+            Self::MariaDb1011 => ("DATAFLECT_TEST_MARIADB_10_11_BIN", "/opt/homebrew/opt/mariadb@10.11/bin", "mariadbd"),
         };
         let bin = std::env::var_os(variable).map_or_else(|| PathBuf::from(default), PathBuf::from);
         if bin.join(server).is_file() {
@@ -69,7 +80,7 @@ impl Server {
                     .arg(format!("--datadir={}", data.display()))
                     .arg(format!("--basedir={}", base.display())),
             ),
-            Flavor::MariaDb => checked(
+            Flavor::MariaDb | Flavor::MariaDb114 | Flavor::MariaDb1011 => checked(
                 Command::new(bin.join("mariadb-install-db"))
                     .env("TZ", common::ZONE)
                     .arg("--no-defaults")
@@ -133,7 +144,7 @@ impl Server {
             .arg(format!("--socket={}", self.dir.path().join("server.sock").display()))
             .args(["-uroot", "--batch", "--skip-column-names"])
             // The MariaDB client asks for TLS even on the socket; a server without it would refuse the setup.
-            .args(if self.flavor == Flavor::MariaDb { &["--skip-ssl"][..] } else { &[] })
+            .args(if self.flavor.mariadb() { &["--skip-ssl"][..] } else { &[] })
             .args(["-e", sql])
             .output()
             .unwrap();
@@ -1418,7 +1429,7 @@ fn session_time_zones_match(flavor: Flavor) {
         };
         let Some(verified) = run("verify-profile", serde_json::json!({})) else { return };
         // MariaDB accepts offsets from -12:59 to +13:00 only, so the login itself fails at the edges.
-        let refused = flavor == Flavor::MariaDb && matches!(zone, "-13:59" | "+14:00");
+        let refused = flavor.mariadb() && matches!(zone, "-13:59" | "+14:00");
         assert_eq!(verified.get("profile_verified").is_some(), !refused, "{zone}: {verified}");
         run("query", serde_json::json!({"sql": "SELECT @@session.time_zone, at, local, UNIX_TIMESTAMP(at) FROM app.stamps ORDER BY id"}));
         run("open-object", serde_json::json!({"object": table}));
@@ -2248,7 +2259,7 @@ fn transfers_match(flavor: Flavor) {
     for review in [true, false] {
         let mixed = compare_transfer(&server, "src", "dst", &[Digest(2), Digest(3), Digest(4)], review, &none);
         // MariaDB cannot fence incoming foreign keys under the write lock, so it refuses deletions.
-        let refused = !review && flavor == Flavor::MariaDb;
+        let refused = !review && flavor.mariadb();
         assert_eq!(code(&mixed), if refused { "delete_verification" } else { "" }, "{mixed}");
         let written = compare_transfer(&server, "src", "dst", &[Signed(2), Signed(3)], review, &none);
         // Go's MariaDB apply finds a changed postimage here too; the drivers agree on that and on the rows left.
@@ -2266,7 +2277,7 @@ fn transfers_match(flavor: Flavor) {
                 vec![Digest(4)],
                 if review {
                     ""
-                } else if flavor == Flavor::MariaDb {
+                } else if flavor.mariadb() {
                     "delete_verification"
                 } else {
                     "delete_dependencies"
@@ -2613,6 +2624,9 @@ fn rewrite_mysql_archive(archive: &[u8], manifest: &dyn Fn(&mut serde_json::Valu
 fn mysql_recovery_matches(flavor: Flavor) {
     let Some(server) = Server::start(flavor) else { return };
     let fence = if flavor == Flavor::MySql { "BACKUP_ADMIN" } else { "RELOAD" };
+    // A bare `DEFAULT CHARSET=utf8mb4` takes utf8mb4_uca1400_ai_ci on 11.8 and utf8mb4_general_ci on 10.11 and 11.4;
+    // naming 11.8's collation keeps the archive byte for byte the one the Go build made on 11.8.
+    let big_collation = if matches!(flavor, Flavor::MariaDb114 | Flavor::MariaDb1011) { " COLLATE=utf8mb4_uca1400_ai_ci" } else { "" };
     server.sql(&format!(
         "CREATE DATABASE recsrc DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
          CREATE TABLE recsrc.parent (id int PRIMARY KEY, name varchar(20) NOT NULL, UNIQUE KEY name (name));
@@ -2622,7 +2636,7 @@ fn mysql_recovery_matches(flavor: Flavor) {
            CONSTRAINT positive CHECK ((amount >= 0))) ENGINE=InnoDB;
          INSERT INTO recsrc.parent VALUES (1,'one'),(2,'two');
          INSERT INTO recsrc.child (parent_id,note,data,amount) VALUES (1,'it''s;fine',0x00FF10,1.50),(2,NULL,NULL,0),(NULL,'\\\\n','',3);
-         CREATE TABLE recsrc.big (id int PRIMARY KEY, label varchar(200) NOT NULL, payload mediumblob) DEFAULT CHARSET=utf8mb4;
+         CREATE TABLE recsrc.big (id int PRIMARY KEY, label varchar(200) NOT NULL, payload mediumblob) DEFAULT CHARSET=utf8mb4{big_collation};
          INSERT INTO recsrc.big SELECT n, CONCAT('şğü «', n, '» ', REPEAT('é', n % 50)), UNHEX(REPEAT(SHA2(n, 256), 1 + n % 4))
            FROM (SELECT a.d + 10*b.d + 100*c.d + 1000*e.d + 10000*f.d AS n FROM
              (SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) a,
@@ -2846,4 +2860,96 @@ fn mysql_classified_writes_match_the_go_driver() {
 fn mariadb_classified_writes_match_the_go_driver() {
     let _replies = common::replies();
     classified_writes_match(Flavor::MariaDb);
+}
+
+/// The MariaDB 10.11 and 11.4 runs of each MariaDB check. Each must give the replies the Go build gave on 11.8 (the
+/// named recording), except where it has a recording of its own because that line answers otherwise.
+macro_rules! older_mariadb_lines {
+    ($($check:ident, $recorded:literal => $lts_10_11:ident, $lts_11_4:ident;)*) => {$(
+        #[test]
+        fn $lts_10_11() {
+            let _replies = common::replies_like($recorded);
+            $check(Flavor::MariaDb1011);
+        }
+
+        #[test]
+        fn $lts_11_4() {
+            let _replies = common::replies_like($recorded);
+            $check(Flavor::MariaDb114);
+        }
+    )*};
+}
+
+older_mariadb_lines! {
+    profile_verification_matches, "mariadb_profile_verification_matches_the_go_driver" => mariadb_10_11_profile_verification, mariadb_11_4_profile_verification;
+    query_previews_match, "mariadb_query_previews_match_the_go_driver" => mariadb_10_11_query_previews, mariadb_11_4_query_previews;
+    object_catalog_matches, "mariadb_object_catalog_matches_the_go_driver" => mariadb_10_11_object_catalog, mariadb_11_4_object_catalog;
+    open_object_matches, "mariadb_open_object_matches_the_go_driver" => mariadb_10_11_open_object, mariadb_11_4_open_object;
+    session_activity_matches, "mariadb_session_activity_matches_the_go_driver" => mariadb_10_11_session_activity, mariadb_11_4_session_activity;
+    query_scripts_match, "mariadb_query_scripts_match_the_go_driver" => mariadb_10_11_query_scripts, mariadb_11_4_query_scripts;
+    relation_structures_match, "mariadb_relation_structures_match_the_go_driver" => mariadb_10_11_relation_structures, mariadb_11_4_relation_structures;
+    schema_names_match, "mariadb_schema_names_match_the_go_driver" => mariadb_10_11_schema_names, mariadb_11_4_schema_names;
+    relationships_match, "mariadb_relationships_match_the_go_driver" => mariadb_10_11_relationships, mariadb_11_4_relationships;
+    schema_snapshots_match, "mariadb_schema_snapshots_match_the_go_driver" => mariadb_10_11_schema_snapshots, mariadb_11_4_schema_snapshots;
+    data_snapshots_match, "mariadb_data_snapshots_match_the_go_driver" => mariadb_10_11_data_snapshots, mariadb_11_4_data_snapshots;
+    data_scans_match, "mariadb_data_scans_match_the_go_driver" => mariadb_10_11_data_scans, mariadb_11_4_data_scans;
+    exports_match, "mariadb_exports_match_the_go_driver" => mariadb_10_11_exports, mariadb_11_4_exports;
+    session_time_zones_match, "mariadb_session_time_zones_match_the_go_driver" => mariadb_10_11_session_time_zones, mariadb_11_4_session_time_zones;
+    ssh_bastions_match, "mariadb_ssh_bastions_match_the_go_driver" => mariadb_10_11_ssh_bastions, mariadb_11_4_ssh_bastions;
+    native_edits_match, "mariadb_native_edits_match_the_go_driver" => mariadb_10_11_native_edits, mariadb_11_4_native_edits;
+    sql_writes_match, "mariadb_sql_writes_match_the_go_driver" => mariadb_10_11_sql_writes, mariadb_11_4_sql_writes;
+    imports_match, "mariadb_imports_match_the_go_driver" => mariadb_10_11_imports, mariadb_11_4_imports;
+    transfers_match, "mariadb_transfers_match_the_go_driver" => mariadb_10_11_transfers, mariadb_11_4_transfers;
+    migrations_match, "mariadb_migrations_match_the_go_driver" => mariadb_10_11_migrations, mariadb_11_4_migrations;
+    mysql_recovery_matches, "mariadb_recovery_matches_the_go_driver" => mariadb_10_11_recovery, mariadb_11_4_recovery;
+    classified_writes_match, "mariadb_classified_writes_match_the_go_driver" => mariadb_10_11_classified_writes, mariadb_11_4_classified_writes;
+}
+
+/// `verify-profile` through the Rust driver alone, for the checks no recording covers.
+fn rust_verify(source: &serde_json::Value) -> serde_json::Value {
+    let request = serde_json::json!({"operation": "verify-profile", "source": source}).to_string();
+    let outcome = common::run(&common::rust_driver(), &["--native-protocol=32", "verify-profile"], request.as_bytes(), true);
+    reply(&outcome.stdout)
+}
+
+/// On the older long-term lines, the cases the shared recordings do not cover: the server reports its own version (no
+/// `5.5.5-` replication prefix reaches `VERSION()`), the logins MariaDB offers work over verified TLS (ed25519 and
+/// mysql_native_password; MariaDB has no caching_sha2_password), the server-side preview limit applies, and a server
+/// without TLS, which is 10.11's default, is refused before the login.
+#[test]
+fn older_mariadb_lines_log_in_only_over_verified_tls() {
+    for (flavor, line) in [(Flavor::MariaDb1011, "10.11."), (Flavor::MariaDb114, "11.4.")] {
+        let Some(server) = Server::start(flavor) else { continue };
+        let version = server.sql("SELECT VERSION()");
+        assert!(version.starts_with(line) && version.contains("MariaDB"), "{flavor:?}: {version}");
+        server.sql("INSTALL SONAME 'auth_ed25519'");
+        server.sql("CREATE USER 'ed'@'%' IDENTIFIED VIA ed25519 USING PASSWORD('secret')");
+        server.sql("CREATE USER 'native'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('secret')");
+        server.sql("GRANT ALL ON app.* TO 'ed'@'%'; GRANT ALL ON app.* TO 'native'@'%'");
+        for (user, password, verified) in
+            [("ed", "secret", true), ("ed", "wrong", false), ("native", "secret", true), ("native", "wrong", false), ("app", "secret", true)]
+        {
+            let mut source = server.source();
+            source["user"] = user.into();
+            source["password"] = password.into();
+            let answer = rust_verify(&source);
+            let expected = if verified {
+                serde_json::json!({"profile_verified": true})
+            } else {
+                serde_json::json!({"native_read_issue": {"code": "authentication_failed"}})
+            };
+            assert_eq!(answer, expected, "{flavor:?} {user} {password}");
+        }
+        // A preview past its budget is stopped by the server's own limit (`max_statement_time`).
+        let mut request = serde_json::json!({"operation": "query", "source": server.source()});
+        request["sql"] =
+            "SELECT COUNT(*) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c, information_schema.columns d"
+                .into();
+        let outcome = common::run(&common::rust_driver(), &["--native-protocol=32", "query"], request.to_string().as_bytes(), true);
+        assert_eq!(reply(&outcome.stdout), serde_json::json!({"native_read_issue": {"code": "timeout"}}), "{flavor:?}");
+        // The same line started without TLS: refused before the password is sent.
+        drop(server);
+        let Some(plain) = Server::start_with(flavor, false) else { continue };
+        assert_eq!(rust_verify(&plain.source()), serde_json::json!({"native_read_issue": {"code": "tls_failed"}}), "{flavor:?}");
+    }
 }

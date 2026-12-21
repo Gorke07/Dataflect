@@ -192,6 +192,8 @@ struct Replies {
 
 thread_local! {
     static REPLIES: std::cell::RefCell<Option<Replies>> = const { std::cell::RefCell::new(None) };
+    /// The test whose recording this test reads when it has none of its own: see [`replies_like`].
+    static LIKE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Held by every test that may compare with the reference: when the test ends, every recorded reply must have been
@@ -203,8 +205,17 @@ pub fn replies() -> RepliesRead {
     RepliesRead(())
 }
 
+/// [`replies`] for a test that runs another test's cases on another server version, such as an older MariaDB line:
+/// it must give the replies recorded for `test` (the Go build's), unless it has a recording of its own, which is
+/// made only where that version answers otherwise (`DATAFLECT_GOLDEN=update`, read in the diff against `test`'s).
+pub fn replies_like(test: &str) -> RepliesRead {
+    LIKE.with(|cell| *cell.borrow_mut() = Some(test.to_owned()));
+    RepliesRead(())
+}
+
 impl Drop for RepliesRead {
     fn drop(&mut self) {
+        LIKE.with(|cell| cell.borrow_mut().take());
         let Some(replies) = REPLIES.with(|cell| cell.borrow_mut().take()) else { return };
         if !replies.recording && replies.next != replies.replies.len() && !std::thread::panicking() {
             panic!("{}: the test read {} of {} recorded Go replies", replies.file.display(), replies.next, replies.replies.len());
@@ -217,7 +228,11 @@ fn golden_file() -> PathBuf {
     let test = thread.name().filter(|name| *name != "main").expect("recorded Go replies need each test on its own named thread");
     let file = test.rsplit("::").next().unwrap_or(test);
     let root = std::env::var_os("DATAFLECT_GOLDEN_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden"));
-    root.join(env!("CARGO_CRATE_NAME")).join(format!("{file}.json"))
+    let own = root.join(env!("CARGO_CRATE_NAME")).join(format!("{file}.json"));
+    match LIKE.with(|cell| cell.borrow().clone()) {
+        Some(like) if !recording() && !own.exists() => root.join(env!("CARGO_CRATE_NAME")).join(format!("{like}.json")),
+        _ => own,
+    }
 }
 
 fn recording() -> bool {

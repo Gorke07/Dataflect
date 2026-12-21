@@ -177,9 +177,9 @@ pub(super) fn recovery_tools_guidance(engine: Engine) -> &'static str {
         Engine::Postgres => t(
             "Install PostgreSQL client tools (pg_dump and pg_restore). Use version 16 or later for system trust, or add the issuer’s CA certificate when using older tools.",
         ),
-        Engine::Mysql => {
-            t("Install a matching client pair from one installation. MySQL 8.4 uses mysql and mysqldump. MariaDB 11.8 uses mariadb and mariadb-dump.")
-        }
+        Engine::Mysql => t(
+            "Install a matching client pair from one installation. MySQL 8.4 uses mysql and mysqldump. MariaDB 10.11, 11.4 and 11.8 use mariadb and mariadb-dump.",
+        ),
         Engine::SqlServer => t("Read-only"),
     }
 }
