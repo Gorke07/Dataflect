@@ -441,10 +441,132 @@ fn sqlserver_reads_match_the_go_driver() {
     edit_refusals_match(&server);
     #[cfg(feature = "test-machine-policy")]
     edits_apply(&server);
+    // CREATE SCHEMA must be alone in its batch.
+    server.exec("app", "CREATE SCHEMA snap;");
+    server.exec("app", SNAPSHOT_FIXTURE);
+    server.exec("app", "CREATE VIEW snap.v AS SELECT id, code FROM snap.parent;");
+    server.exec("app", "CREATE TRIGGER snap.parent_audit ON snap.parent AFTER UPDATE AS SET NOCOUNT ON;");
+    schema_snapshots_describe_the_schema(&server);
     server.exec("app", SQL_WRITE_FIXTURE);
     sql_writes_need_the_machine_policy(&server);
     #[cfg(feature = "test-machine-policy")]
     sql_writes_apply(&server);
+}
+
+const SNAPSHOT_FIXTURE: &str = "
+SET QUOTED_IDENTIFIER ON;
+CREATE TABLE snap.parent (id int IDENTITY(5,2) NOT NULL, code nvarchar(10) NOT NULL, price decimal(9,2) NULL CONSTRAINT parent_price DEFAULT 0,
+  total AS price * 2 PERSISTED, note varchar(max) NULL, CONSTRAINT parent_pk PRIMARY KEY (id), CONSTRAINT parent_code UNIQUE (code),
+  CONSTRAINT parent_positive CHECK (price >= 0));
+CREATE INDEX parent_price_ix ON snap.parent (price) INCLUDE (note) WHERE price IS NOT NULL;
+CREATE TABLE snap.child (pid int NOT NULL, seq int NOT NULL, label nchar(3) NULL, CONSTRAINT child_pk PRIMARY KEY (seq, pid),
+  CONSTRAINT child_parent FOREIGN KEY (pid) REFERENCES snap.parent (id) ON DELETE CASCADE);
+GRANT SELECT ON SCHEMA::snap TO app;
+";
+
+/// A snapshot as the app's login takes it.
+fn snapshot(server: &Server, schema: &str) -> serde_json::Value {
+    let body = request("native-schema-snapshot", server.port, &server.ca("ca"), |value| value["schema_name"] = schema.into());
+    let outcome = run_timed(&rust_driver(), &["--native-protocol=32", "native-schema-snapshot"], &body, true, None, &[]).0;
+    assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+    serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))
+}
+
+fn schema_snapshots_describe_the_schema(server: &Server) {
+    let reply = snapshot(server, "snap");
+    let snap = &reply["snapshot"];
+    assert_eq!((&snap["engine"], &snap["schema_name"], &snap["scope_complete"]), (&"sqlserver".into(), &"snap".into(), &true.into()), "{reply}");
+    assert!(snap["namespaces"].as_array().unwrap().iter().any(|name| name == "snap"), "{reply}");
+    let table = |name: &str| {
+        snap["tables"].as_array().unwrap().iter().find(|table| table["object"]["name"] == name).cloned().unwrap_or_else(|| panic!("{name}: {reply}"))
+    };
+    let names: Vec<_> = snap["tables"].as_array().unwrap().iter().map(|table| table["object"]["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(names, ["child", "parent", "v"]);
+
+    let parent = table("parent");
+    let columns: Vec<_> = parent["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| {
+            (column["name"].as_str().unwrap(), column["type"].as_str().unwrap(), column["nullable"].as_bool().unwrap(), column["primary_key"].as_i64().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("id", "int", false, 1),
+            ("code", "nvarchar(10)", false, 0),
+            ("price", "decimal(9,2)", true, 0),
+            ("total", "decimal(11,2)", true, 0),
+            ("note", "varchar(max)", true, 0)
+        ]
+    );
+    assert_eq!(parent["columns"][0]["options"], "[\"IDENTITY(5,2)\",\"\",\"\"]");
+    assert_eq!(parent["columns"][2]["default"], "((0))");
+    assert_eq!(parent["columns"][3]["options"], "[\"PERSISTED\",\"([price]*(2))\",\"\"]");
+    assert!(parent["limitations"].is_null(), "{parent}");
+    let facets: Vec<_> = parent["facets"].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(
+        facets,
+        [
+            "constraint parent_positive",
+            "constraint parent_price",
+            "index parent_code",
+            "index parent_pk",
+            "index parent_price_ix",
+            "object definition",
+            "trigger parent_audit"
+        ]
+    );
+    assert!(parent["facets"].as_object().unwrap().values().all(|digest| digest.as_str().unwrap().len() == 64), "{parent}");
+
+    let child = table("child");
+    let keys: Vec<_> = child["columns"].as_array().unwrap().iter().map(|column| column["primary_key"].as_i64().unwrap()).collect();
+    assert_eq!(keys, [2, 1, 0]);
+    assert_eq!(
+        child["foreign_keys"],
+        serde_json::json!([{"name": "child_parent", "target_schema": "snap", "target_name": "parent", "columns": [{"from": "pid", "to": "id"}], "on_update": "NO ACTION", "on_delete": "CASCADE", "match": "NONE"}])
+    );
+    assert_eq!(table("v")["object"]["kind"], "view");
+    assert_eq!(table("v")["columns"].as_array().unwrap().len(), 2);
+
+    // Each definition change changes its facet and nothing else.
+    let facet = |reply: &serde_json::Value, table: &str, name: &str| -> String {
+        reply["snapshot"]["tables"].as_array().unwrap().iter().find(|item| item["object"]["name"] == table).unwrap()["facets"][name]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for (change, table, name) in [
+        (
+            "DROP INDEX parent_price_ix ON snap.parent; CREATE INDEX parent_price_ix ON snap.parent (price DESC) INCLUDE (note) WHERE price IS NOT NULL;",
+            "parent",
+            "index parent_price_ix",
+        ),
+        ("ALTER VIEW snap.v AS SELECT id, code FROM snap.parent WHERE id > 0;", "v", "object definition"),
+        ("DISABLE TRIGGER snap.parent_audit ON snap.parent;", "parent", "trigger parent_audit"),
+        ("ALTER TABLE snap.parent NOCHECK CONSTRAINT parent_positive;", "parent", "constraint parent_positive"),
+        ("ALTER TABLE snap.parent SET (LOCK_ESCALATION = DISABLE);", "parent", "object definition"),
+    ] {
+        let before = snapshot(server, "snap");
+        // A filtered index needs QUOTED_IDENTIFIER; ALTER VIEW must start its batch.
+        let batch = if change.starts_with("ALTER VIEW") { change.to_owned() } else { format!("SET QUOTED_IDENTIFIER ON; {change}") };
+        server.exec("app", &batch);
+        let after = snapshot(server, "snap");
+        assert_ne!(facet(&before, table, name), facet(&after, table, name), "{change}");
+        let mut unchanged = after.clone();
+        let mut previous = before.clone();
+        for reply in [&mut unchanged, &mut previous] {
+            let target = reply["snapshot"]["tables"].as_array_mut().unwrap().iter_mut().find(|item| item["object"]["name"] == table).unwrap();
+            target["facets"].as_object_mut().unwrap().remove(name);
+        }
+        assert_eq!(unchanged, previous, "{change}");
+    }
+
+    // A schema the login cannot read is refused.
+    let missing = snapshot(server, "nosuch");
+    assert!(missing.get("snapshot").is_none() && missing["error"].is_string(), "{missing}");
 }
 
 const SQL_WRITE_FIXTURE: &str = "

@@ -769,6 +769,12 @@ impl Conn {
                         self.discard().await;
                         return Err(Error::Server(errors.last().cloned().unwrap_or(ServerError { number: 0, class: 0, message: String::new() })));
                     }
+                    // A parameterized statement runs in `sp_executesql`: its errors arrive before the DONEPROC that ends
+                    // the call, and a reply that drops them would read as an empty result.
+                    if token == 0xFE && !errors.is_empty() {
+                        self.discard().await;
+                        return Err(Error::Server(errors.last().cloned().unwrap_or(ServerError { number: 0, class: 0, message: String::new() })));
+                    }
                     if token == 0xFF && !errors.is_empty() {
                         // An error inside a procedure is reported when its DONEPROC or the final DONE arrives.
                         self.errors = errors;

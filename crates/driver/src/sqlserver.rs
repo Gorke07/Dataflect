@@ -32,6 +32,7 @@ pub(crate) fn valid_source(source: &Source) -> bool {
 fn budget(operation: &str) -> Duration {
     match operation {
         "sql-catalog" => Duration::from_secs(2),
+        "native-schema-snapshot" => Duration::from_secs(30),
         "native-export-csv" | "native-export-jsonl" => Duration::from_secs(90),
         _ => Duration::from_secs(12),
     }
@@ -136,7 +137,11 @@ async fn first_row(conn: &mut Conn, sql: &str) -> Result<Option<Vec<tds::Value>>
 }
 
 /// Runs `work` on a verified session within the operation's budget, with SIGTERM cancelling it.
-async fn with_session<T>(source: &Source, operation: &str, work: impl AsyncFnOnce(&mut Session, Duration) -> Result<T, Failure>) -> Result<T, Issue> {
+pub(crate) async fn with_session<T>(
+    source: &Source,
+    operation: &str,
+    work: impl AsyncFnOnce(&mut Session, Duration) -> Result<T, Failure>,
+) -> Result<T, Issue> {
     let started = Instant::now();
     let deadline = started + budget(operation);
     let mut limits = crate::postgres::Limits::new(deadline, true);
@@ -212,7 +217,7 @@ fn diagnostic(label: &str, text: &str) -> Vec<crate::values::Value> {
 // ---------------------------------------------------------------------------------------------------------------
 // Catalog reads (`sqlserver_catalog.go`).
 
-const RELATION_JOIN: &str = " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
+pub(crate) const RELATION_JOIN: &str = " FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
 const LOCAL_TABLE_JOIN: &str = "FROM sys.tables AS o JOIN sys.schemas AS s ON s.schema_id=o.schema_id";
 pub(crate) const USER_RELATIONS: &str = " WHERE o.type IN ('U','V') AND o.is_ms_shipped=0
 	AND s.name NOT IN (N'sys',N'INFORMATION_SCHEMA')";
@@ -223,7 +228,7 @@ const ORDINARY_TABLE: &str = " AND DB_ID()>4 AND o.is_external=0 AND o.is_fileta
 pub(crate) const PROJECTABLE_TYPES: [u8; 28] =
     [34, 35, 36, 40, 41, 42, 43, 48, 52, 56, 58, 59, 60, 61, 62, 99, 104, 106, 108, 122, 127, 165, 167, 173, 175, 189, 231, 239];
 
-fn readable_relation() -> String {
+pub(crate) fn readable_relation() -> String {
     format!(
         " AND EXISTS (
 	SELECT 1 FROM sys.columns AS c WHERE c.object_id=o.object_id AND c.is_hidden=0
@@ -247,7 +252,7 @@ pub(crate) fn valid_identifier(name: &str) -> bool {
 
 /// A value scanned into a Go string (`convertAssign`): text as it is, integers in decimal, booleans as words. NULL
 /// and other values cannot be.
-fn scan_text(value: tds::Value) -> Result<String, Failure> {
+pub(crate) fn scan_text(value: tds::Value) -> Result<String, Failure> {
     match value {
         tds::Value::Text(text) => Ok(text),
         tds::Value::Chars(bytes) | tds::Value::Bytes(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
@@ -259,7 +264,7 @@ fn scan_text(value: tds::Value) -> Result<String, Failure> {
 }
 
 /// Up to `limit` rows of a statement's first result, and whether there were more.
-async fn rows(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_>)], limit: usize) -> Result<(Vec<Vec<tds::Value>>, bool), Failure> {
+pub(crate) async fn rows(conn: &mut Conn, sql: &str, arguments: &[(&str, tds::Param<'_>)], limit: usize) -> Result<(Vec<Vec<tds::Value>>, bool), Failure> {
     conn.query(sql, arguments).await?;
     let mut found = Vec::new();
     let mut columns = false;
@@ -845,14 +850,14 @@ async fn read_showplan(conn: &mut Conn, batch: &str) -> Result<crate::postgres::
 // ---------------------------------------------------------------------------------------------------------------
 // Relation structure (`sqlServerStructure`) and relationships (`sqlServerRelationships`).
 
-fn int(value: &tds::Value) -> Result<i64, Failure> {
+pub(crate) fn int(value: &tds::Value) -> Result<i64, Failure> {
     match value {
         tds::Value::Int(number) => Ok(*number),
         _ => Err(Issue::Failed.into()),
     }
 }
 
-fn flag(value: &tds::Value) -> Result<bool, Failure> {
+pub(crate) fn flag(value: &tds::Value) -> Result<bool, Failure> {
     match value {
         tds::Value::Bool(flag) => Ok(*flag),
         tds::Value::Int(number @ (0 | 1)) => Ok(*number == 1),
@@ -861,7 +866,7 @@ fn flag(value: &tds::Value) -> Result<bool, Failure> {
 }
 
 /// A NULL as `None`, as `sql.NullString` scans it.
-fn nullable_text(value: &tds::Value) -> Result<Option<String>, Failure> {
+pub(crate) fn nullable_text(value: &tds::Value) -> Result<Option<String>, Failure> {
     match value {
         tds::Value::Null => Ok(None),
         other => scan_text(other.clone()).map(Some),
@@ -1284,7 +1289,7 @@ ORDER BY f.object_id,k.constraint_column_id",
     )
 }
 
-fn relationship_action(action: i64) -> &'static str {
+pub(crate) fn relationship_action(action: i64) -> &'static str {
     match action {
         0 => "NO ACTION",
         1 => "CASCADE",

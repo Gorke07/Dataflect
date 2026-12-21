@@ -267,7 +267,7 @@ impl Request {
             "objects" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
             "native-schema-names" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
             "native-schema-snapshot" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
                     && self.sql.is_none()
                     && self.object.is_none()
                     && self.browse.is_none()
@@ -861,6 +861,13 @@ pub async fn run(request: &Request) -> Reply {
             Ok(names) => Reply { schema_names: Some(names), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),
         },
+        "native-schema-snapshot" if request.source.engine == "sqlserver" => {
+            match crate::sqlserver_schema::schema_snapshot(&request.source, request.schema_name.as_deref().unwrap_or_default()).await {
+                Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
+                Err(crate::sqlserver_schema::SnapshotError::Issue(issue)) => Reply::read_issue(issue),
+                Err(crate::sqlserver_schema::SnapshotError::Schema(error)) => Reply::schema_error(&error, &request.source.password),
+            }
+        }
         "native-schema-snapshot" => match crate::schema::schema_snapshot(&request.source, request.schema_name.as_deref().unwrap_or_default()).await {
             Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
             Err(error) => Reply::schema_error(&error, &request.source.password),
