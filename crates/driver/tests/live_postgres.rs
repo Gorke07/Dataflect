@@ -521,6 +521,29 @@ fn rust_only(cluster: &Cluster, user: &str, database: &str, operation: &str, fie
     serde_json::from_str(reply).unwrap()
 }
 
+/// A PostgreSQL server named as CockroachDB is refused at login, before any CockroachDB catalog SQL runs against it.
+#[test]
+fn a_postgres_server_named_as_cockroachdb_is_refused() {
+    let Some(cluster) = Cluster::start() else { return };
+    for (operation, fields) in [
+        ("verify-profile", serde_json::json!({})),
+        ("objects", serde_json::json!({})),
+        ("sql-catalog", serde_json::json!({})),
+        ("query", serde_json::json!({"sql": "SELECT 1"})),
+    ] {
+        let mut request = serde_json::json!({"operation": operation, "source": {
+            "engine": "cockroach", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+            "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        }});
+        for (key, value) in fields.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let request = request.to_string();
+        let outcome = common::run(&common::rust_driver(), &["--native-protocol=32", operation], request.as_bytes(), true);
+        assert_eq!(outcome.stdout, format!("{}{{\"native_read_issue\":{{\"code\":\"engine_mismatch\"}}}}\n", common::BANNER), "{operation}");
+    }
+}
+
 fn names(reply: &serde_json::Value) -> Vec<String> {
     reply["objects"].as_array().map_or_else(Vec::new, |objects| {
         objects

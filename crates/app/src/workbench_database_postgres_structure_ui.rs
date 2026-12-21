@@ -139,7 +139,7 @@ pub(super) fn render(
 
 pub(in super::super) fn column_identity_label(engine: Engine) -> &'static str {
     match engine {
-        Engine::Postgres | Engine::SqlServer => t("Identity"),
+        Engine::Postgres | Engine::SqlServer | Engine::Cockroach => t("Identity"),
         Engine::Mysql => "AUTO_INCREMENT",
     }
 }
@@ -161,6 +161,10 @@ fn columns(engine: Engine, snapshot: &driver::RelationStructure, p: &Palette) ->
             }
             if column.generated {
                 attributes.push(t("Generated").into());
+            }
+            // CockroachDB's hidden columns, such as `rowid`, are not in the data grid; say why.
+            if column.hidden {
+                attributes.push(t("Hidden").into());
             }
             let default = column.default.as_ref().map(|value| format!("{} {}", column_expression_label(column.generated), metadata_sql(value)));
             record(format!("postgres-structure-column-{index}"), display_text(&column.name), attributes.join(" · "), default, p)

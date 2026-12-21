@@ -284,6 +284,7 @@ fn dialect(engine: Engine) -> Option<database::SqlDialect> {
         Engine::Postgres => Some(database::SqlDialect::Postgres),
         Engine::Mysql => Some(database::SqlDialect::Mysql),
         Engine::SqlServer => Some(database::SqlDialect::SqlServer),
+        Engine::Cockroach => Some(database::SqlDialect::Postgres),
     }
 }
 

@@ -217,6 +217,7 @@ pub(crate) async fn connect_with_peer(source: &Source, statement_timeout: Durati
         let stream = tokio::net::TcpStream::connect((source.host.as_str(), source.port)).await.map_err(|_| Issue::ConnectionFailed)?;
         let peer = stream.peer_addr().map_err(|_| Issue::ConnectionFailed)?;
         let (client, connection) = config.connect_raw(stream, tls.clone()).await.map_err(|error| issue(&error, Phase::Connect))?;
+        crate::cockroach::check_server(source, connection.parameter(crate::cockroach::VERSION_PARAMETER))?;
         Ok::<_, Issue>((client, connection, peer))
     };
     let (client, connection, peer) = tokio::time::timeout(CONNECT_TIMEOUT, connected).await.map_err(|_| Issue::Timeout)??;
@@ -231,6 +232,8 @@ pub(crate) async fn connect_with_peer(source: &Source, statement_timeout: Durati
     Ok((Session { client, connection, tls, bastion: None }, peer.ip().to_canonical()))
 }
 
+/// Every session checks, from the parameters the server sent at login, that it reached the engine the connection
+/// names ([`crate::cockroach::check_server`]) before any statement runs; a mismatch drops the connection unused.
 async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
     let Settings { tls, bastion } = settings(source)?;
     let config = config(source, statement_timeout(budget));
@@ -246,6 +249,7 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
                 // or the forwarding (`sshDatabaseConnector.Connect`).
                 if state.failed_before_database() { Issue::Ssh(state.failure()) } else { issue(&error, Phase::Connect) }
             })?;
+            crate::cockroach::check_server(source, connection.parameter(crate::cockroach::VERSION_PARAMETER))?;
             (
                 client,
                 tokio::spawn(async move {
@@ -258,6 +262,7 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
                 .await
                 .map_err(|_| Issue::Timeout)?
                 .map_err(|error| issue(&error, Phase::Connect))?;
+            crate::cockroach::check_server(source, connection.parameter(crate::cockroach::VERSION_PARAMETER))?;
             (
                 client,
                 tokio::spawn(async move {

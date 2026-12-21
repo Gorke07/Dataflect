@@ -23,9 +23,9 @@ const TERM_LIMIT: usize = 256;
 /// The longest column name a browse request may name (`sqlIdentifierLimit`).
 const IDENTIFIER_LIMIT: usize = 512;
 
-/// The object list as a relation (`objectListSource`).
-fn object_list_source() -> &'static str {
-    crate::catalog_sql::OBJECT_LIST_SOURCE
+/// The object list as a relation (`objectListSource`), for PostgreSQL or CockroachDB.
+fn object_list_source(cockroach: bool) -> std::borrow::Cow<'static, str> {
+    if cockroach { crate::cockroach::object_list_source().into() } else { crate::catalog_sql::OBJECT_LIST_SOURCE.into() }
 }
 
 /// Relations TimescaleDB keeps for itself, left out of the object list and search when the extension is installed:
@@ -46,10 +46,18 @@ pub(crate) const TIMESCALE_CHUNK: &str = "NOT EXISTS (SELECT 1 FROM _timescaledb
 		AND pg_catalog.starts_with(c.relname::text,(pg_catalog.to_jsonb(h)->>'associated_table_prefix')||'_')
 		AND c.relname::text ~ '_chunk(_compressed)?$')";
 
-/// The object list as a relation, without TimescaleDB's own relations when the extension is in the database.
-pub(crate) async fn listed_source(client: &tokio_postgres::Client) -> Result<std::borrow::Cow<'static, str>, Issue> {
+/// The object list as a relation, without TimescaleDB's own relations when the extension is in the database, and
+/// whether they were left out. CockroachDB has no TimescaleDB, so its list never asks.
+pub(crate) async fn listed_source(client: &tokio_postgres::Client, cockroach: bool) -> Result<(std::borrow::Cow<'static, str>, bool), Issue> {
+    if cockroach {
+        return Ok((object_list_source(true), false));
+    }
     let (rows, _) = text_rows(client, "SELECT 1 FROM pg_catalog.pg_extension WHERE extname='timescaledb'", &[], 1).await?;
-    Ok(if rows.is_empty() { object_list_source().into() } else { format!("{} AND {TIMESCALE_SCHEMA}\n\tAND {TIMESCALE_CHUNK}", object_list_source()).into() })
+    Ok(if rows.is_empty() {
+        (object_list_source(false), false)
+    } else {
+        (format!("{} AND {TIMESCALE_SCHEMA}\n\tAND {TIMESCALE_CHUNK}", object_list_source(false)).into(), true)
+    })
 }
 
 /// A catalog object (`object`).
@@ -157,11 +165,11 @@ pub(crate) fn objects(rows: Vec<Vec<Option<String>>>) -> Result<Vec<Object>, Iss
 /// `objects`: the relations the user can read, by schema and name, and whether there are more than the list holds.
 pub async fn list_objects(source: &Source) -> Result<(Vec<Object>, bool, Vec<TimescaleObject>), Issue> {
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
-        let source = listed_source(&session.client).await?;
-        let sql = format!("{source} ORDER BY object_schema, object_name LIMIT {}", OBJECT_LIMIT + 1);
+        let (listed, timescale) = listed_source(&session.client, source.is_cockroach()).await?;
+        let sql = format!("{listed} ORDER BY object_schema, object_name LIMIT {}", OBJECT_LIMIT + 1);
         let (rows, more) = text_rows(&session.client, &sql, &[], OBJECT_LIMIT).await?;
         let objects = objects(rows)?;
-        let timescale = if matches!(source, std::borrow::Cow::Owned(_)) { timescale_objects(&session.client, &objects).await } else { Vec::new() };
+        let timescale = if timescale { timescale_objects(&session.client, &objects).await } else { Vec::new() };
         Ok((objects, more, timescale))
     })
     .await
@@ -266,7 +274,7 @@ pub async fn lookup_object(source: &Source, object: &Object) -> Result<Vec<Objec
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let sql = format!(
             "SELECT object_schema,object_name,object_kind FROM ({}) AS candidate WHERE {}={} AND {}={} LIMIT 2",
-            object_list_source(),
+            object_list_source(source.is_cockroach()),
             sort_key("object_schema"),
             sort_key("$1"),
             sort_key("object_name"),
@@ -285,7 +293,7 @@ pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(V
     postgres::settings(source)?;
     search_sql(search, false)?;
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
-        let listed = listed_source(&session.client).await?;
+        let (listed, _) = listed_source(&session.client, source.is_cockroach()).await?;
         let (sql, params) = search_sql_in(search, false, &listed)?;
         let params: Vec<&str> = params.iter().map(String::as_str).collect();
         let (rows, more) = text_rows(&session.client, &sql, &params, SEARCH_PAGE).await?;
@@ -296,7 +304,7 @@ pub async fn search_objects(source: &Source, search: &ObjectSearch) -> Result<(V
 
 /// The search statement and its parameters (`searchObjects`), for PostgreSQL or MySQL.
 pub(crate) fn search_sql(search: &ObjectSearch, mysql: bool) -> Result<(String, Vec<String>), Issue> {
-    search_sql_in(search, mysql, if mysql { crate::mysql::OBJECT_LIST_SOURCE } else { object_list_source() })
+    search_sql_in(search, mysql, if mysql { crate::mysql::OBJECT_LIST_SOURCE } else { crate::catalog_sql::OBJECT_LIST_SOURCE })
 }
 
 /// The search statement over the given object list.
@@ -426,8 +434,10 @@ pub(crate) const COLUMNS: &str = "SELECT a.attname, pg_catalog.format_type(a.att
 			LEFT JOIN pg_catalog.pg_index i ON i.indrelid=t.oid AND i.indisprimary
 			WHERE n.nspname=$1 AND t.relname=$2 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum";
 
-/// The `SELECT` for a page of the object and its parameters (`dataQuery`).
-fn data_query<'a>(object: &Object, columns: &[(String, i64)], settings: &Settings<'a>) -> Result<(String, Vec<&'a str>), Issue> {
+/// The `SELECT` for a page of the object and its parameters (`dataQuery`). `hidden_keys` are primary-key columns a
+/// `SELECT *` leaves out (CockroachDB's `rowid`): they only order the rows, when no visible column is a key, so the
+/// pages of a table without a declared primary key do not overlap.
+fn data_query<'a>(object: &Object, columns: &[(String, i64)], hidden_keys: &[(String, i64)], settings: &Settings<'a>) -> Result<(String, Vec<&'a str>), Issue> {
     let known = |name: &str| columns.iter().any(|(column, _)| column == name);
     let mut ordering = Vec::new();
     for (column, descending) in &settings.sorts {
@@ -446,6 +456,9 @@ fn data_query<'a>(object: &Object, columns: &[(String, i64)], settings: &Setting
         .iter()
         .filter(|(name, primary)| *primary > 0 && !settings.sorts.iter().any(|(column, _)| column == name) && settings.time != Some(name.as_str()))
         .collect();
+    if !columns.iter().any(|(_, primary)| *primary > 0) {
+        keys.extend(hidden_keys.iter().filter(|(_, primary)| *primary > 0));
+    }
     keys.sort_by_key(|(_, primary)| *primary);
     // Rows sharing a time need one order across queries, or a cursor's skip would lose some and repeat others.
     // Without a primary key, every column's text decides it; rows that tie on all of them look the same.
@@ -501,28 +514,45 @@ fn data_query<'a>(object: &Object, columns: &[(String, i64)], settings: &Setting
     Ok((format!("SELECT {select} FROM {}{filter}{ordering}", qualified(object)), params))
 }
 
-/// The `SELECT` for the rows of `object` that match `settings`, without paging (`dataQuery`).
-pub(crate) async fn relation_select<'a>(client: &tokio_postgres::Client, object: &Object, settings: &Settings<'a>) -> Result<(String, Vec<&'a str>), Issue> {
-    let (rows, _) = text_rows(client, COLUMNS, &[&object.schema, &object.name], usize::MAX).await?;
-    let columns = rows
-        .into_iter()
-        .map(|row| match (row.first(), row.get(4)) {
-            (Some(Some(name)), Some(Some(primary))) => primary.parse().map(|primary| (name.clone(), primary)).map_err(|_| Issue::Failed),
-            _ => Err(Issue::Failed),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    data_query(object, &columns, settings)
+/// The `SELECT` for the rows of `object` that match `settings`, without paging (`dataQuery`), for PostgreSQL or
+/// CockroachDB. CockroachDB's hidden columns are neither filtered, sorted nor searched, as the grid never shows them.
+pub(crate) async fn relation_select<'a>(
+    client: &tokio_postgres::Client,
+    object: &Object,
+    settings: &Settings<'a>,
+    cockroach: bool,
+) -> Result<(String, Vec<&'a str>), Issue> {
+    let (rows, _) = text_rows(client, if cockroach { crate::cockroach::COLUMNS } else { COLUMNS }, &[&object.schema, &object.name], usize::MAX).await?;
+    let (mut columns, mut hidden_keys) = (Vec::new(), Vec::new());
+    for row in rows {
+        let column = match (row.first(), row.get(4)) {
+            (Some(Some(name)), Some(Some(primary))) => primary.parse().map(|primary| (name.clone(), primary)).map_err(|_| Issue::Failed)?,
+            _ => return Err(Issue::Failed),
+        };
+        let hidden = match (cockroach, row.get(8)) {
+            (false, _) => false,
+            (true, Some(Some(flag))) => flag == "t",
+            (true, _) => return Err(Issue::Failed),
+        };
+        if hidden { hidden_keys.push(column) } else { columns.push(column) }
+    }
+    data_query(object, &columns, &hidden_keys, settings)
 }
 
 /// `requireVisibleCatalogObject`: the object must still be in the object list, with the same kind.
 pub(crate) async fn require_visible(client: &tokio_postgres::Client, object: &Object) -> Result<(), Issue> {
+    require_visible_in(client, object, false).await
+}
+
+/// [`require_visible`] in the object list of PostgreSQL or CockroachDB.
+pub(crate) async fn require_visible_in(client: &tokio_postgres::Client, object: &Object, cockroach: bool) -> Result<(), Issue> {
     if object.name.is_empty() || object.name.contains('\0') || object.schema.contains('\0') {
         return Err(Issue::Failed);
     }
     let key = |sql: &str| format!("CAST({sql} AS text) COLLATE \"C\"");
     let sql = format!(
         "SELECT object_schema, object_name, object_kind FROM ({}) AS candidate WHERE {} = {} AND {} = {} LIMIT 2",
-        object_list_source(),
+        object_list_source(cockroach),
         key("object_schema"),
         key("$1"),
         key("object_name"),
@@ -591,13 +621,14 @@ pub async fn open_object(source: &Source, object: &Object, browse: Option<&Brows
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
         client.batch_execute("begin read only").await.map_err(session_issue)?;
-        require_visible(client, object).await?;
-        let time = if settings.sorts.is_empty() { time_column(client, object).await? } else { None };
+        require_visible_in(client, object, source.is_cockroach()).await?;
+        // CockroachDB has no TimescaleDB: its tables never open newest first.
+        let time = if settings.sorts.is_empty() && !source.is_cockroach() { time_column(client, object).await? } else { None };
         if settings.after.is_some() && time.is_none() {
             return Err(Issue::Failed);
         }
         let settings = Settings { filters: settings.filters.clone(), sorts: settings.sorts.clone(), time: time.as_deref(), ..settings };
-        let (sql, params) = relation_select(client, object, &settings).await?;
+        let (sql, params) = relation_select(client, object, &settings, source.is_cockroach()).await?;
         let offset = settings.after.map_or(settings.page * PAGE_SIZE as u64, |cursor| cursor.skip);
         let sql = format!("{sql} LIMIT {} OFFSET {offset}", PAGE_SIZE + 1);
         let params: Vec<Option<&str>> = params.into_iter().map(Some).collect();
@@ -630,7 +661,7 @@ mod tests {
         let cursor = browse(r#"{"page":3,"filters":[{"column":"id","value":"7"}],"after":{"time":"2026-01-01 11:00:00+00","skip":4}}"#);
         let mut timed = settings(Some(&cursor)).unwrap();
         timed.time = Some("ts");
-        let (sql, params) = data_query(&object(), &keyed, &timed).unwrap();
+        let (sql, params) = data_query(&object(), &keyed, &[], &timed).unwrap();
         assert_eq!(
             sql,
             r#"SELECT *, CAST("ts" AS text) AS "dataflect_time_" FROM "app"."Or""ders" WHERE strpos(lower(CAST("id" AS TEXT)),lower($1))>0 AND "ts" <= $2 ORDER BY "ts" DESC, "id""#
@@ -642,11 +673,11 @@ mod tests {
         let mut first = settings(None).unwrap();
         first.time = Some("ts");
         assert_eq!(
-            data_query(&object(), &bare, &first).unwrap().0,
+            data_query(&object(), &bare, &[], &first).unwrap().0,
             r#"SELECT *, CAST("ts" AS text) AS "dataflect_time" FROM "app"."Or""ders" ORDER BY "ts" DESC, CAST("device" AS text) COLLATE "C""#
         );
         first.time = Some("missing");
-        assert!(data_query(&object(), &bare, &first).is_err());
+        assert!(data_query(&object(), &bare, &[], &first).is_err());
 
         // A cursor needs an open without sorts and a sane time; only the newest-first open accepts it.
         for refused in [
@@ -662,11 +693,31 @@ mod tests {
         assert!(settings(Some(&browse(r#"{"page":2}"#))).unwrap().without_cursor().is_ok());
     }
 
+    /// A CockroachDB table without a declared key is keyed by its hidden `rowid`: pages follow it, though `SELECT *`
+    /// never shows it and no sort, filter or search may name it.
+    #[test]
+    fn hidden_keys_order_pages_only_without_a_visible_key() {
+        let columns = vec![("name".to_owned(), 0), ("qty".to_owned(), 0)];
+        let hidden = vec![("rowid".to_owned(), 1)];
+        let plain = settings(None).unwrap();
+        assert_eq!(data_query(&object(), &columns, &hidden, &plain).unwrap().0, r#"SELECT * FROM "app"."Or""ders" ORDER BY "rowid""#);
+        let sorted = Browse { sorts: vec![BrowseSort { column: "qty".into(), descending: true }], ..Browse::default() };
+        let (sql, _) = data_query(&object(), &columns, &hidden, &settings(Some(&sorted)).unwrap()).unwrap();
+        assert_eq!(sql, r#"SELECT * FROM "app"."Or""ders" ORDER BY "qty" DESC, "rowid""#);
+        let by_rowid = Browse { sorts: vec![BrowseSort { column: "rowid".into(), descending: false }], ..Browse::default() };
+        assert!(data_query(&object(), &columns, &hidden, &settings(Some(&by_rowid)).unwrap()).is_err());
+        let filtered = Browse { filters: vec![BrowseFilter { column: "rowid".into(), value: "1".into() }], ..Browse::default() };
+        assert!(data_query(&object(), &columns, &hidden, &settings(Some(&filtered)).unwrap()).is_err());
+        // A visible key orders pages by itself.
+        let keyed = vec![("id".to_owned(), 1), ("name".to_owned(), 0)];
+        assert_eq!(data_query(&object(), &keyed, &hidden, &plain).unwrap().0, r#"SELECT * FROM "app"."Or""ders" ORDER BY "id""#);
+    }
+
     #[test]
     fn pages_are_ordered_by_sorts_then_the_primary_key() {
         let columns = vec![("id".to_owned(), 2), ("name".to_owned(), 0), ("tenant".to_owned(), 1)];
         let plain = settings(None).unwrap();
-        assert_eq!(data_query(&object(), &columns, &plain).unwrap().0, r#"SELECT * FROM "app"."Or""ders" ORDER BY "tenant", "id""#);
+        assert_eq!(data_query(&object(), &columns, &[], &plain).unwrap().0, r#"SELECT * FROM "app"."Or""ders" ORDER BY "tenant", "id""#);
         let browse = Browse {
             filters: vec![BrowseFilter { column: "name".into(), value: "ab".into() }],
             sorts: vec![BrowseSort { column: "id".into(), descending: true }],
@@ -674,7 +725,7 @@ mod tests {
             search: "x".into(),
             after: None,
         };
-        let (sql, params) = data_query(&object(), &columns, &settings(Some(&browse)).unwrap()).unwrap();
+        let (sql, params) = data_query(&object(), &columns, &[], &settings(Some(&browse)).unwrap()).unwrap();
         assert_eq!(
             sql,
             r#"SELECT * FROM "app"."Or""ders" WHERE strpos(lower(CAST("name" AS TEXT)),lower($1))>0 AND (strpos(lower(CAST("id" AS TEXT)),lower($2))>0 OR strpos(lower(CAST("name" AS TEXT)),lower($3))>0 OR strpos(lower(CAST("tenant" AS TEXT)),lower($4))>0) ORDER BY "id" DESC, "tenant""#
@@ -699,8 +750,8 @@ mod tests {
         let long = format!(r#"{{"search":"{}"}}"#, "x".repeat(257));
         assert!(settings(Some(&browse(&long))).is_err());
         assert!(settings(Some(&browse(r#"{"page":1000000,"search":""}"#))).is_ok());
-        assert!(data_query(&object(), &[], &settings(Some(&browse(r#"{"search":"x"}"#))).unwrap()).is_err());
-        assert!(data_query(&object(), &[], &settings(Some(&browse(r#"{"sorts":[{"column":"a"}]}"#))).unwrap()).is_err());
+        assert!(data_query(&object(), &[], &[], &settings(Some(&browse(r#"{"search":"x"}"#))).unwrap()).is_err());
+        assert!(data_query(&object(), &[], &[], &settings(Some(&browse(r#"{"sorts":[{"column":"a"}]}"#))).unwrap()).is_err());
     }
 
     /// `TestRemoteBrowseBindsLiteralFiltersAndUsesCompositePrimaryKeyTieBreak` in `remote_browse_test.go`, PostgreSQL.
@@ -717,12 +768,12 @@ mod tests {
         let mut settings = settings(Some(&browse)).unwrap();
         assert_eq!(settings.page, 9);
         let columns = vec![("title".to_owned(), 0), ("tag".to_owned(), 0), ("id".to_owned(), 2), ("tenant".to_owned(), 1)];
-        let (sql, params) = data_query(&object(), &columns, &settings).unwrap();
+        let (sql, params) = data_query(&object(), &columns, &[], &settings).unwrap();
         assert_eq!(params, [literal, "mIx"]);
         assert!(!sql.contains(literal) && sql.matches(" AND ").count() == 1, "{sql}");
         assert!(sql.ends_with(r#" ORDER BY "title" ASC, "tag" DESC, "tenant", "id""#), "{sql}");
         settings.filters[0].0 = "Title";
-        assert!(data_query(&object(), &columns, &settings).is_err());
+        assert!(data_query(&object(), &columns, &[], &settings).is_err());
     }
 
     /// `TestRemoteBrowseRejectsInvalidSettingsBeforeConnecting` in `remote_browse_test.go`: the PostgreSQL cases the

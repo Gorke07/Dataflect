@@ -92,6 +92,11 @@ pub async fn run(source: &Source, format: Format, rows: Rows<'_>) -> Result<(), 
     if source.engine == "sqlserver" {
         return crate::sqlserver_export::run(source, format, rows).await;
     }
+    // CockroachDB exports through the PostgreSQL code, which picks its object list and columns
+    // (`browse::relation_select`); its values arrive in the PostgreSQL wire formats.
+    if !matches!(source.engine.as_str(), "postgres" | "cockroach") {
+        return Err(Exit::Failure);
+    }
     Ok(run_postgres(source, format, rows).await?)
 }
 
@@ -132,15 +137,15 @@ async fn run_postgres(source: &Source, format: Format, rows: Rows<'_>) -> Result
             }
             Rows::Relation { object, .. } => {
                 let settings = settings.as_ref().ok_or(Issue::Failed)?;
-                browse::require_visible(client, object).await?;
+                browse::require_visible_in(client, object, source.is_cockroach()).await?;
                 let projection = format!("SELECT * FROM {} LIMIT 0", crate::data::qualified(object));
                 let statement = client.prepare(&projection).await.map_err(|_| Issue::Failed)?;
                 client.query(&statement, &[]).await.map_err(|_| Issue::Failed)?;
-                browse::require_visible(client, object).await?;
+                browse::require_visible_in(client, object, source.is_cockroach()).await?;
                 if statement.columns().is_empty() || statement.columns().len() > MAX_FIELDS {
                     return Err(Issue::Failed);
                 }
-                let (sql, params) = browse::relation_select(client, object, settings).await?;
+                let (sql, params) = browse::relation_select(client, object, settings, source.is_cockroach()).await?;
                 let sql = format!("{sql} LIMIT {}", MAX_ROWS + 1);
                 let params: Vec<Option<&str>> = params.into_iter().map(Some).collect();
                 stream(client, &sql, &params, format, &mut frames).await?

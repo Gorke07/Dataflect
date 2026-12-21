@@ -52,6 +52,10 @@ impl Request<'_> {
         if row_edit != self.native_sqlserver_edit.is_some() || row_edit && self.source.engine != "sqlserver" {
             return Err(ProbeError::Rejected);
         }
+        // CockroachDB has its own fixed surface: reads only (`driver_cockroach.rs`).
+        if self.source.engine == "cockroach" {
+            return self.validate_cockroach_wire();
+        }
         if self.source.engine != "sqlserver" {
             return Ok(());
         }

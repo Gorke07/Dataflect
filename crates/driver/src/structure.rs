@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::browse::Object;
 use crate::catalog_sql as sql;
 use crate::postgres::{self, DEFAULT_OPERATION_TIMEOUT};
-use crate::schema::{SchemaError, boolean, execute, integer, require_visible, rows, text};
+use crate::schema::{SchemaError, boolean, execute, integer, require_visible_in, rows, text};
 use crate::source::Source;
 
 pub(crate) const ROW_LIMIT: usize = 200;
@@ -49,6 +49,10 @@ pub(crate) struct StructureColumn {
     pub(crate) primary_key: i64,
     pub(crate) identity: bool,
     pub(crate) generated: bool,
+    /// A CockroachDB hidden column, such as the `rowid` key of a table created without a primary key: `SELECT *`
+    /// leaves it out. Never sent for PostgreSQL, which has none.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) hidden: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,13 +123,19 @@ fn bounded<T: Serialize>(
 }
 
 /// `relation-structure`.
+///
+/// CockroachDB reads the same sections with its own SQL (`cockroach.rs`): its catalog has no
+/// `pg_index_column_has_property`, does not parse `pg_catalog."C"`, and marks hidden columns.
 pub async fn relation_structure(source: &Source, object: &Object) -> Result<Structure, SchemaError> {
+    let cockroach = source.is_cockroach();
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
-        execute(client, "begin isolation level repeatable read read only").await?;
+        // CockroachDB runs every transaction serializable unless its cluster enables REPEATABLE READ.
+        execute(client, if cockroach { "begin read only" } else { "begin isolation level repeatable read read only" }).await?;
         execute(client, "SET LOCAL search_path TO pg_catalog").await?;
-        require_visible(client, object).await?;
-        let (columns, columns_truncated) = section(client, sql::STRUCTURE_COLUMNS, object, |row| {
+        require_visible_in(client, object, cockroach).await?;
+        let statement = if cockroach { crate::cockroach::STRUCTURE_COLUMNS } else { sql::STRUCTURE_COLUMNS };
+        let (columns, columns_truncated) = section(client, statement, object, |row| {
             let column = StructureColumn {
                 name: text(&row[0])?,
                 data_type: text(&row[1])?,
@@ -134,6 +144,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
                 primary_key: integer(&row[4])?,
                 identity: boolean(&row[5])?,
                 generated: boolean(&row[6])?,
+                hidden: if cockroach { boolean(row.get(7).ok_or_else(|| SchemaError::new(INVALID_METADATA))?)? } else { false },
             };
             check_identifiers(&[&column.name, &column.data_type])?;
             Ok(column)
@@ -151,7 +162,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             timescale: None,
         };
         if object.kind == "table" || object.kind == "foreign table" {
-            let statement = format!("{} LIMIT {}", sql::CONSTRAINTS, ROW_LIMIT + 1);
+            let statement = format!("{} LIMIT {}", if cockroach { crate::cockroach::CONSTRAINTS } else { sql::CONSTRAINTS }, ROW_LIMIT + 1);
             (structure.constraints, structure.constraints_truncated) = section(client, &statement, object, |row| {
                 let constraint = Constraint { name: text(&row[0])?, kind: text(&row[1])?, definition: clip(text(&row[2])?, TEXT_BYTES) };
                 check_identifiers(&[&constraint.name])?;
@@ -160,7 +171,8 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             .await?;
         }
         if object.kind == "table" || object.kind == "materialized view" {
-            (structure.indexes, structure.indexes_truncated) = section(client, sql::STRUCTURE_INDEXES, object, |row| {
+            let statement = if cockroach { crate::cockroach::STRUCTURE_INDEXES } else { sql::STRUCTURE_INDEXES };
+            (structure.indexes, structure.indexes_truncated) = section(client, statement, object, |row| {
                 let index = IndexPart {
                     name: text(&row[0])?,
                     kind: text(&row[1])?,
@@ -192,7 +204,10 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             }
             structure.definition = Some(clip(body, VIEW_BYTES));
         }
-        structure.timescale = crate::timescale::details(client, object).await?;
+        // CockroachDB has no TimescaleDB to ask about.
+        if !cockroach {
+            structure.timescale = crate::timescale::details(client, object).await?;
+        }
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = client.batch_execute("rollback").await;
         Ok(structure)
@@ -279,6 +294,7 @@ pub async fn relation_structure_mysql(source: &Source, object: &Object) -> Resul
                 primary_key,
                 identity,
                 generated,
+                hidden: false,
             })
         })?;
         let mut structure = Structure {

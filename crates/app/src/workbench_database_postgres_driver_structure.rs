@@ -163,6 +163,10 @@ pub(crate) struct StructureColumn {
     pub(crate) primary_key: usize,
     pub(crate) identity: bool,
     pub(crate) generated: bool,
+    /// A CockroachDB hidden column, such as the `rowid` key of a table created without a primary key: rows read with
+    /// `SELECT *` never include it. Only CockroachDB sends it.
+    #[serde(default)]
+    pub(crate) hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -255,7 +259,7 @@ impl RelationStructure {
         if (!matches!(kind, "table" | "foreign table") && (!self.constraints.is_empty() || self.constraints_truncated))
             || (!matches!(kind, "table" | "materialized view") && (!self.indexes.is_empty() || self.indexes_truncated))
             || (self.definition.is_some() && !view)
-            || (engine == Engine::Postgres && view && self.definition.is_none())
+            || (engine.speaks_postgres() && view && self.definition.is_none())
             || self.definition.as_ref().is_some_and(|value| !value.fits(VIEW_BYTES) || value.text.is_empty())
         {
             return false;
@@ -265,7 +269,8 @@ impl RelationStructure {
         self.columns.iter().all(|column| {
             valid_identifier_for_engine(engine, &column.name)
                 && names.insert(&column.name)
-                && (if engine != Engine::Postgres {
+                && (!column.hidden || engine == Engine::Cockroach)
+                && (if !engine.speaks_postgres() {
                     !column.data_type.is_empty() && column.data_type.len() <= TEXT_BYTES && !column.data_type.contains('\0')
                 } else {
                     valid_identifier(&column.data_type)
@@ -322,6 +327,29 @@ impl StructureText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replies of the real companion against CockroachDB v25.4: a generated column with prefix and inverted indexes, a
+    /// table keyed by its hidden `rowid`, and a materialized view.
+    #[test]
+    fn real_cockroach_structures_pass_the_app_checks() {
+        #[derive(Deserialize)]
+        struct Reply {
+            structure: RelationStructure,
+        }
+        for (reply, kind, hidden) in [
+            (super::super::cockroach::captured::STRUCTURE_ITEMS, "table", None),
+            (super::super::cockroach::captured::STRUCTURE_NOPK, "table", Some("rowid")),
+            (super::super::cockroach::captured::STRUCTURE_MV, "materialized view", Some("rowid")),
+        ] {
+            let structure = serde_json::from_str::<Reply>(reply).unwrap().structure;
+            assert_eq!(structure.relation.kind, kind);
+            let relation = structure.relation.clone();
+            assert!(structure.valid_for(Engine::Cockroach, &relation), "{}", relation.name);
+            assert_eq!(structure.columns.iter().find(|column| column.hidden).map(|column| column.name.as_str()), hidden);
+            // Hidden columns are CockroachDB's alone.
+            assert_eq!(structure.valid_for(Engine::Postgres, &relation), hidden.is_none(), "{}", relation.name);
+        }
+    }
 
     #[test]
     fn validates_exact_identity_and_distinguishes_clipped_metadata() {
@@ -500,6 +528,7 @@ mod tests {
                 primary_key: 0,
                 identity: false,
                 generated: false,
+                hidden: false,
             }],
             constraints: Vec::new(),
             indexes: Vec::new(),

@@ -18,7 +18,10 @@ pub(super) struct ConnectionUrl {
 pub(super) fn parse(text: &str) -> Option<ConnectionUrl> {
     let (scheme, rest) = text.trim().split_once("://")?;
     let engine = match scheme.to_ascii_lowercase().as_str() {
+        // CockroachDB also accepts `postgresql://` URLs, but such a URL names no engine: it stays PostgreSQL, and a
+        // CockroachDB server reached through it is refused with a hint to choose CockroachDB.
         "postgres" | "postgresql" => Engine::Postgres,
+        "cockroachdb" | "cockroach" => Engine::Cockroach,
         "mysql" | "mariadb" => Engine::Mysql,
         "sqlserver" | "mssql" => Engine::SqlServer,
         _ => return None,
@@ -106,6 +109,21 @@ mod tests {
         let url = parse("sqlserver://sa@sql.local:1444").unwrap();
         assert_eq!((url.engine, url.port, url.database, url.user.as_deref()), (Engine::SqlServer, Some(1444), None, Some("sa")));
         assert_eq!(parse("mariadb://[fe80::1]:3307").unwrap().port, Some(3307));
+        let url = parse("cockroachdb://reader:s%40cret@crdb.example:26257/defaultdb?sslmode=verify-full").unwrap();
+        assert_eq!(
+            url,
+            ConnectionUrl {
+                engine: Engine::Cockroach,
+                host: "crdb.example".into(),
+                port: Some(26257),
+                database: Some("defaultdb".into()),
+                user: Some("reader".into()),
+                password: Some("s@cret".into()),
+            }
+        );
+        assert_eq!(parse("COCKROACH://crdb.example/app").unwrap().engine, Engine::Cockroach);
+        // A PostgreSQL URL names PostgreSQL even when its port is CockroachDB's.
+        assert_eq!(parse("postgresql://crdb.example:26257/app").unwrap().engine, Engine::Postgres);
     }
 
     #[gpui::test]

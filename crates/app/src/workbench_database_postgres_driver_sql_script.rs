@@ -37,6 +37,10 @@ pub(in super::super) enum ScriptIssueCode {
     TlsFailed,
     ConnectionFailed,
     SyntaxError,
+    /// A PostgreSQL connection that reached CockroachDB: refused at login, before any statement.
+    EngineMismatch,
+    UnsupportedServerVersion,
+    TransactionRetry,
 }
 
 #[derive(Deserialize)]

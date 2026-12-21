@@ -6229,3 +6229,7 @@ Registry status	Kayıt deposu durumu
 Hide registry status	Kayıt deposu durumunu gizle
 Signing key expired on {}	İmzalama anahtarının süresi {} tarihinde doldu
 Signing key expires on {}	İmzalama anahtarının süresi {} tarihinde dolacak
+New CockroachDB connection…	Yeni CockroachDB bağlantısı…
+The server is a different database engine than this connection names. Choose CockroachDB for a CockroachDB server and PostgreSQL for a PostgreSQL server.	Sunucu, bu bağlantının belirttiğinden farklı bir veritabanı motoru. CockroachDB sunucusu için CockroachDB'yi, PostgreSQL sunucusu için PostgreSQL'i seçin.
+This CockroachDB release is not supported. Connect to CockroachDB v25.	Bu CockroachDB sürümü desteklenmiyor. CockroachDB v25'e bağlanın.
+CockroachDB asked to retry the transaction because of contention. Nothing was changed. Run it again.	CockroachDB, çakışma nedeniyle işlemin yeniden denenmesini istedi. Hiçbir şey değiştirilmedi. Yeniden çalıştırın.

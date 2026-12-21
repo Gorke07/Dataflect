@@ -263,9 +263,9 @@ impl Request {
                     && self.no_other_fields()
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
-            "verify-profile" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
+            "verify-profile" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach()) && self.no_fields(),
             "connection-diagnostics" => self.native_sqlserver() && self.no_fields(),
-            "objects" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
+            "objects" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach()) && self.no_fields(),
             "native-schema-names" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
             "native-schema-snapshot" => {
                 (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
@@ -279,12 +279,14 @@ impl Request {
             // An explain at the cursor runs the statement itself in Go; the editor never asks for one.
             "query" | "explain" if self.source.engine == "sqlserver" => self.native_sqlserver(),
             "query" | "explain" => {
-                (self.native_postgres() || self.native_mysql())
+                (self.native_postgres() || self.native_mysql() || self.native_cockroach())
                     && self.object.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
                     && self.sql.is_some()
                     && (self.operation == "query" || self.sql_cursor.is_none())
+                    // The app sends CockroachDB only the statement to run; reading one at a cursor was not verified.
+                    && !(self.source.is_cockroach() && (self.sql_cursor.is_some() || self.sql_span.is_some()))
             }
             "native-data-scan" => {
                 (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
@@ -301,7 +303,7 @@ impl Request {
             // A query with parameters, or a relation with the grid's settings. Go reads an empty parameter object as
             // an error; that and other odd requests are left to it.
             "native-export-csv" | "native-export-jsonl" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach())
                     && self.schema_name.is_none()
                     && self.sql_script.is_none()
                     && match (&self.sql, &self.object) {
@@ -319,7 +321,7 @@ impl Request {
                     && self.object.is_some()
             }
             "lookup-object" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -328,14 +330,14 @@ impl Request {
             }
             // Go reads a SQL Server search without its input as a crash: that one is left to it.
             "search-objects" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() && self.object_search.is_some())
+                (self.native_postgres() || self.native_mysql() || self.native_cockroach() || self.native_sqlserver() && self.object_search.is_some())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
                     && self.object.is_none()
             }
             "relation-structure" | "object-relationships" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -366,13 +368,13 @@ impl Request {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none()
             }
             "sql-catalog" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
             }
             "open-object" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
+                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach())
                     && self.sql.is_none()
                     && self.schema_name.is_none()
                     && self.object.is_some()
@@ -439,6 +441,13 @@ impl Request {
     /// The native read path of SQL Server (`validSQLServerSource`): a read-only profile over verified TLS.
     fn native_sqlserver(&self) -> bool {
         crate::sqlserver::valid_source(&self.source)
+    }
+
+    /// The native read path of CockroachDB: a read-only profile over verified TLS, straight to the server. Client
+    /// certificates and SSH hops are refused because neither was verified against CockroachDB. Only the operations
+    /// whose arms name this are admitted; every other operation, including every write, refuses CockroachDB.
+    fn native_cockroach(&self) -> bool {
+        self.source.is_cockroach() && self.source.read_only && self.source.direct_tls() && !self.source.uses_ssh() && !self.source.has_client_identity()
     }
 }
 
@@ -627,6 +636,9 @@ impl Reply {
 }
 
 pub async fn run(request: &Request) -> Reply {
+    if request.source.is_cockroach() {
+        return run_cockroach(request).await;
+    }
     match request.operation.as_str() {
         "verify-profile" => match if request.source.engine == "mysql" {
             crate::mysql::verify_profile(&request.source).await
@@ -898,6 +910,66 @@ pub async fn run(request: &Request) -> Reply {
     }
 }
 
+/// The operations admitted for CockroachDB (`Request::native_cockroach`), each named here rather than left to the
+/// PostgreSQL branches of [`run`], so no operation reaches CockroachDB without being chosen for it. They run the
+/// PostgreSQL session code, which reads `Source::is_cockroach` wherever CockroachDB needs its own SQL. Exports are
+/// answered by `Request::export`.
+async fn run_cockroach(request: &Request) -> Reply {
+    let source = &request.source;
+    let object = || request.object.clone().unwrap_or_default();
+    match request.operation.as_str() {
+        "verify-profile" => match crate::postgres::verify_profile(source).await {
+            Ok(()) => Reply { profile_verified: true, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "query" | "explain" => {
+            let text = crate::postgres::QueryText {
+                sql: request.sql.as_deref().unwrap_or_default(),
+                cursor: request.sql_cursor,
+                span: request.sql_span,
+                parameters: request.parameters.as_ref(),
+            };
+            match crate::postgres::run_query(source, &text, request.operation == "explain").await {
+                Ok(crate::postgres::Answer::Preview { grid, elapsed_ms, span }) => {
+                    Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), sql_span: span, ..Reply::default() }
+                }
+                Ok(crate::postgres::Answer::Required { names, span }) => Reply { required_parameters: Some(names), sql_span: span, ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
+        "objects" => match crate::browse::list_objects(source).await {
+            Ok((objects, more_objects, _)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "lookup-object" => match crate::browse::lookup_object(source, &object()).await {
+            Ok(objects) => Reply { objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "search-objects" => match crate::browse::search_objects(source, &request.object_search.clone().unwrap_or_default()).await {
+            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "open-object" => match crate::browse::open_object(source, &object(), request.browse.as_ref()).await {
+            Ok((grid, _)) => Reply { grid: Some(grid), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "relation-structure" => match crate::structure::relation_structure(source, &object()).await {
+            Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
+            Err(error) => Reply::schema_error(&error, &source.password),
+        },
+        "object-relationships" => match crate::schema::object_relationships(source, &object()).await {
+            Ok(snapshot) => Reply { snapshot: Some(snapshot), ..Reply::default() },
+            Err(error) => Reply::schema_error(&error, &source.password),
+        },
+        "sql-catalog" => match crate::sql_catalog::sql_catalog(source, &object()).await {
+            Ok(catalog) => Reply { sql_catalog: Some(catalog), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        // `covered` admits nothing else for CockroachDB.
+        _ => Reply::invalid(),
+    }
+}
+
 /// Go's strict request objects (`decodeUniqueJSONObject` with `decodeRestoreValue`): each key once and no null
 /// value, in the request and in its connection.
 /// Whether `input` is JSON without repeated keys or nulls at any depth.
@@ -1115,6 +1187,66 @@ mod tests {
     use super::*;
 
     const SOURCE: &str = r#""source":{"engine":"postgres","host":"db.example","port":5432,"database":"app","user":"u","password":"p","read_only":true}"#;
+
+    /// CockroachDB answers exactly the reads verified against it, and only over a read-only direct TLS connection:
+    /// each refused request below is one the PostgreSQL engine accepts, so only the engine refuses it.
+    #[test]
+    fn cockroach_answers_only_its_verified_reads() {
+        let cockroach = SOURCE.replace("\"engine\":\"postgres\"", "\"engine\":\"cockroach\"");
+        let writable = |source: &str| source.replace("\"read_only\":true", "\"read_only\":false");
+        let table = r#""object":{"schema":"public","name":"t","kind":"table"}"#;
+        let body = |operation: &str, source: &str, extra: &str| format!(r#"{{"operation":"{operation}",{source}{extra}}}"#);
+        let parses = |operation: &str, source: &str, extra: &str| Request::parse(operation, body(operation, source, extra).as_bytes()).is_some();
+        let object = format!(",{table}");
+        let admitted: [(&str, &str); 12] = [
+            ("verify-profile", ""),
+            ("objects", ""),
+            ("query", r#","sql":"SELECT 1""#),
+            ("explain", r#","sql":"SELECT 1""#),
+            ("lookup-object", &object),
+            ("search-objects", r#","object_search":{"query":"t","schema":null,"after":null}"#),
+            ("open-object", &object),
+            ("relation-structure", &object),
+            ("object-relationships", &object),
+            ("sql-catalog", ""),
+            ("native-export-csv", &object),
+            ("native-export-jsonl", r#","sql":"SELECT 1""#),
+        ];
+        for (operation, extra) in admitted {
+            assert!(parses(operation, &cockroach, extra), "{operation}");
+            // Writes, SSH hops, client certificates and plaintext were not verified against CockroachDB.
+            for (from, to) in [
+                ("\"read_only\":true", "\"read_only\":false"),
+                ("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""),
+                ("\"read_only\":true", "\"read_only\":true,\"client_certificate_pem\":\"x\""),
+                ("\"read_only\":true", "\"read_only\":true,\"local_plaintext\":true"),
+            ] {
+                assert!(!parses(operation, &cockroach.replace(from, to), extra), "{operation} {to}");
+            }
+        }
+        let refused: [(&str, String, &str); 14] = [
+            ("native-schema-names", cockroach.clone(), ""),
+            ("native-schema-snapshot", cockroach.clone(), r#","schema_name":"public""#),
+            ("native-data-snapshot", cockroach.clone(), &object),
+            ("native-data-scan", cockroach.clone(), r#","object":{"schema":"public","name":"t","kind":"table"},"native_data_scan":{"limit":1}"#),
+            ("native-query-script", cockroach.clone(), r#","sql":"SELECT 1","sql_script":[{"start":0,"end":8}]"#),
+            ("diagnose-query", cockroach.clone(), r#","sql":"SELECT 1""#),
+            ("session-activity", cockroach.clone(), ""),
+            ("native-postgres-session-activity", cockroach.clone(), ""),
+            ("connection-diagnostics", cockroach.clone(), ""),
+            ("plan", writable(&cockroach), r#","object":{"schema":"public","name":"t","kind":"table"},"changes":[],"write_environment":"development""#),
+            ("apply", writable(&cockroach), r#","object":{"schema":"public","name":"t","kind":"table"},"changes":[],"write_environment":"development""#),
+            ("native-sql-write-review", writable(&cockroach), r#","sql":"DELETE FROM t""#),
+            ("native-sql-write-review", cockroach.clone(), r#","sql":"DELETE FROM t""#),
+            ("query", cockroach.clone(), r#","sql":"SELECT 1; SELECT 2","sql_cursor":1"#),
+        ];
+        for (operation, source, extra) in refused {
+            assert!(!parses(operation, &source, extra), "{operation}");
+            // `connection-diagnostics` is SQL Server's alone; every other request is one PostgreSQL answers.
+            let postgres = source.replace("\"engine\":\"cockroach\"", "\"engine\":\"postgres\"");
+            assert_eq!(parses(operation, &postgres, extra), operation != "connection-diagnostics", "{operation}");
+        }
+    }
 
     #[test]
     fn only_covered_requests_are_answered_here() {

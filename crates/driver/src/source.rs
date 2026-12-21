@@ -118,6 +118,12 @@ impl Source {
         set(&self.ssh_bastion) || !self.ssh_jumps.is_empty()
     }
 
+    /// Whether the connection names CockroachDB. CockroachDB speaks the PostgreSQL wire protocol, so it shares the
+    /// PostgreSQL session code; every operation that reads its catalog checks this to use CockroachDB's own SQL.
+    pub fn is_cockroach(&self) -> bool {
+        self.engine == "cockroach"
+    }
+
     /// Whether the settings name a single server (`connectWithOptions`).
     pub fn complete(&self) -> bool {
         !self.host.is_empty() && self.port != 0 && !self.user.is_empty() && !self.database.is_empty()

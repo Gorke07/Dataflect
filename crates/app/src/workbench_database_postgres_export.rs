@@ -74,7 +74,7 @@ impl DatabasePage {
                 } else {
                     session.data_active()
                         && session.data.preview.is_some()
-                        && session.data.selected.as_ref().is_some_and(|relation| session.endpoint.engine.supports_full_workspace() || relation.kind == "table")
+                        && session.data.selected.as_ref().is_some_and(|relation| exports_every_relation(session.endpoint.engine) || relation.kind == "table")
                         && !session.data.edit.has_pending()
                 }
             })
@@ -224,3 +224,9 @@ impl DatabasePage {
 #[cfg(test)]
 #[path = "workbench_database_postgres_export_tests.rs"]
 mod tests;
+
+/// Whether the companion exports views and materialized views as well as tables: PostgreSQL, MySQL and CockroachDB
+/// do; SQL Server exports tables only.
+pub(super) fn exports_every_relation(engine: Engine) -> bool {
+    engine.supports_full_workspace() || engine == Engine::Cockroach
+}

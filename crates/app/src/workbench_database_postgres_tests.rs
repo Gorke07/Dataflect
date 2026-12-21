@@ -3,6 +3,9 @@ use super::*;
 #[path = "workbench_database_postgres_sqlserver_tests.rs"]
 pub(super) mod sqlserver;
 
+#[path = "workbench_database_postgres_cockroach_tests.rs"]
+mod cockroach;
+
 #[test]
 fn postgres_connection_test_parses_hosts_without_accepting_dsn_options() {
     let endpoint = Endpoint::parse("me@example.org@db.example.com inventory").unwrap();

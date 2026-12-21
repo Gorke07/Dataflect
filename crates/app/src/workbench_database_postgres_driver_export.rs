@@ -94,7 +94,7 @@ fn backup_request<'a>(endpoint: &'a Endpoint, password: &'a str, ca: Option<&'a 
     let operation = match endpoint.engine {
         Engine::Postgres => POSTGRES_BACKUP_OPERATION,
         Engine::Mysql => MYSQL_BACKUP_OPERATION,
-        Engine::SqlServer => return Err(ProbeError::BackupUnsupported),
+        Engine::SqlServer | Engine::Cockroach => return Err(ProbeError::BackupUnsupported),
     };
     Ok(Request::new(operation, endpoint, password, ca, None))
 }
@@ -391,6 +391,36 @@ mod tests {
 
     fn endpoint() -> Endpoint {
         Endpoint::parse_for(Engine::Postgres, "reader@localhost:5432 fixture").unwrap()
+    }
+
+    /// CockroachDB exports tables, views and materialized views with the grid's rules, and query results, through the
+    /// same builder; backups are refused.
+    #[test]
+    fn cockroach_export_requests_pass_its_wire_check() {
+        let endpoint = Endpoint::parse_for(Engine::Cockroach, "reader@localhost:26257 app").unwrap();
+        let browse = BrowseRequest {
+            filters: vec![BrowseFilter { column: "name".into(), value: "bir".into() }],
+            sorts: vec![BrowseSort { column: "price".into(), descending: true }],
+            search: Some("ok".into()),
+            ..BrowseRequest::default()
+        };
+        for kind in ["table", "view", "materialized view"] {
+            let relation = RemoteRelation { schema: "public".into(), name: "items".into(), kind: kind.into() };
+            for format in [ExportFormat::Csv, ExportFormat::JsonLines] {
+                for browse in [&browse, &BrowseRequest::default()] {
+                    let request =
+                        export_request(&endpoint, "fixture-secret", Some("fixture CA"), ExportSource::Relation { relation: &relation, browse }, format)
+                            .unwrap();
+                    assert_eq!(request.validate_wire(), Ok(()), "{kind}");
+                }
+            }
+        }
+        let values = std::collections::BTreeMap::from([("key".into(), database::SqlParameter::Text("bir".into()))]);
+        for source in [ExportSource::Query("SELECT 1"), ExportSource::BoundQuery { sql: "SELECT id FROM items WHERE name = {{key}}", values: &values }] {
+            let request = export_request(&endpoint, "fixture-secret", None, source, ExportFormat::Csv).unwrap();
+            assert_eq!(request.validate_wire(), Ok(()));
+        }
+        assert_eq!(backup_request(&endpoint, "fixture-secret", None).err(), Some(ProbeError::BackupUnsupported));
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub(super) use protocol::check_compatibility;
 
 #[path = "workbench_database_postgres_driver_sqlserver.rs"]
 pub(super) mod sql_server;
+
+#[path = "workbench_database_postgres_driver_cockroach.rs"]
+pub(super) mod cockroach;
 use sql_server::valid_sql_server_identifier;
 
 #[path = "workbench_database_postgres_driver_recovery_cancel.rs"]
@@ -182,6 +185,12 @@ pub(super) enum ReadIssue {
     Cancelled,
     Timeout,
     Failed,
+    /// The server is not the engine the connection names: CockroachDB reached as PostgreSQL, or the reverse.
+    EngineMismatch,
+    /// A CockroachDB release outside the range the companion was verified against.
+    UnsupportedServerVersion,
+    /// CockroachDB aborted the read so it could be retried, as its serializable transactions do under contention.
+    TransactionRetry,
 }
 
 impl ReadIssue {
@@ -204,6 +213,11 @@ impl ReadIssue {
             Self::Cancelled => t("Database operation cancelled."),
             Self::Timeout => t("Database operation timed out."),
             Self::Failed => t("The database could not complete the request."),
+            Self::EngineMismatch => t(
+                "The server is a different database engine than this connection names. Choose CockroachDB for a CockroachDB server and PostgreSQL for a PostgreSQL server.",
+            ),
+            Self::UnsupportedServerVersion => t("This CockroachDB release is not supported. Connect to CockroachDB v25."),
+            Self::TransactionRetry => t("CockroachDB asked to retry the transaction because of contention. Nothing was changed. Run it again."),
         }
     }
 }
@@ -366,7 +380,8 @@ pub(super) fn session_activity(endpoint: &Endpoint, password: &str, ca: Option<&
     let (operation, columns): (_, &[&str]) = match endpoint.engine {
         Engine::Postgres => ("native-postgres-session-activity", &["Session ID", "State", "State age (s)", "Wait / stage", "Blocking sessions"]),
         Engine::Mysql => ("session-activity", &["Session ID", "State", "State age (s)", "Wait / stage"]),
-        Engine::SqlServer => return Err(ProbeError::Rejected),
+        // CockroachDB session activity is not offered: its companion refuses it.
+        Engine::SqlServer | Engine::Cockroach => return Err(ProbeError::Rejected),
     };
     let reply: GridReply = run(Request::new(operation, endpoint, password, ca, None), cancellation, GRID_RESPONSE_BYTES)?;
     if reply.grid.columns != columns || reply.grid.hidden_columns != 0 {
@@ -954,6 +969,7 @@ impl<'a> Request<'a> {
                 Engine::Postgres => "postgres",
                 Engine::Mysql => "mysql",
                 Engine::SqlServer => "sqlserver",
+                Engine::Cockroach => "cockroach",
             },
             host: &endpoint.host,
             port: endpoint.port,
@@ -1189,7 +1205,8 @@ impl CatalogReply {
 
 fn valid_relation(engine: Engine, relation: &RemoteRelation) -> bool {
     (matches!(relation.kind.as_str(), "table" | "view")
-        || engine == Engine::Postgres && matches!(relation.kind.as_str(), "materialized view" | "foreign table"))
+        || engine == Engine::Postgres && matches!(relation.kind.as_str(), "materialized view" | "foreign table")
+        || engine == Engine::Cockroach && relation.kind == "materialized view")
         && valid_identifier_for_engine(engine, &relation.schema)
         && valid_identifier_for_engine(engine, &relation.name)
 }
@@ -1223,7 +1240,7 @@ impl SqlCatalog {
                 || bytes > COMPLETION_IDENTIFIER_BYTES
                 || !valid_identifier_for_engine(engine, &table.schema)
                 || !valid_identifier_for_engine(engine, &table.name)
-                || (engine != Engine::Postgres && table.unqualified_visible)
+                || (!engine.speaks_postgres() && table.unqualified_visible)
                 || !tables.insert((&table.schema, &table.name))
                 || table.columns.is_empty()
                 || !table.columns.iter().all(|column| valid_identifier_for_engine(engine, column))

@@ -635,6 +635,7 @@ Close {}
 Close {}?	
 Closing a terminal ends the programs running in it.	
 Closing the window loses everything since the last save.	
+CockroachDB asked to retry the transaction because of contention. Nothing was changed. Run it again.	
 Code	
 Continuous aggregate	
 Dataflect Runtime is missing from this build.	
@@ -2466,6 +2467,7 @@ New File…
 New File… (⌘N)	
 New Folder…	
 New Group…	
+New CockroachDB connection…	
 New MySQL / MariaDB connection…	
 New PostgreSQL connection…	
 New SQL Server connection…	
@@ -4564,6 +4566,7 @@ The server definition was shortened.
 The server did not answer within 60 seconds.	
 The server did not answer. Check the address, your network or VPN, and any firewall.	
 The server gave two different document versions for this file.	
+The server is a different database engine than this connection names. Choose CockroachDB for a CockroachDB server and PostgreSQL for a PostgreSQL server.	
 The server is not in known_hosts yet. Run “ssh {}” once in a terminal and accept its key.	
 The server no longer accepts an account password: use a personal access token as the password (or sign in with the GitHub CLI: gh auth login).	
 The server protects this branch and refuses direct pushes: push to another branch and open a pull request.	
@@ -4696,6 +4699,7 @@ These files would be overwritten ({0} and {1} more): commit or stash your change
 These files would be overwritten ({}): commit or stash your changes first.	
 They stay on {}: the next Sync brings them back. To remove them there too, push with force after the reset (Git: Push (Force)…).	
 They were not found.	
+This CockroachDB release is not supported. Connect to CockroachDB v25.	
 This SQL Server table does not meet the requirements for reviewed row editing.	
 This SQLite table has features that prevent reviewed row edits.	
 This animation has {0} frames of {1} × {2} pixels, too large to play.	

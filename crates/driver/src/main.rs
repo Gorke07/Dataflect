@@ -12,6 +12,7 @@ mod browse;
 mod cancel_event;
 mod catalog_sql;
 mod changes;
+mod cockroach;
 mod data;
 mod data_scan;
 mod diagnosis;

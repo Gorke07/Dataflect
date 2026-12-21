@@ -91,9 +91,15 @@ pub async fn sql_catalog(source: &Source, priority: &Object) -> Result<Catalog, 
     postgres::with_session(source, BUDGET, async |session| {
         let client = &session.client;
         client.batch_execute("begin read only").await.map_err(postgres::session_issue)?;
-        let (found, _) = crate::browse::text_rows(client, "SELECT 1 FROM pg_catalog.pg_extension WHERE extname='timescaledb'", &[], 1).await?;
-        let timescale = !found.is_empty();
-        let hidden = if timescale { format!(" AND {} AND {}", crate::browse::TIMESCALE_SCHEMA, crate::browse::TIMESCALE_CHUNK) } else { String::new() };
+        // CockroachDB has no TimescaleDB; its own `crdb_internal` schema and its hidden columns, which `SELECT *`
+        // leaves out, are no names to complete.
+        let (timescale, hidden) = if source.is_cockroach() {
+            (false, format!(" AND {} AND NOT a.attishidden", crate::cockroach::INTERNAL_SCHEMAS))
+        } else {
+            let (found, _) = crate::browse::text_rows(client, "SELECT 1 FROM pg_catalog.pg_extension WHERE extname='timescaledb'", &[], 1).await?;
+            let timescale = !found.is_empty();
+            (timescale, if timescale { format!(" AND {} AND {}", crate::browse::TIMESCALE_SCHEMA, crate::browse::TIMESCALE_CHUNK) } else { String::new() })
+        };
         // The selected relation's columns first, then one physical ordinal across all peers at a time.
         let sql = format!(
             "SELECT n.nspname,c.relname,a.attname,COALESCE(pg_catalog.pg_table_is_visible(c.oid), FALSE)

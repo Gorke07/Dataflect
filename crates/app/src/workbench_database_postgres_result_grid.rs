@@ -148,7 +148,8 @@ impl DatabasePage {
             .children(navigation.row_selection.summary().map(|summary| div().min_w_0().truncate().text_color(c(p.text)).child(summary)))
             .when(
                 view == WorkspaceView::Data
-                    && (session.endpoint.engine.supports_full_workspace() || session.data.selected.as_ref().is_some_and(|relation| relation.kind == "table")),
+                    && (super::remote_export::exports_every_relation(session.endpoint.engine)
+                        || session.data.selected.as_ref().is_some_and(|relation| relation.kind == "table")),
                 |row| row.child(self.postgres_data_actions(session, p, cx)),
             )
             .when(query_result, |row| row.child(self.button(ToolbarAction::ExportRemote, p, cx)))
@@ -396,7 +397,7 @@ impl DatabasePage {
         let password = session.password.clone();
         let ca = session.ca.clone();
         let dialect = match endpoint.engine {
-            Engine::Postgres => database::SqlDialect::Postgres,
+            Engine::Postgres | Engine::Cockroach => database::SqlDialect::Postgres,
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
         };
@@ -500,7 +501,8 @@ impl DatabasePage {
     pub(in crate::workbench::database_glue) fn postgres_copy_scope(&self) -> Option<copy_rows::Scope<'_>> {
         let session = self.postgres.session.as_ref()?;
         let dialect = match session.endpoint.engine {
-            Engine::Postgres => database::SqlDialect::Postgres,
+            // Copied rows become PostgreSQL text, which CockroachDB reads.
+            Engine::Postgres | Engine::Cockroach => database::SqlDialect::Postgres,
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
         };

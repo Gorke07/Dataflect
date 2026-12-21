@@ -38,7 +38,8 @@ impl Endpoint {
         let database = parts.next()?;
         if parts.next().is_some()
             || user.is_empty()
-            || (engine.supports_full_workspace() && (user.len() > 255 || user.contains([':', '/', '\\']) || database.len() > 255))
+            || ((engine.supports_full_workspace() || engine == Engine::Cockroach)
+                && (user.len() > 255 || user.contains([':', '/', '\\']) || database.len() > 255))
             || address.chars().any(char::is_control)
         {
             return None;
@@ -123,7 +124,9 @@ impl Endpoint {
         if self.mysql_session_time_zone().is_some_and(|time_zone| self.engine != Engine::Mysql || !valid_mysql_session_time_zone(time_zone)) {
             return false;
         }
-        if self.engine == Engine::SqlServer {
+        // SQL Server and CockroachDB connect straight to the server with a password: neither SSH routes nor client
+        // certificates were verified for them, and their companion paths refuse both.
+        if matches!(self.engine, Engine::SqlServer | Engine::Cockroach) {
             return self.port != 0
                 && Self::valid_user(self.engine, &self.user)
                 && Self::valid_database(self.engine, &self.database)

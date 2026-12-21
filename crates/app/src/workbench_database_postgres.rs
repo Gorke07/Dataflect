@@ -156,6 +156,10 @@ enum Engine {
     Postgres,
     Mysql,
     SqlServer,
+    /// CockroachDB, over the PostgreSQL wire protocol. It has a read-only workspace: browsing, structure,
+    /// relationships, queries, plans and exports. Every write, recovery, import, transfer and comparison path is
+    /// refused for it, in the companion and here (`validate_wire`).
+    Cockroach,
 }
 
 impl Engine {
@@ -163,7 +167,8 @@ impl Engine {
         match self {
             Self::Postgres => Some(super::recovery_jobs_store::Engine::Postgres),
             Self::Mysql => Some(super::recovery_jobs_store::Engine::Mysql),
-            Self::SqlServer => None,
+            // CockroachDB has its own BACKUP and RESTORE, which pg_dump cannot stand in for.
+            Self::SqlServer | Self::Cockroach => None,
         }
     }
 
@@ -171,11 +176,18 @@ impl Engine {
         matches!(self, Self::Postgres | Self::Mysql)
     }
 
+    /// Whether the server reads PostgreSQL SQL and catalog shapes: names, relation kinds and the completion catalog
+    /// are checked as PostgreSQL's. This says nothing about which operations the engine supports.
+    fn speaks_postgres(self) -> bool {
+        matches!(self, Self::Postgres | Self::Cockroach)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::Mysql => "MySQL / MariaDB",
             Self::SqlServer => "SQL Server",
+            Self::Cockroach => "CockroachDB",
         }
     }
 
@@ -184,6 +196,7 @@ impl Engine {
             Self::Postgres => 5432,
             Self::Mysql => 3306,
             Self::SqlServer => 1433,
+            Self::Cockroach => 26257,
         }
     }
 }
@@ -435,7 +448,7 @@ impl PostgresPreview {
             .unwrap_or_else(|| match endpoint.engine {
                 Engine::Mysql => endpoint.database.clone(),
                 Engine::SqlServer => "dbo".into(),
-                Engine::Postgres => "public".into(),
+                Engine::Postgres | Engine::Cockroach => "public".into(),
             });
         Some(cx.background_spawn(async move {
             let snapshot =
@@ -475,6 +488,8 @@ impl PostgresPreview {
             Engine::Postgres => database::SqlDialect::Postgres,
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
+            // Designs become DDL a workspace applies; CockroachDB has no write path here.
+            Engine::Cockroach => return None,
         };
         let schema = session
             .data
@@ -702,6 +717,9 @@ impl PostgresPreview {
     pub(super) fn write_access_label(&self) -> &'static str {
         if self.client_identity_active() {
             t("Read-only")
+        } else if self.session.as_ref().is_some_and(|session| session.endpoint.engine == Engine::Cockroach) {
+            // CockroachDB connections only read: no policy or environment can enable writes.
+            t("Read-only")
         } else if self.editing_armed() {
             t("Staged edits enabled")
         } else if self.session.as_ref().is_some_and(|session| session.endpoint.engine == Engine::SqlServer) {
@@ -918,7 +936,7 @@ impl DatabasePage {
     }
 
     fn prompt_database_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer];
+        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach];
         let mut items: Vec<_> = engines.iter().map(|engine| pick_item(engine.label(), None)).collect();
         let recovery = (!self.postgres.connected()).then_some(items.len());
         if recovery.is_some() {
@@ -1406,6 +1424,8 @@ fn completion_matcher(endpoint: &Endpoint, tables: &[PostgresCompletionRelation]
         Engine::Postgres => PostgresCompletion::new(tables, timescale),
         Engine::Mysql => PostgresCompletion::for_mysql(&endpoint.database, tables),
         Engine::SqlServer => PostgresCompletion::for_sql_server(tables),
+        // CockroachDB reads PostgreSQL SQL; it has no TimescaleDB.
+        Engine::Cockroach => PostgresCompletion::new(tables, false),
     }
 }
 

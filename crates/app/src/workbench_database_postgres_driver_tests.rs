@@ -234,6 +234,9 @@ fn accepts_only_closed_native_read_failure_codes_and_envelopes() {
         ("cancelled", ProbeError::Cancelled),
         ("timeout", ProbeError::TimedOut),
         ("failed", ProbeError::ReadIssue(ReadIssue::Failed)),
+        ("engine_mismatch", ProbeError::ReadIssue(ReadIssue::EngineMismatch)),
+        ("unsupported_server_version", ProbeError::ReadIssue(ReadIssue::UnsupportedServerVersion)),
+        ("transaction_retry", ProbeError::ReadIssue(ReadIssue::TransactionRetry)),
     ] {
         let receipt = format!(r#"{{"native_read_issue":{{"code":"{code}"}}}}"#);
         assert_eq!(parse(receipt.as_bytes()), Err(expected));

@@ -78,6 +78,8 @@ impl From<Issue> for SchemaError {
             Issue::TlsFailed => "failed to connect: TLS verification failed",
             Issue::AuthenticationFailed => "failed to connect: password authentication failed",
             Issue::PermissionDenied => "failed to connect: permission denied",
+            Issue::EngineMismatch => "failed to connect: the server is not the database engine the connection names",
+            Issue::UnsupportedServerVersion => "failed to connect: this CockroachDB release is not supported",
             _ => "failed to connect to the PostgreSQL server",
         };
         Self { text: text.into(), interrupted: matches!(issue, Issue::Timeout | Issue::Cancelled), ssh: None, server: None }
@@ -882,16 +884,16 @@ pub(crate) fn validate(snapshot: &Snapshot) -> Result<(), SchemaError> {
     Ok(())
 }
 
-/// `requireVisibleCatalogObject` with the Go driver's error texts: the object must still be in the object list,
-/// with the same kind.
-pub(crate) async fn require_visible(client: &tokio_postgres::Client, object: &Object) -> Result<(), SchemaError> {
+/// `requireVisibleCatalogObject` with the Go driver's error texts: the object must still be in the object list of
+/// PostgreSQL or CockroachDB, with the same kind.
+pub(crate) async fn require_visible_in(client: &tokio_postgres::Client, object: &Object, cockroach: bool) -> Result<(), SchemaError> {
     if object.name.is_empty() || object.name.contains('\0') || object.schema.contains('\0') {
         return Err(SchemaError::new("Choose an object from the catalog."));
     }
     let key = |sql: &str| format!("CAST({sql} AS text) COLLATE \"C\"");
     let statement = format!(
         "SELECT object_schema, object_name, object_kind FROM ({}) AS candidate WHERE {} = {} AND {} = {} LIMIT 2",
-        sql::OBJECT_LIST_SOURCE,
+        if cockroach { crate::cockroach::object_list_source().into() } else { std::borrow::Cow::Borrowed(sql::OBJECT_LIST_SOURCE) },
         key("object_schema"),
         key("$1"),
         key("object_name"),
@@ -921,18 +923,21 @@ pub async fn object_relationships(source: &Source, object: &Object) -> Result<Sn
     if source.engine == "mysql" {
         return object_relationships_mysql(source, object).await;
     }
+    let cockroach = source.is_cockroach();
     postgres::with_session(source, DEFAULT_OPERATION_TIMEOUT, async |session| {
         let client = &session.client;
-        execute(client, "begin isolation level repeatable read read only").await?;
+        // CockroachDB runs every transaction serializable unless its cluster enables REPEATABLE READ: ask for the
+        // read-only transaction it always has rather than an isolation level it may silently change.
+        execute(client, if cockroach { "begin read only" } else { "begin isolation level repeatable read read only" }).await?;
         execute(client, "SET LOCAL search_path TO pg_catalog").await?;
-        require_visible(client, object).await?;
+        require_visible_in(client, object, cockroach).await?;
         let mappings = if object.kind != "view" && object.kind != "materialized view" {
             let statement = format!("{} LIMIT {}", sql::RELATIONSHIPS, RELATIONSHIP_MAPPINGS + 1);
             rows(client, &statement, &[&object.schema, &object.name], usize::MAX).await?.0
         } else {
             Vec::new()
         };
-        let snapshot = relationship_snapshot("postgres", object, &mappings)?;
+        let snapshot = relationship_snapshot(if cockroach { "cockroach" } else { "postgres" }, object, &mappings)?;
         checked_relationships(&snapshot)?;
         // The Go driver rolls back in a deferred call and ignores its result.
         let _ = client.batch_execute("rollback").await;

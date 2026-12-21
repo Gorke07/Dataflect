@@ -1051,7 +1051,7 @@ pub(crate) async fn relation_structure(source: &Source, object: &crate::browse::
                 columns.truncated = true;
                 continue;
             }
-            let mut column = StructureColumn { name, data_type, nullable, default: None, primary_key, identity, generated };
+            let mut column = StructureColumn { name, data_type, nullable, default: None, primary_key, identity, generated, hidden: false };
             match expression.filter(|expression| !expression.is_empty()) {
                 Some(expression) => column.default = Some(structure_text(&expression, TEXT_BYTES)),
                 None if has_expression => columns.truncated = true,

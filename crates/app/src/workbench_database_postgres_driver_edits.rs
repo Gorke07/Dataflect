@@ -236,7 +236,8 @@ fn set_row_write_environment(request: &mut Request<'_>, engine: Engine, environm
     match engine {
         Engine::Postgres => request.write_environment = Some(environment),
         Engine::Mysql => request.native_review = Some(environment),
-        Engine::SqlServer => return Err(ProbeError::Rejected),
+        // CockroachDB row edits are not offered: its companion refuses `plan` and `apply`.
+        Engine::SqlServer | Engine::Cockroach => return Err(ProbeError::Rejected),
     }
     Ok(())
 }
@@ -308,7 +309,7 @@ mod tests {
                         assert_eq!(request["native_review"], "development");
                         assert!(request.get("write_environment").is_none());
                     }
-                    Engine::SqlServer => unreachable!(),
+                    Engine::SqlServer | Engine::Cockroach => unreachable!(),
                 }
             }
         }
@@ -492,7 +493,7 @@ impl PlanReply {
             .map(|(update, draft)| match engine {
                 Engine::Postgres => update.verify_postgres(draft),
                 Engine::Mysql => mysql::verify(update, relation, draft),
-                Engine::SqlServer => Err(ProbeError::Rejected),
+                Engine::SqlServer | Engine::Cockroach => Err(ProbeError::Rejected),
             })
             .collect::<Result<_, _>>()?;
         if statements.iter().map(|step| step.sql.len() + step.guard_sql.len()).sum::<usize>() > MAX_REVIEW_SQL_BYTES {

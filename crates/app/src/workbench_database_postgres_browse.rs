@@ -746,7 +746,8 @@ impl DatabasePage {
                 let Some(session) = self.postgres.session.as_ref().filter(|session| session.can_open_sql()) else { return };
                 let Some(relation) = &session.data.selected else { return };
                 let dialect = match session.endpoint.engine {
-                    Engine::Postgres => SqlDialect::Postgres,
+                    // CockroachDB reads PostgreSQL SQL.
+                    Engine::Postgres | Engine::Cockroach => SqlDialect::Postgres,
                     Engine::Mysql => SqlDialect::Mysql,
                     Engine::SqlServer => return,
                 };

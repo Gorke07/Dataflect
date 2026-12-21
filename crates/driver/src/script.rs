@@ -67,7 +67,12 @@ impl ScriptIssue {
     /// `queryScriptFailure`: the read issue's code, with no statement for a failure to reach or log in to the server.
     fn failure(issue: &Issue, statement: usize) -> Self {
         let code = issue.code();
-        let statement = if matches!(code, "authentication_failed" | "tls_failed" | "connection_failed") { 0 } else { statement };
+        // A server that is not the named engine is refused at login, before any statement.
+        let statement = if matches!(code, "authentication_failed" | "tls_failed" | "connection_failed" | "engine_mismatch" | "unsupported_server_version") {
+            0
+        } else {
+            statement
+        };
         Self { code, statement }
     }
 }

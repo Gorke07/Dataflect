@@ -18,12 +18,16 @@ const MYSQL_CATALOG_VERSION: u8 = 3;
 const SQL_SERVER_CATALOG_VERSION: u8 = 4;
 const TLS_ROLLOVER_CATALOG_VERSION: u8 = 5;
 const MYSQL_TIME_ZONE_CATALOG_VERSION: u8 = 6;
+/// The first catalog that may hold a CockroachDB profile. An older Dataflect cannot read the engine, so a catalog
+/// holding one carries this version and older builds refuse it as a whole instead of misreading it.
+const COCKROACH_CATALOG_VERSION: u8 = 7;
 const MAX_PROFILES: usize = 32;
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 const CATALOG_NAME: &str = "profiles.json";
 const CLEANUP_NAME: &str = "credential-cleanup.json";
 const CLEANUP_VERSION: u8 = 1;
 const SQL_SERVER_CLEANUP_VERSION: u8 = 2;
+const COCKROACH_CLEANUP_VERSION: u8 = 3;
 const MAX_CLEANUP_INTENTS: usize = 64;
 const MAX_CLEANUP_BYTES: u64 = 96 * 1024;
 
@@ -328,6 +332,7 @@ impl Store {
             Engine::Postgres => "postgres",
             Engine::Mysql => "mysql",
             Engine::SqlServer => "sqlserver",
+            Engine::Cockroach => "cockroach",
         };
         crate::fsutil::profile_key(&format!("dataflect-native-{backend}:{id}"), Some(&self.directory))
     }
@@ -346,7 +351,7 @@ impl Store {
             return Err(invalid_catalog().into());
         }
         let mut catalog: Catalog = serde_json::from_slice(&data).map_err(|_| invalid_catalog())?;
-        if !matches!(catalog.version, 1..=MYSQL_TIME_ZONE_CATALOG_VERSION) || catalog.profiles.len() > MAX_PROFILES {
+        if !matches!(catalog.version, 1..=COCKROACH_CATALOG_VERSION) || catalog.profiles.len() > MAX_PROFILES {
             return Err(invalid_catalog().into());
         }
         let mut names = HashSet::new();
@@ -356,6 +361,7 @@ impl Store {
             if (catalog.version == 1 && profile.environment != Environment::Unclassified)
                 || (catalog.version < MYSQL_CATALOG_VERSION && profile.endpoint.engine != Engine::Postgres)
                 || (catalog.version < SQL_SERVER_CATALOG_VERSION && profile.endpoint.engine == Engine::SqlServer)
+                || (catalog.version < COCKROACH_CATALOG_VERSION && profile.endpoint.engine == Engine::Cockroach)
                 || (catalog.version < TLS_ROLLOVER_CATALOG_VERSION && profile.recovery_binding.is_some())
                 || (catalog.version < MYSQL_TIME_ZONE_CATALOG_VERSION && profile.endpoint.mysql_session_time_zone().is_some())
                 || !ids.insert(profile.id.as_str())
@@ -632,7 +638,9 @@ impl CatalogTransaction {
     }
 
     fn write_profiles(&self, profiles: Vec<Profile>) -> gpui::Result<()> {
-        let version = if profiles.iter().any(|profile| profile.endpoint.mysql_session_time_zone().is_some()) {
+        let version = if profiles.iter().any(|profile| profile.endpoint.engine == Engine::Cockroach) {
+            COCKROACH_CATALOG_VERSION
+        } else if profiles.iter().any(|profile| profile.endpoint.mysql_session_time_zone().is_some()) {
             MYSQL_TIME_ZONE_CATALOG_VERSION
         } else if profiles.iter().any(|profile| profile.recovery_binding.is_some()) {
             TLS_ROLLOVER_CATALOG_VERSION
@@ -705,7 +713,13 @@ impl CatalogTransaction {
 }
 
 fn cleanup_version(intents: &[CleanupIntent]) -> u8 {
-    if intents.iter().any(|intent| intent.engine == Engine::SqlServer) { SQL_SERVER_CLEANUP_VERSION } else { CLEANUP_VERSION }
+    if intents.iter().any(|intent| intent.engine == Engine::Cockroach) {
+        COCKROACH_CLEANUP_VERSION
+    } else if intents.iter().any(|intent| intent.engine == Engine::SqlServer) {
+        SQL_SERVER_CLEANUP_VERSION
+    } else {
+        CLEANUP_VERSION
+    }
 }
 
 fn check_insert(profiles: &[Profile], profile: &Profile) -> gpui::Result<()> {

@@ -820,6 +820,7 @@ fn can_choose_update(session: &Session, preview: &Preview) -> bool {
         Engine::Postgres => true,
         Engine::Mysql => editor.has_verified_primary_key,
         Engine::SqlServer => editor.sqlserver_target.is_some(),
+        Engine::Cockroach => false,
     };
     eligible
         && preview

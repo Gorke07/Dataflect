@@ -146,6 +146,18 @@ mod tests {
         })
     }
 
+    /// A reply of the real companion against CockroachDB v25.4.
+    #[test]
+    fn real_cockroach_relationships_pass_the_app_checks() {
+        let snapshot = serde_json::from_str::<Reply>(super::super::cockroach::captured::RELATIONSHIPS_ORDERS).unwrap().snapshot;
+        let focal = RemoteRelation { schema: "public".into(), name: "orders".into(), kind: "table".into() };
+        let graph = snapshot.graph(Engine::Cockroach, &focal).unwrap();
+        assert_eq!(graph.edges().len(), 1);
+        assert_eq!(graph.edges()[0].name.as_deref(), Some("orders_item_id_fkey"));
+        let snapshot = serde_json::from_str::<Reply>(super::super::cockroach::captured::RELATIONSHIPS_ORDERS).unwrap().snapshot;
+        assert!(snapshot.graph(Engine::Postgres, &focal).is_none(), "a CockroachDB reply never answers a PostgreSQL request");
+    }
+
     #[test]
     fn er_receipt_preserves_exact_composite_edges_and_reports_limits() {
         let focal = RemoteRelation { schema: "S".into(), name: "focal".into(), kind: "table".into() };

@@ -13,6 +13,14 @@ pub enum Issue {
     ConnectionFailed,
     TlsFailed,
     Failed,
+    /// The server is not the engine the profile names: a CockroachDB server reached through a PostgreSQL profile,
+    /// or the reverse. Checked at login, before any statement runs.
+    EngineMismatch,
+    /// A CockroachDB server outside the release range the driver was verified against.
+    UnsupportedServerVersion,
+    /// CockroachDB aborted the transaction so that it can be retried (SQLSTATE 40001, `restart transaction`), as its
+    /// serializable transactions do under contention. Nothing is retried here: the user runs the request again.
+    TransactionRetry,
     /// An SSH bastion failure, which the Go driver replies with as `ssh_issue` and its text instead of a read issue.
     Ssh(crate::ssh::SshIssue),
 }
@@ -28,6 +36,9 @@ impl Issue {
             Self::ConnectionFailed => "connection_failed",
             Self::TlsFailed => "tls_failed",
             Self::Failed => "failed",
+            Self::EngineMismatch => "engine_mismatch",
+            Self::UnsupportedServerVersion => "unsupported_server_version",
+            Self::TransactionRetry => "transaction_retry",
             Self::Ssh(crate::ssh::SshIssue::TlsRequired) => "tls_failed",
             Self::Ssh(_) => "connection_failed",
         }
@@ -38,6 +49,11 @@ impl Issue {
         match code {
             // SQLSTATE 57014 is also used by pg_cancel_backend and CancelRequest.
             "57014" if message == "canceling statement due to statement timeout" => Self::Timeout,
+            // CockroachDB words its statement timeout differently; PostgreSQL never sends this text.
+            "57014" if message == "query execution canceled due to statement timeout" => Self::Timeout,
+            // CockroachDB's retry errors all start so; PostgreSQL's serialization failures read otherwise and keep
+            // the Go driver's mapping.
+            "40001" if message.starts_with("restart transaction:") => Self::TransactionRetry,
             "28P01" => Self::AuthenticationFailed,
             "28000" | "42501" => Self::PermissionDenied,
             "42601" => Self::SyntaxError,
@@ -66,6 +82,14 @@ mod tests {
         for (code, message, issue) in [
             ("57014", "canceling statement due to statement timeout", Issue::Timeout),
             ("57014", "canceling statement due to user request", Issue::Failed),
+            ("57014", "query execution canceled due to statement timeout", Issue::Timeout),
+            ("57014", "query execution canceled", Issue::Failed),
+            (
+                "40001",
+                "restart transaction: TransactionRetryWithProtoRefreshError: injected by `inject_retry_errors_enabled` session variable",
+                Issue::TransactionRetry,
+            ),
+            ("40001", "could not serialize access due to concurrent update", Issue::Failed),
             ("28P01", "", Issue::AuthenticationFailed),
             ("28000", "", Issue::PermissionDenied),
             ("42501", "", Issue::PermissionDenied),
