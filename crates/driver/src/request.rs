@@ -227,7 +227,7 @@ impl Request {
             }
             // A reviewed SQL write. Parameters Go refuses while decoding (none, too many or badly named) are left to it.
             "native-sql-write-review" | "native-sql-write-apply" => {
-                matches!(self.source.engine.as_str(), "postgres" | "mysql")
+                (matches!(self.source.engine.as_str(), "postgres" | "mysql") || crate::sqlserver::valid_direct_source(&self.source))
                     && self.source.direct_tls()
                     && self.browse.is_none()
                     && self.schema_name.is_none()

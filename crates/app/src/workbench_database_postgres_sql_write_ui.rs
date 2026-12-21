@@ -31,7 +31,7 @@ impl DatabasePage {
                 actions = actions.child(self.sql_write_button(editor, Action::Back, true, p, cx)).child(self.sql_write_button(
                     editor,
                     Action::Confirm,
-                    plan.matched_rows != 0 && self.postgres.policy.allows_for(&attempt.profile.endpoint, attempt.profile.environment),
+                    plan.matched_rows != 0 && self.postgres.policy.allows_sql_write(&attempt.profile.endpoint, attempt.profile.environment),
                     p,
                     cx,
                 ));

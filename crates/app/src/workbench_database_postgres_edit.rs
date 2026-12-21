@@ -399,6 +399,11 @@ pub(super) fn write_profile(profile: &Profile) -> Option<(Profile, driver::Write
     row_write_profile(profile)
 }
 
+/// The profile and environment of a reviewed SQL write: SQL Server writes as its row edits do.
+pub(super) fn sql_write_profile(profile: &Profile) -> Option<(Profile, driver::WriteEnvironment)> {
+    if profile.endpoint.engine == Engine::SqlServer { row_write_profile(profile) } else { write_profile(profile) }
+}
+
 fn row_write_profile(profile: &Profile) -> Option<(Profile, driver::WriteEnvironment)> {
     let environment = match profile.environment {
         Environment::Development => driver::WriteEnvironment::Development,

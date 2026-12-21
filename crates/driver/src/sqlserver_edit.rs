@@ -481,7 +481,7 @@ fn update_sql(object: &Object, edit: &Edit) -> String {
     format!("UPDATE {target} SET {} OUTPUT {} WHERE {key}=@key AND {version}=@rowversion", assignments.join(","), projection.join(","))
 }
 
-const PERMISSION_PROOF: &str = "SELECT CONVERT(bit,CASE WHEN
+pub(crate) const PERMISSION_PROOF: &str = "SELECT CONVERT(bit,CASE WHEN
 	HAS_PERMS_BY_NAME(NULL,'DATABASE','VIEW DEFINITION')=1
 	AND HAS_PERMS_BY_NAME(N'sys.sql_expression_dependencies','OBJECT','SELECT')=1
 	AND NOT EXISTS (SELECT 1 FROM sys.database_permissions AS p
@@ -489,7 +489,7 @@ const PERMISSION_PROOF: &str = "SELECT CONVERT(bit,CASE WHEN
 		WHERE p.state='D' AND p.permission_name IN ('VIEW DEFINITION','VIEW SECURITY DEFINITION','CONTROL'))
 	THEN 1 ELSE 0 END)";
 
-fn table_proof() -> String {
+pub(crate) fn table_proof() -> String {
     format!(
         "SELECT o.object_id,CONVERT(varchar(33),o.create_date,126),CONVERT(varchar(33),o.modify_date,126),
 	(SELECT COUNT(*) FROM sys.indexes AS i JOIN sys.index_columns AS k ON k.object_id=i.object_id AND k.index_id=i.index_id

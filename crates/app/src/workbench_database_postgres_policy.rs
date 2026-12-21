@@ -187,6 +187,12 @@ impl Policy {
             }
     }
 
+    /// Whether a reviewed SQL write may target this connection: as reviewed writes for PostgreSQL and MySQL, and
+    /// only as a row edit for SQL Server.
+    pub(super) fn allows_sql_write(&self, endpoint: &Endpoint, environment: Environment) -> bool {
+        self.allows_for(endpoint, environment) || self.allows_sqlserver_row_write(endpoint, environment)
+    }
+
     pub(super) fn allows_sqlserver_row_write(&self, endpoint: &Endpoint, environment: Environment) -> bool {
         endpoint.engine == Engine::SqlServer
             && endpoint.validated()
@@ -667,6 +673,9 @@ mod tests {
         assert!(policy.allows_sqlserver_row_write(&endpoint, Environment::Staging));
         assert!(!policy.allows_sqlserver_row_write(&endpoint, Environment::Development));
         assert!(!policy.allows_sqlserver_row_write(&endpoint, Environment::Production));
+        // A SQL write to SQL Server is allowed exactly where a row edit is.
+        assert!(policy.allows_sql_write(&endpoint, Environment::Staging));
+        assert!(!policy.allows_sql_write(&endpoint, Environment::Development));
         let wrong_database = Endpoint::parse_for(Engine::SqlServer, "reader@db.example fixture").unwrap();
         assert_eq!(policy.classification(&wrong_database), Classification::Unlisted);
         assert!(!policy.allows_sqlserver_row_write(&wrong_database, Environment::Staging));

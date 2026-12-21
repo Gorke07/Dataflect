@@ -410,6 +410,15 @@ impl Store {
         )
     }
 
+    /// Authorize one reviewed SQL write: a SQL Server write as its row edits are, any other as a reviewed action.
+    pub(super) fn with_current_sql_write_profile<T>(&self, profile: &Profile, action: impl FnOnce() -> T) -> gpui::Result<T> {
+        if profile.endpoint.engine == Engine::SqlServer {
+            self.with_current_sqlserver_row_profile(profile, action)
+        } else {
+            self.with_current_profile(profile, action)
+        }
+    }
+
     /// Authorize one typed SQL Server row update using the current machine policy.
     pub(super) fn with_current_sqlserver_row_profile<T>(&self, profile: &Profile, action: impl FnOnce() -> T) -> gpui::Result<T> {
         self.with_current_write_profile(

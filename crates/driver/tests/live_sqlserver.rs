@@ -441,6 +441,138 @@ fn sqlserver_reads_match_the_go_driver() {
     edit_refusals_match(&server);
     #[cfg(feature = "test-machine-policy")]
     edits_apply(&server);
+    server.exec("app", SQL_WRITE_FIXTURE);
+    sql_writes_need_the_machine_policy(&server);
+    #[cfg(feature = "test-machine-policy")]
+    sql_writes_apply(&server);
+}
+
+const SQL_WRITE_FIXTURE: &str = "
+CREATE TABLE dbo.sw (id int PRIMARY KEY, name nvarchar(40) NULL, price decimal(9,2) NULL, flag bit NOT NULL DEFAULT 0, rv rowversion);
+INSERT INTO dbo.sw (id, name, price) VALUES (1, N'bir', 1.50), (2, N'iki', NULL), (3, NULL, 3.00);
+CREATE TABLE dbo.sw_many (id int PRIMARY KEY, grp int NOT NULL);
+INSERT INTO dbo.sw_many (id, grp) SELECT TOP (60) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), 1 FROM sys.all_objects;
+CREATE TABLE dbo.sw_triggered (id int PRIMARY KEY, qty int NOT NULL);
+INSERT INTO dbo.sw_triggered (id, qty) VALUES (1, 1);
+EXEC('CREATE TRIGGER dbo.sw_audit ON dbo.sw_triggered AFTER UPDATE AS SET NOCOUNT ON');
+CREATE TABLE dbo.sw_dated (id int PRIMARY KEY, at datetime2 NULL);
+INSERT INTO dbo.sw_dated (id) VALUES (1);
+CREATE TABLE dbo.sw_identity (id int IDENTITY PRIMARY KEY, name nvarchar(10) NULL);
+CREATE TABLE dbo.sw_readonly (id int PRIMARY KEY, qty int NOT NULL);
+INSERT INTO dbo.sw_readonly (id, qty) VALUES (1, 1);
+GRANT SELECT, INSERT, UPDATE, DELETE ON dbo.sw TO app;
+GRANT SELECT, UPDATE ON dbo.sw_many TO app;
+GRANT SELECT, UPDATE ON dbo.sw_triggered TO app;
+GRANT SELECT, UPDATE ON dbo.sw_dated TO app;
+GRANT SELECT, INSERT ON dbo.sw_identity TO app;
+GRANT SELECT ON dbo.sw_readonly TO app;
+";
+
+const SQL_WRITE_REVIEW: &str = "native-sql-write-review";
+const SQL_WRITE_APPLY: &str = "native-sql-write-apply";
+
+/// A SQL write request, read-only for a review and writable for an apply.
+fn sql_write_request(operation: &str, port: u16, ca: &str, sql: &str, digest: Option<&str>, parameters: Option<serde_json::Value>) -> Vec<u8> {
+    request(operation, port, ca, |value| {
+        value["source"]["read_only"] = (operation == SQL_WRITE_REVIEW).into();
+        value["sql"] = sql.into();
+        let mut input = serde_json::json!({"environment": "staging"});
+        if let Some(digest) = digest {
+            input["digest"] = digest.into();
+        }
+        value["native_sql_write"] = input;
+        if let Some(parameters) = parameters {
+            value["parameters"] = parameters;
+        }
+    })
+}
+
+/// Without a machine policy a SQL Server write is refused before it connects, its review included.
+fn sql_writes_need_the_machine_policy(server: &Server) {
+    let ca = server.ca("ca");
+    for operation in [SQL_WRITE_REVIEW, SQL_WRITE_APPLY] {
+        let digest = (operation == SQL_WRITE_APPLY).then(|| "a".repeat(64));
+        let body = sql_write_request(operation, server.port, &ca, "UPDATE dbo.sw SET name = N'x' WHERE id = 1", digest.as_deref(), None);
+        let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &[]).0;
+        let reply: serde_json::Value = serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_default();
+        assert_eq!(reply["policy_denied"], true, "{}", outcome.stdout);
+    }
+}
+
+#[cfg(feature = "test-machine-policy")]
+fn sql_writes_apply(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let policy = server.dir.path().join("machine-policy.json");
+    let policy = policy.to_str().unwrap().to_owned();
+    let send = |operation: &str, sql: &str, digest: Option<&str>, parameters: Option<serde_json::Value>| -> serde_json::Value {
+        let body = sql_write_request(operation, port, &ca, sql, digest, parameters);
+        let env = [("DATAFLECT_TEST_MACHINE_POLICY", policy.as_str())];
+        let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &env).0;
+        assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+        serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))
+    };
+    let issue = |reply: &serde_json::Value| reply["native_sql_write_issue"]["code"].as_str().unwrap_or_default().to_owned();
+    let cell = |sql: &str| -> String {
+        let out = server.sql("app", &format!("SET NOCOUNT ON; SELECT 'v=' + {sql}")).unwrap();
+        out.lines().find_map(|line| line.trim().strip_prefix("v=").map(str::to_owned)).unwrap_or_else(|| "NULL".into())
+    };
+    let utf16_hex = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).map(|byte| format!("{byte:02X}")).collect::<String>();
+    let review_and_apply = |sql: &str, parameters: Option<serde_json::Value>| -> (serde_json::Value, serde_json::Value) {
+        let review = send(SQL_WRITE_REVIEW, sql, None, parameters.clone());
+        let digest = review["native_sql_write"]["digest"].as_str().unwrap_or_else(|| panic!("{review}")).to_owned();
+        let applied = send(SQL_WRITE_APPLY, sql, Some(&digest), parameters);
+        (review, applied)
+    };
+
+    // An update: review, apply, then the same apply again conflicts because the row changed.
+    let sql = "UPDATE dbo.sw SET name = N'yeni ü', price = 2 WHERE id = 1";
+    let review = send(SQL_WRITE_REVIEW, sql, None, None);
+    assert_eq!(review["native_sql_write"]["matched_rows"], 1, "{review}");
+    assert_eq!(review["native_sql_write"]["action"], "update");
+    let digest = review["native_sql_write"]["digest"].as_str().unwrap().to_owned();
+    let applied = send(SQL_WRITE_APPLY, sql, Some(&digest), None);
+    assert_eq!(applied["native_sql_write"]["rows"], 1, "{applied}");
+    assert_eq!(cell("CONVERT(varchar(80), CONVERT(varbinary(80), name), 2) FROM dbo.sw WHERE id = 1"), utf16_hex("yeni ü"));
+    assert_eq!(cell("CONVERT(varchar(20), price) FROM dbo.sw WHERE id = 1"), "2.00");
+    assert_eq!(issue(&send(SQL_WRITE_APPLY, sql, Some(&digest), None)), "conflict");
+
+    // A row changed between review and apply is a conflict, and nothing is written.
+    let sql = "UPDATE dbo.sw SET [flag] = 1 WHERE id = 2";
+    let review = send(SQL_WRITE_REVIEW, sql, None, None);
+    let digest = review["native_sql_write"]["digest"].as_str().unwrap().to_owned();
+    server.exec("app", "UPDATE dbo.sw SET name = N'other' WHERE id = 2");
+    assert_eq!(issue(&send(SQL_WRITE_APPLY, sql, Some(&digest), None)), "conflict");
+    assert_eq!(cell("CONVERT(varchar(1), flag) FROM dbo.sw WHERE id = 2"), "0");
+    assert_eq!(issue(&send(SQL_WRITE_APPLY, sql, Some(&"b".repeat(64)), None)), "conflict");
+
+    // An insert with parameters, then the same insert again finds the row and conflicts.
+    let parameters = serde_json::json!({"id": {"kind": "integer", "text": "4"}, "name": {"kind": "text", "text": "dört"}});
+    let sql = "INSERT INTO dbo.sw (id, name) VALUES ({{id}}, {{name}})";
+    let needs = send(SQL_WRITE_REVIEW, sql, None, None);
+    assert!(needs.to_string().contains("\"id\""), "{needs}");
+    let (review, applied) = review_and_apply(sql, Some(parameters.clone()));
+    assert_eq!(review["native_sql_write"]["matched_rows"], 1, "{review}");
+    assert_eq!(applied["native_sql_write"]["rows"], 1, "{applied}");
+    assert_eq!(cell("CONVERT(varchar(80), CONVERT(varbinary(80), name), 2) FROM dbo.sw WHERE id = 4"), utf16_hex("dört"));
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, sql, None, Some(parameters))), "conflict");
+
+    // A delete.
+    let (review, applied) = review_and_apply("DELETE FROM dbo.sw WHERE name IS NULL AND price = 3", None);
+    assert_eq!(review["native_sql_write"]["matched_rows"], 1, "{review}");
+    assert_eq!(applied["native_sql_write"]["rows"], 1, "{applied}");
+    assert_eq!(cell("CONVERT(varchar(5), COUNT(*)) FROM dbo.sw WHERE id = 3"), "0");
+
+    // More than 50 matched rows.
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw_many SET grp = 2 WHERE grp = 1", None, None)), "limit");
+    // Tables it does not write: a trigger, a type it cannot read exactly, an identity key to insert.
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw_triggered SET qty = 2 WHERE id = 1", None, None)), "unsupported_target");
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw_dated SET at = NULL WHERE id = 1", None, None)), "unsupported_target");
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "INSERT INTO dbo.sw_identity (name) VALUES (N'x')", None, None)), "unsupported_target");
+    // A key column, a value that does not fit, a table the login may not change.
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw SET id = 9 WHERE id = 1", None, None)), "unsupported_target");
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw SET price = 1.005 WHERE id = 1", None, None)), "unsupported_sql");
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw_readonly SET qty = 2 WHERE id = 1", None, None)), "target_unavailable");
 }
 
 const EDIT_FIXTURE: &str = "

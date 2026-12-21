@@ -47,6 +47,7 @@ mod sqlserver;
 mod sqlserver_edit;
 mod sqlserver_export;
 mod sqlserver_select;
+mod sqlserver_sql_write;
 mod ssh;
 mod structure;
 mod tds;

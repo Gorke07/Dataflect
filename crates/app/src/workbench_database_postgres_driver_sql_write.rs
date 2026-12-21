@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use database::QueryCancellation;
+
+use crate::workbench::database_glue::postgres::Engine;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -130,7 +132,7 @@ fn review_request<'a>(
     sql: &'a str,
     bindings: Option<&'a Bindings>,
 ) -> Result<Request<'a>, ProbeError> {
-    if !endpoint.engine.supports_full_workspace()
+    if !(endpoint.engine.supports_full_workspace() || endpoint.engine == Engine::SqlServer)
         || sql.trim().is_empty()
         || sql.len() > MAX_SQL_BYTES
         || sql.contains('\0')
@@ -189,7 +191,7 @@ fn apply_request<'a>(
     environment: WriteEnvironment,
     review: &'a ReviewedSqlWrite,
 ) -> Result<Request<'a>, ProbeError> {
-    if !endpoint.engine.supports_full_workspace() || !review.matches(endpoint, ca, environment) {
+    if !(endpoint.engine.supports_full_workspace() || endpoint.engine == Engine::SqlServer) || !review.matches(endpoint, ca, environment) {
         return Err(ProbeError::Rejected);
     }
     let mut request = Request::new(APPLY_OPERATION, endpoint, password, ca, Some(&review.object));
@@ -387,6 +389,28 @@ mod tests {
         let mut other_endpoint = endpoint.clone();
         other_endpoint.database = "another".into();
         assert!(matches!(apply_request(&other_endpoint, "credential", Some("test-ca"), WriteEnvironment::Development, &review), Err(ProbeError::Rejected)));
+    }
+
+    #[test]
+    fn sql_server_writes_are_reviewed_and_applied_like_the_others() {
+        let endpoint = Endpoint::parse_for(Engine::SqlServer, "operator@localhost:1433 fixture").unwrap();
+        let sql = "UPDATE [dbo].[t] SET [name] = N'x' WHERE [id] = 1";
+        let reviewed = review_request(&endpoint, "credential", Some("test-ca"), WriteEnvironment::Staging, sql, None).unwrap();
+        let reviewed = serde_json::to_value(reviewed).unwrap();
+        assert_eq!(
+            (&reviewed["operation"], &reviewed["source"]["engine"], &reviewed["source"]["read_only"]),
+            (&json!(REVIEW_OPERATION), &json!("sqlserver"), &json!(true))
+        );
+        let receipt =
+            json!({"native_sql_write":{"action":"update","object":{"schema":"dbo","name":"t","kind":"table"},"digest":"a".repeat(64),"matched_rows":1}});
+        let SqlWriteReviewOutcome::Reviewed(review) =
+            parse_review_response(&serde_json::to_vec(&receipt).unwrap(), endpoint.clone(), Some("test-ca"), WriteEnvironment::Staging, sql, None).unwrap()
+        else {
+            panic!("expected a reviewed SQL statement");
+        };
+        let applied = serde_json::to_value(apply_request(&endpoint, "credential", Some("test-ca"), WriteEnvironment::Staging, &review).unwrap()).unwrap();
+        assert_eq!((&applied["operation"], &applied["source"]["read_only"], &applied["sql"]), (&json!(APPLY_OPERATION), &json!(false), &json!(sql)));
+        assert_eq!(applied["native_sql_write"]["digest"], "a".repeat(64));
     }
 
     #[test]

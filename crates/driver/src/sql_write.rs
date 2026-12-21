@@ -133,8 +133,8 @@ pub(crate) enum Literal {
 #[derive(Debug, Clone)]
 pub(crate) struct Field {
     pub(crate) name: String,
-    op: &'static str,
-    raw: Literal,
+    pub(crate) op: &'static str,
+    pub(crate) raw: Literal,
 }
 
 /// A parsed statement (`nativeSQLWriteStatement`).
@@ -143,7 +143,26 @@ pub(crate) struct Statement {
     pub(crate) action: &'static str,
     pub(crate) object: Object,
     pub(crate) assignments: Vec<Field>,
-    predicates: Vec<Field>,
+    pub(crate) predicates: Vec<Field>,
+}
+
+/// The SQL a statement is written in: how names are quoted and folded, and which literal forms exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    Postgres,
+    Mysql,
+    /// T-SQL: `[name]` quoting and `N'...'` text.
+    SqlServer,
+}
+
+impl Dialect {
+    pub(crate) fn of(engine: &str) -> Self {
+        match engine {
+            "mysql" => Self::Mysql,
+            "sqlserver" => Self::SqlServer,
+            _ => Self::Postgres,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -160,7 +179,8 @@ enum Token {
 }
 
 /// `tokenizeNativeSQLWrite`.
-fn tokenize(sql: &str, mysql: bool) -> Option<Vec<Token>> {
+fn tokenize(sql: &str, dialect: Dialect) -> Option<Vec<Token>> {
+    let mysql = dialect == Dialect::Mysql;
     if sql.is_empty() || sql.len() > MAX_SQL_BYTES || sql.chars().any(|char| char < ' ' && !matches!(char, '\t' | '\r' | '\n') || char == '\u{7f}') {
         return None;
     }
@@ -176,7 +196,28 @@ fn tokenize(sql: &str, mysql: bool) -> Option<Vec<Token>> {
         let (start, char) = (index, text[index]);
         match char {
             b' ' | b'\t' | b'\n' | b'\r' => index += 1,
-            _ if char == identifier_quote || char == b'\'' => {
+            // A T-SQL `[name]`, where `]]` is a `]`.
+            b'[' if dialect == Dialect::SqlServer => {
+                index += 1;
+                let mut decoded = Vec::new();
+                loop {
+                    match (text.get(index), text.get(index + 1)) {
+                        (None, _) => return None,
+                        (Some(b']'), Some(b']')) => {
+                            decoded.push(b']');
+                            index += 2;
+                        }
+                        (Some(b']'), _) => break,
+                        (Some(&byte), _) => {
+                            decoded.push(byte);
+                            index += 1;
+                        }
+                    }
+                }
+                index += 1;
+                tokens.push(Token::Identifier(String::from_utf8(decoded).ok()?));
+            }
+            _ if char == identifier_quote && dialect != Dialect::SqlServer || char == b'\'' => {
                 index += 1;
                 let mut decoded = Vec::new();
                 loop {
@@ -213,6 +254,8 @@ fn tokenize(sql: &str, mysql: bool) -> Option<Vec<Token>> {
                 }
                 if mysql && index == start + 1 && matches!(char, b'X' | b'x') && text.get(index) == Some(&b'\'') {
                     tokens.push(Token::HexPrefix);
+                } else if dialect == Dialect::SqlServer && index == start + 1 && matches!(char, b'N' | b'n') && text.get(index) == Some(&b'\'') {
+                    // `N'...'` is Unicode text, which every SQL Server text value is bound as.
                 } else {
                     tokens.push(Token::Word(sql[start..index].to_owned()));
                 }
@@ -244,7 +287,8 @@ fn tokenize(sql: &str, mysql: bool) -> Option<Vec<Token>> {
 /// `nativeSQLWriteParser`.
 struct Parser {
     tokens: std::collections::VecDeque<Token>,
-    mysql: bool,
+    /// Whether a bare name keeps its case, as MySQL and SQL Server keep it.
+    keep_case: bool,
 }
 
 impl Parser {
@@ -268,8 +312,8 @@ impl Parser {
         let name = match self.tokens.front()? {
             Token::Identifier(name) => name.clone(),
             Token::Word(word) => {
-                // PostgreSQL folds a bare name to lower case; MySQL keeps it.
-                let name = if self.mysql { word.clone() } else { word.to_lowercase() };
+                // PostgreSQL folds a bare name to lower case; MySQL and SQL Server keep it.
+                let name = if self.keep_case { word.clone() } else { word.to_lowercase() };
                 // Bare names whose reading in this grammar could be ambiguous.
                 if matches!(
                     word.to_uppercase().as_str(),
@@ -397,8 +441,8 @@ impl Parser {
 }
 
 /// `parseNativeSQLWrite`.
-fn parse(sql: &str, mysql: bool) -> Option<Statement> {
-    let mut parser = Parser { tokens: tokenize(sql, mysql)?.into(), mysql };
+pub(crate) fn parse(sql: &str, dialect: Dialect) -> Option<Statement> {
+    let mut parser = Parser { tokens: tokenize(sql, dialect)?.into(), keep_case: dialect != Dialect::Postgres };
     let action = if parser.word("INSERT") {
         if !parser.word("INTO") {
             return None;
@@ -674,7 +718,7 @@ fn check(
     parameters: Option<&BTreeMap<String, Parameter>>,
     input: Option<&Input>,
 ) -> Result<Result<Checked, Vec<String>>, Stop> {
-    if apply {
+    if apply && source.engine != "sqlserver" {
         let environment = input.map_or("", |input| input.environment.as_str());
         policy_allows(source, environment)?;
     }
@@ -684,10 +728,15 @@ fn check(
     if source.read_only == apply || !matches!(input.environment.as_str(), "development" | "staging") || if apply { !valid_digest } else { !digest.is_empty() } {
         return Err(Stop::InvalidRequest);
     }
+    // A SQL Server write, its review included, is granted only as a row edit is: by an exact rule of a classifying
+    // machine policy.
+    if source.engine == "sqlserver" && !crate::policy::sqlserver_row_write(source, &input.environment) {
+        return Err(Stop::Denied);
+    }
     if sql.len() > MAX_SQL_BYTES {
         return Err(Stop::Limit);
     }
-    let mut statement = parse(sql, source.engine == "mysql").ok_or(Stop::UnsupportedSql)?;
+    let mut statement = parse(sql, Dialect::of(&source.engine)).ok_or(Stop::UnsupportedSql)?;
     if object.is_some_and(|object| *object != Object::default() && *object != statement.object) {
         return Err(Stop::InvalidRequest);
     }
@@ -732,6 +781,9 @@ pub async fn run(
     let input = input.expect("checked");
     if source.engine == "mysql" {
         return crate::mysql_sql_write::run(apply, source, sql.unwrap_or_default(), parameters, input, &checked.statement).await;
+    }
+    if source.engine == "sqlserver" {
+        return crate::sqlserver_sql_write::run(apply, source, sql.unwrap_or_default(), parameters, input, &checked.statement).await;
     }
     if postgres::settings(source).is_err() {
         return Outcome::Stopped(Stop::TargetUnavailable);
@@ -1071,7 +1123,7 @@ mod tests {
             "UPDATE s.t SET a = TRUE WHERE b IS NULL",
         ];
         for sql in accepted {
-            assert!(parse(sql, false).is_some(), "{sql}");
+            assert!(parse(sql, Dialect::Postgres).is_some(), "{sql}");
         }
         let refused = [
             "",
@@ -1092,24 +1144,24 @@ mod tests {
             "INSERT s.t (a) VALUES (1)",
         ];
         for sql in refused {
-            assert!(parse(sql, false).is_none(), "{sql}");
+            assert!(parse(sql, Dialect::Postgres).is_none(), "{sql}");
         }
-        let statement = parse("UPDATE \"Sch\".Tab SET \"Name\" = '' WHERE Id = +5", false).unwrap();
+        let statement = parse("UPDATE \"Sch\".Tab SET \"Name\" = '' WHERE Id = +5", Dialect::Postgres).unwrap();
         assert_eq!(statement.object, Object { schema: "Sch".into(), name: "tab".into(), kind: "table".into() });
         assert_eq!(statement.assignments[0].name, "Name");
         assert_eq!(statement.predicates[0].name, "id");
         assert_eq!(statement.predicates[0].raw, Literal::Value(Raw::Number("5".into())));
         // PostgreSQL has no hex literal and no backquoted names; `\x` text stays text.
-        assert!(parse("DELETE FROM s.t WHERE id = X'00'", false).is_none());
-        assert!(parse("DELETE FROM `s`.t WHERE id = 1", false).is_none());
-        assert!(parse("DELETE FROM s.t WHERE id = '\\x00'", false).is_some());
+        assert!(parse("DELETE FROM s.t WHERE id = X'00'", Dialect::Postgres).is_none());
+        assert!(parse("DELETE FROM `s`.t WHERE id = 1", Dialect::Postgres).is_none());
+        assert!(parse("DELETE FROM s.t WHERE id = '\\x00'", Dialect::Postgres).is_some());
     }
 
     /// The MySQL cases of `TestParseNativeSQLWrite`: backquoted names keep their case, `X'..'` is bytes, and a
     /// backslash in a string is refused because the two escape modes read it differently.
     #[test]
     fn mysql_statements_parse_as_in_go() {
-        let statement = parse("UPDATE `App`.Items SET `Name` = X'0aFF', b = x'' WHERE Id = 'it''s'", true).unwrap();
+        let statement = parse("UPDATE `App`.Items SET `Name` = X'0aFF', b = x'' WHERE Id = 'it''s'", Dialect::Mysql).unwrap();
         assert_eq!(statement.object, Object { schema: "App".into(), name: "Items".into(), kind: "table".into() });
         assert_eq!(statement.assignments[0].raw, Literal::Value(Raw::Bytes(vec![0x0a, 0xff])));
         assert_eq!(statement.assignments[1].raw, Literal::Value(Raw::Bytes(Vec::new())));
@@ -1124,9 +1176,9 @@ mod tests {
             "DELETE FROM s.t WHERE id = X'ff' 'ff'",
             "DELETE FROM s.t WHERE id = X",
         ] {
-            assert!(parse(sql, true).is_none(), "{sql}");
+            assert!(parse(sql, Dialect::Mysql).is_none(), "{sql}");
         }
-        assert!(parse("DELETE FROM s.t WHERE X = 1 AND Xy = 2", true).is_some());
+        assert!(parse("DELETE FROM s.t WHERE X = 1 AND Xy = 2", Dialect::Mysql).is_some());
     }
 
     #[test]

@@ -96,7 +96,7 @@ impl DatabasePage {
     pub(super) fn sql_write_profile<'a>(&self, session: &'a Session) -> Option<&'a Profile> {
         let profile = session.profile.as_ref()?;
         (!session.endpoint.client_identity_required()
-            && self.postgres.policy.allows_for(&profile.endpoint, profile.environment)
+            && self.postgres.policy.allows_sql_write(&profile.endpoint, profile.environment)
             && session.endpoint == profile.endpoint
             && session.ca == profile.ca)
             .then_some(profile)
@@ -122,7 +122,7 @@ impl DatabasePage {
 
     fn review_sql_write(&mut self, editor: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.postgres.session.as_ref().filter(|session| !session.sql.write_panel_open()) else { return };
-        let Some((profile, environment)) = self.sql_write_profile(session).and_then(crate::workbench::database_glue::postgres::edit::write_profile) else {
+        let Some((profile, environment)) = self.sql_write_profile(session).and_then(crate::workbench::database_glue::postgres::edit::sql_write_profile) else {
             return;
         };
         let statement = session.sql.statement(cx);
@@ -168,7 +168,7 @@ impl DatabasePage {
             if !attempt.matches(&session.sql, cx) {
                 session.sql.set_error(t("The SQL changed. Review the current statement before applying.").to_owned());
             } else if let Some((_, environment)) =
-                edit::write_profile(&attempt.profile).filter(|(profile, _)| allowed && session.profile.as_ref() == Some(profile))
+                edit::sql_write_profile(&attempt.profile).filter(|(profile, _)| allowed && session.profile.as_ref() == Some(profile))
             {
                 self.start_sql_write_review(editor, attempt, environment, Some(bindings), window, cx);
             } else {
@@ -197,7 +197,7 @@ impl DatabasePage {
         let task = cx.background_spawn(async move {
             let profile = &attempt.profile;
             let result = profiles::Store::open_default().and_then(|store| {
-                store.with_current_profile(profile, || {
+                store.with_current_sql_write_profile(profile, || {
                     driver::review_sql_write(profile.endpoint.clone(), password, profile.ca.as_deref(), environment, &attempt.statement, bindings, &token)
                 })
             });
@@ -223,7 +223,7 @@ impl DatabasePage {
                 }
                 let matching = attempt.matches(&session.sql, cx);
                 let allowed = session.profile.as_ref() == Some(&attempt.profile)
-                    && page.postgres.policy.allows_for(&attempt.profile.endpoint, attempt.profile.environment);
+                    && page.postgres.policy.allows_sql_write(&attempt.profile.endpoint, attempt.profile.environment);
                 let error = match result {
                     Ok(Ok(_)) if !matching => Some(t("The SQL changed. Review the current statement before applying.").to_owned()),
                     Ok(Ok(_)) if !allowed => Some(Notice::ProfileWriteChanged.label().to_owned()),
@@ -259,7 +259,7 @@ impl DatabasePage {
     fn confirm_sql_write(&mut self, editor: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.postgres.session.as_mut() else { return };
         let Stage::Review { attempt, plan } = &session.sql.write.stage else { return };
-        if plan.matched_rows == 0 || !self.postgres.policy.allows_for(&attempt.profile.endpoint, attempt.profile.environment) {
+        if plan.matched_rows == 0 || !self.postgres.policy.allows_sql_write(&attempt.profile.endpoint, attempt.profile.environment) {
             return;
         }
         let scope = Scope { profile: attempt.profile.clone(), table: plan.object.clone() };
@@ -270,7 +270,7 @@ impl DatabasePage {
             cx.notify();
             return;
         }
-        let Some((profile, environment)) = crate::workbench::database_glue::postgres::edit::write_profile(&attempt.profile)
+        let Some((profile, environment)) = crate::workbench::database_glue::postgres::edit::sql_write_profile(&attempt.profile)
             .filter(|(profile, _)| session.profile.as_ref() == Some(profile) && session.endpoint == profile.endpoint && session.ca == profile.ca)
         else {
             return;
@@ -285,7 +285,7 @@ impl DatabasePage {
                 &profile,
                 || {
                     profiles::Store::open_default().and_then(|store| {
-                        store.with_current_profile(&profile, || {
+                        store.with_current_sql_write_profile(&profile, || {
                             driver::apply_sql_write(profile.endpoint.clone(), password, profile.ca.as_deref(), environment, &plan, &token)
                         })
                     })
