@@ -25,15 +25,15 @@ use crate::sqlserver_edit::{PERMISSION_PROOF, table_proof};
 use crate::tds::{self, Conn, Param, Token, Value};
 
 /// The types a write can read and bind exactly, by system type id.
-const TINYINT: i64 = 48;
-const SMALLINT: i64 = 52;
-const INT: i64 = 56;
-const BIGINT: i64 = 127;
-const BIT: i64 = 104;
-const DECIMAL: i64 = 106;
-const NUMERIC: i64 = 108;
-const NVARCHAR: i64 = 231;
-const ROWVERSION: i64 = 189;
+pub(crate) const TINYINT: i64 = 48;
+pub(crate) const SMALLINT: i64 = 52;
+pub(crate) const INT: i64 = 56;
+pub(crate) const BIGINT: i64 = 127;
+pub(crate) const BIT: i64 = 104;
+pub(crate) const DECIMAL: i64 = 106;
+pub(crate) const NUMERIC: i64 = 108;
+pub(crate) const NVARCHAR: i64 = 231;
+pub(crate) const ROWVERSION: i64 = 189;
 
 /// The most columns a written table may have.
 const MAX_COLUMNS: usize = 256;
@@ -53,28 +53,28 @@ impl From<Failure> for Stop {
 /// One column of the table, as its proof reads it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[allow(non_snake_case)]
-struct Column {
-    Name: String,
-    ID: i64,
-    Type: i64,
-    Length: i64,
-    Precision: i64,
-    Scale: i64,
-    Nullable: bool,
-    Identity: bool,
-    Default: bool,
-    Primary: bool,
-    Indexed: bool,
+pub(crate) struct Column {
+    pub(crate) Name: String,
+    pub(crate) ID: i64,
+    pub(crate) Type: i64,
+    pub(crate) Length: i64,
+    pub(crate) Precision: i64,
+    pub(crate) Scale: i64,
+    pub(crate) Nullable: bool,
+    pub(crate) Identity: bool,
+    pub(crate) Default: bool,
+    pub(crate) Primary: bool,
+    pub(crate) Indexed: bool,
     /// Whether values of this column are read and bound exactly, so that a statement may assign or compare it.
     /// Any other column is only fingerprinted in the preimages.
-    Exact: bool,
+    pub(crate) Exact: bool,
     #[serde(skip)]
-    writable: bool,
+    pub(crate) writable: bool,
 }
 
 impl Column {
     /// The type a value is converted to before it meets the column.
-    fn sql_type(&self) -> String {
+    pub(crate) fn sql_type(&self) -> String {
         match self.Type {
             TINYINT => "tinyint".into(),
             SMALLINT => "smallint".into(),
@@ -102,13 +102,13 @@ impl Column {
 }
 
 /// The table and everything about it the write depends on.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[allow(non_snake_case)]
-struct Table {
+pub(crate) struct Table {
     ID: i64,
     Created: String,
     Modified: String,
-    Columns: Vec<Column>,
+    pub(crate) Columns: Vec<Column>,
 }
 
 impl Table {
@@ -117,14 +117,14 @@ impl Table {
     }
 }
 
-fn scan_int(value: &Value) -> Result<i64, Stop> {
+pub(crate) fn scan_int(value: &Value) -> Result<i64, Stop> {
     match value {
         Value::Int(number) => Ok(*number),
         _ => Err(Stop::Failed),
     }
 }
 
-fn scan_bool(value: &Value) -> Result<bool, Stop> {
+pub(crate) fn scan_bool(value: &Value) -> Result<bool, Stop> {
     match value {
         Value::Bool(flag) => Ok(*flag),
         Value::Int(number @ (0 | 1)) => Ok(*number == 1),
@@ -141,7 +141,7 @@ fn scan_string(value: &Value) -> Result<String, Stop> {
 }
 
 /// Every row of a statement's first result and the number of result sets, the reply read to its end.
-async fn query_raw(conn: &mut Conn, sql: &str, arguments: &[(&str, Param<'_>)]) -> Result<(Vec<Vec<Value>>, usize), tds::Error> {
+pub(crate) async fn query_raw(conn: &mut Conn, sql: &str, arguments: &[(&str, Param<'_>)]) -> Result<(Vec<Vec<Value>>, usize), tds::Error> {
     conn.query(sql, arguments).await?;
     let mut rows = Vec::new();
     let mut results = 0;
@@ -215,7 +215,7 @@ fn fingerprinted(system_type: i64) -> bool {
 }
 
 /// The table's proof: a refusal is `unsupported_target`, a missing privilege `target_unavailable`.
-async fn read_table(conn: &mut Conn, object: &Object, action: &str) -> Result<Table, Stop> {
+pub(crate) async fn read_table(conn: &mut Conn, object: &Object, action: &str) -> Result<Table, Stop> {
     let permitted = query(conn, PERMISSION_PROOF, &[]).await?;
     if !scan_bool(permitted.first().and_then(|row| row.first()).ok_or(Stop::Failed)?)? {
         return Err(Stop::TargetUnavailable);
@@ -273,7 +273,8 @@ async fn read_table(conn: &mut Conn, object: &Object, action: &str) -> Result<Ta
 }
 
 /// A value as it is sent: the parameter, and the error a literal or a bound parameter that does not fit is.
-enum Bound {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Bound {
     Int(i64),
     Bool(bool),
     Text(String),
@@ -281,7 +282,7 @@ enum Bound {
 }
 
 impl Bound {
-    fn param(&self) -> Param<'_> {
+    pub(crate) fn param(&self) -> Param<'_> {
         match self {
             Self::Int(number) => Param::Int(*number),
             Self::Bool(flag) => Param::Bool(*flag),
@@ -518,7 +519,7 @@ fn digest(
 }
 
 /// Permission errors: the session may not write the table.
-fn permission_denied(error: &tds::Error) -> bool {
+pub(crate) fn permission_denied(error: &tds::Error) -> bool {
     matches!(error, tds::Error::Server(server) if matches!(server.number, 229 | 230 | 262 | 297 | 300))
 }
 

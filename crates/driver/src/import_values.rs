@@ -274,14 +274,14 @@ fn hex(bytes: &[u8]) -> String {
 
 /// `jsonlNumberShape`: the significant digits, the power of ten after them and the sign.
 #[derive(Debug, PartialEq, Eq)]
-struct Shape {
-    digits: String,
-    exponent: i64,
-    negative: bool,
+pub(crate) struct Shape {
+    pub(crate) digits: String,
+    pub(crate) exponent: i64,
+    pub(crate) negative: bool,
 }
 
 /// `jsonlDecimalShape`.
-fn decimal_shape(input: &str) -> Result<Shape, ()> {
+pub(crate) fn decimal_shape(input: &str) -> Result<Shape, ()> {
     if input.len() > 150_000 {
         return Err(());
     }
@@ -307,7 +307,7 @@ fn decimal_shape(input: &str) -> Result<Shape, ()> {
 
 impl Shape {
     /// `integerText`.
-    fn integer_text(&self, bits: u32, unsigned: bool) -> Result<String, ()> {
+    pub(crate) fn integer_text(&self, bits: u32, unsigned: bool) -> Result<String, ()> {
         if self.exponent < 0 || self.digits.len() as i64 + self.exponent > 20 {
             return Err(());
         }

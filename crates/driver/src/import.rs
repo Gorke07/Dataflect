@@ -19,19 +19,19 @@ use crate::postgres::{self, Failure, Grid, Interrupts};
 use crate::source::Source;
 use crate::values::Value;
 
-const INSPECT: &str = "native-import-inspect";
-const APPLY: &str = "native-import-apply";
+pub(crate) const INSPECT: &str = "native-import-inspect";
+pub(crate) const APPLY: &str = "native-import-apply";
 
 /// `operationTimeout` for the three operations.
-const BUDGET: Duration = Duration::from_secs(90);
+pub(crate) const BUDGET: Duration = Duration::from_secs(90);
 /// `nativeImportMaxBytes`.
 const MAX_BYTES: usize = 16 << 20;
 /// `nativeImportMaxRows`.
 const MAX_ROWS: usize = 10_000;
 /// `nativeImportSampleLimit`: rows and columns of a preview.
-const SAMPLE_LIMIT: usize = 20;
+pub(crate) const SAMPLE_LIMIT: usize = 20;
 /// `transferMaxFields`.
-const MAX_FIELDS: usize = 512;
+pub(crate) const MAX_FIELDS: usize = 512;
 /// `nativeImportRequestLimit`: the request with the document in base64.
 pub const REQUEST_LIMIT: usize = MAX_BYTES.div_ceil(3) * 4 + 512 * 1024;
 /// `sqliteCopyFormat`.
@@ -42,27 +42,27 @@ const COPY_FORMAT: &str = "sqlite-jsonl";
 #[serde(deny_unknown_fields)]
 pub struct Input {
     #[serde(default)]
-    format: String,
+    pub(crate) format: String,
     #[serde(default)]
     contents: String,
     #[serde(default)]
-    environment: String,
+    pub(crate) environment: String,
     #[serde(default)]
     source_types: Option<BTreeMap<String, String>>,
     #[serde(default)]
-    mapping: Option<Vec<Mapping>>,
+    pub(crate) mapping: Option<Vec<Mapping>>,
     #[serde(default)]
-    digest: String,
+    pub(crate) digest: String,
 }
 
 /// A document field and the column it fills (`nativeImportMapping`).
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Mapping {
+pub(crate) struct Mapping {
     #[serde(default)]
-    source: String,
+    pub(crate) source: String,
     #[serde(default)]
-    target: String,
+    pub(crate) target: String,
 }
 
 /// The answer to an inspection, a preview or an apply (`nativeImportReceipt`).
@@ -80,18 +80,23 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    /// The receipt of an inspection (no preview) or a preview.
+    pub(crate) fn reviewed(rows: usize, source_fields: Vec<String>, target_fields: Vec<TargetField>, preview: Option<Grid>, digest: String) -> Self {
+        Self { already_matches: false, rows, source_fields, target_fields, preview, digest }
+    }
+
     /// The receipt of an apply: the row count only.
-    fn applied(rows: usize) -> Self {
+    pub(crate) fn applied(rows: usize) -> Self {
         Self { already_matches: false, rows, source_fields: Vec::new(), target_fields: Vec::new(), preview: None, digest: String::new() }
     }
 }
 
 /// A column the document can fill (`nativeImportTargetField`).
 #[derive(Debug, Serialize)]
-struct TargetField {
-    name: String,
-    data_type: String,
-    required: bool,
+pub(crate) struct TargetField {
+    pub(crate) name: String,
+    pub(crate) data_type: String,
+    pub(crate) required: bool,
 }
 
 /// `nativeImportIssue`: a code, with the 1-based row and field it concerns.
@@ -113,7 +118,7 @@ impl ImportIssue {
         Self { code, row: 0, field: 0 }
     }
 
-    fn at(code: &'static str, row: usize, field: usize) -> Self {
+    pub(crate) fn at(code: &'static str, row: usize, field: usize) -> Self {
         Self { code, row, field }
     }
 
@@ -136,7 +141,7 @@ impl From<ImportIssue> for Stop {
     }
 }
 
-fn stop(code: &'static str) -> Stop {
+pub(crate) fn stop(code: &'static str) -> Stop {
     Stop::Issue(ImportIssue::new(code))
 }
 
@@ -211,7 +216,7 @@ fn validate(operation: &str, source: &Source, object: &Object, input: &Input) ->
 }
 
 /// What a walk over the document reports to: the field names once, then each row.
-trait Visit {
+pub(crate) trait Visit {
     fn fields(&mut self, _names: &[String]) -> Result<(), ImportIssue> {
         Ok(())
     }
@@ -222,7 +227,7 @@ trait Visit {
 }
 
 /// A walk that only counts.
-struct Count;
+pub(crate) struct Count;
 
 impl Visit for Count {}
 
@@ -314,7 +319,7 @@ impl Walker<'_> {
 }
 
 /// `walkNativeImport`: the field names and the row count, after every row passed `visit`.
-fn walk(format: &str, data: &[u8], visit: &mut dyn Visit) -> Result<(Vec<String>, usize), ImportIssue> {
+pub(crate) fn walk(format: &str, data: &[u8], visit: &mut dyn Visit) -> Result<(Vec<String>, usize), ImportIssue> {
     let mut walker = Walker { fields: Vec::new(), rows: 0, visit };
     if format == "csv" {
         walker.csv(data)?;
@@ -821,16 +826,18 @@ fn resolve(mapping: &[Mapping], input: &[String], columns: &[Column], mysql: boo
     Ok(binding)
 }
 
+/// Whether CSV text is exactly one JSON number, as a numeric column takes it.
+pub(crate) fn json_number(text: &str) -> bool {
+    let mut parser = Json { input: text.as_bytes(), index: 0 };
+    parser.number().is_some() && parser.index == text.len()
+}
+
 /// `nativeImportCSVType`: numbers and Booleans from CSV text, for columns of those types.
 fn csv_type(field: &Column, item: Raw, mysql: bool) -> Result<Raw, ()> {
     let Raw::Text(text) = item else { return Ok(item) };
     let base = import_values::engine_base_type(field, mysql);
     if import_values::integer_bits(&base) != 0 || import_values::float_bits(&base) != 0 || base == "NUMERIC" || base == "DECIMAL" {
-        let mut parser = Json { input: text.as_bytes(), index: 0 };
-        if parser.number().is_none() || parser.index != text.len() {
-            return Err(());
-        }
-        return Ok(Raw::Number(text));
+        return if json_number(&text) { Ok(Raw::Number(text)) } else { Err(()) };
     }
     if base == "BOOLEAN" {
         return match text.to_lowercase().as_str() {
@@ -943,7 +950,7 @@ fn canonical_utc(text: &str) -> bool {
 }
 
 /// `nativeImportSampleCell`.
-fn sample_cell(item: &Raw) -> Value {
+pub(crate) fn sample_cell(item: &Raw) -> Value {
     match item {
         Raw::Number(text) => {
             let mut cell = crate::values::bounded_text(text.as_bytes());
@@ -1322,14 +1329,19 @@ async fn on_database(
 
 /// `executeNativeImport` for a PostgreSQL table: the policy for an apply, the request checks, then the work. An
 /// inspection or preview is read-only, so SIGTERM and the budget cancel its statement; an apply is writable, so
-/// SIGTERM ends the process unless an SSH hop is in use.
+/// SIGTERM ends the process unless an SSH hop is in use. A SQL Server import reads only its own, stricter policy,
+/// after the request checks (see [`crate::sqlserver_import`]).
 pub async fn run(operation: &str, source: &Source, object: Option<&Object>, input: Option<&Input>) -> Result<Receipt, Stop> {
     let apply = operation == APPLY;
     let (Some(object), Some(input)) = (object, input) else { return Err(stop("invalid_request")) };
-    if apply {
+    let sqlserver = source.engine == "sqlserver";
+    if apply && !sqlserver {
         policy_classified(source, &input.environment)?;
     }
     let data = validate(operation, source, object, input)?;
+    if sqlserver {
+        return crate::sqlserver_import::run(operation, source, object, input, &data).await;
+    }
     if source.engine == "mysql" {
         return run_mysql(operation, source, object, input, &data).await;
     }

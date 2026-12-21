@@ -460,6 +460,10 @@ fn sqlserver_reads_match_the_go_driver() {
     migrations_need_the_machine_policy(&server);
     #[cfg(feature = "test-machine-policy")]
     migrations_apply(&server);
+    server.exec("app", IMPORT_FIXTURE);
+    imports_need_the_machine_policy(&server);
+    #[cfg(feature = "test-machine-policy")]
+    imports_apply(&server);
 }
 
 const MIGRATION_FIXTURE: &str = "
@@ -713,6 +717,222 @@ fn migrations_apply(server: &Server) {
     assert_eq!(applied["native_migration"]["applied"], 3, "{applied}");
     let columns_in = |database: &str| snapshot_in(server, database, "xdb")["snapshot"]["tables"][0]["columns"].clone();
     assert_eq!(columns_in("app"), columns_in("mig"));
+}
+
+const IMPORT_FIXTURE: &str = "
+CREATE TABLE dbo.imp (id int NOT NULL PRIMARY KEY, name nvarchar(6) NULL, price decimal(9,2) NULL, flag bit NOT NULL DEFAULT 0,
+  small tinyint NULL, big bigint NULL, rv rowversion, made datetime2 NULL);
+CREATE TABLE dbo.imp_auto (id int IDENTITY PRIMARY KEY, name nvarchar(10) NOT NULL);
+CREATE TABLE dbo.imp_changed (id int PRIMARY KEY, qty int NOT NULL);
+CREATE TABLE dbo.imp_locked (id int PRIMARY KEY, qty int NOT NULL);
+CREATE TABLE dbo.imp_triggered (id int PRIMARY KEY, qty int NOT NULL);
+EXEC('CREATE TRIGGER dbo.imp_audit ON dbo.imp_triggered AFTER INSERT AS SET NOCOUNT ON');
+CREATE TABLE dbo.imp_readonly (id int PRIMARY KEY, qty int NOT NULL);
+GRANT SELECT, INSERT ON dbo.imp TO app;
+GRANT SELECT, INSERT ON dbo.imp_auto TO app;
+GRANT SELECT, INSERT ON dbo.imp_changed TO app;
+GRANT SELECT, INSERT ON dbo.imp_locked TO app;
+GRANT SELECT, INSERT ON dbo.imp_triggered TO app;
+GRANT SELECT ON dbo.imp_readonly TO app;
+";
+
+const IMPORT_INSPECT: &str = "native-import-inspect";
+const IMPORT_PREVIEW: &str = "native-import-preview";
+const IMPORT_APPLY: &str = "native-import-apply";
+
+/// An import of `document` into `dbo.table`, read-only for an inspection or a preview and writable for an apply, each
+/// named field mapped to the column of the same name.
+#[allow(clippy::too_many_arguments)]
+fn import_request(operation: &str, port: u16, ca: &str, table: &str, format: &str, document: &str, mapping: Option<&[&str]>, digest: Option<&str>) -> Vec<u8> {
+    use base64::Engine;
+    request(operation, port, ca, |value| {
+        value["source"]["read_only"] = (operation != IMPORT_APPLY).into();
+        value["object"] = serde_json::json!({"schema": "dbo", "name": table, "kind": "table"});
+        let contents = base64::engine::general_purpose::STANDARD.encode(document);
+        let mut input = serde_json::json!({"format": format, "contents": contents, "environment": "staging"});
+        if let Some(names) = mapping {
+            input["mapping"] = names.iter().map(|name| serde_json::json!({"source": name, "target": name})).collect();
+        }
+        if let Some(digest) = digest {
+            input["digest"] = digest.into();
+        }
+        value["native_import"] = input;
+    })
+}
+
+/// Without a machine policy a SQL Server import is refused before it connects, its inspection and preview included.
+fn imports_need_the_machine_policy(server: &Server) {
+    let ca = server.ca("ca");
+    for operation in [IMPORT_INSPECT, IMPORT_PREVIEW, IMPORT_APPLY] {
+        let mapping = (operation != IMPORT_INSPECT).then_some(&["id"][..]);
+        let digest = (operation == IMPORT_APPLY).then(|| "a".repeat(64));
+        // Nothing listens on the port: a driver that connected first would find the target unavailable.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        for port in [server.port, closed] {
+            let body = import_request(operation, port, &ca, "imp", "csv", "id\n9\n", mapping, digest.as_deref());
+            let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &[]).0;
+            let reply: serde_json::Value = serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_default();
+            assert_eq!(reply["policy_denied"], true, "{}", outcome.stdout);
+        }
+    }
+    let count = server.sql("app", "SET NOCOUNT ON; SELECT 'n=' + CONVERT(varchar(5), COUNT(*)) FROM dbo.imp").unwrap();
+    assert!(count.contains("n=0"), "{count}");
+}
+
+#[cfg(feature = "test-machine-policy")]
+fn imports_apply(server: &Server) {
+    let ca = server.ca("ca");
+    let port = server.port;
+    let policy = server.dir.path().join("machine-policy.json");
+    let policy = policy.to_str().unwrap().to_owned();
+    let send = |operation: &str, table: &str, format: &str, document: &str, mapping: Option<&[&str]>, digest: Option<&str>| -> serde_json::Value {
+        let body = import_request(operation, port, &ca, table, format, document, mapping, digest);
+        let env = [("DATAFLECT_TEST_MACHINE_POLICY", policy.as_str())];
+        let outcome = run_timed(&rust_driver(), &["--native-protocol=32", operation], &body, true, None, &env).0;
+        assert_eq!(outcome.code, Some(0), "{}", outcome.stdout);
+        serde_json::from_str(outcome.stdout.lines().nth(1).unwrap_or_default()).unwrap_or_else(|_| panic!("{}", outcome.stdout))
+    };
+    let issue = |reply: &serde_json::Value| -> (String, u64, u64) {
+        let issue = &reply["native_import_issue"];
+        (issue["code"].as_str().unwrap_or_default().to_owned(), issue["row"].as_u64().unwrap_or(0), issue["field"].as_u64().unwrap_or(0))
+    };
+    let code = |reply: &serde_json::Value| issue(reply).0;
+    let cell = |sql: &str| -> String {
+        let out = server.sql("app", &format!("SET NOCOUNT ON; SELECT 'v=' + {sql}")).unwrap();
+        out.lines().find_map(|line| line.trim().strip_prefix("v=").map(str::to_owned)).unwrap_or_else(|| "NULL".into())
+    };
+    let count = |table: &str| cell(&format!("CONVERT(varchar(10), COUNT(*)) FROM dbo.{table}"));
+    let utf16_hex = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).map(|byte| format!("{byte:02X}")).collect::<String>();
+    // A preview, then the apply with its digest.
+    let preview_and_apply = |table: &str, format: &str, document: &str, mapping: &[&str]| -> (serde_json::Value, serde_json::Value) {
+        let preview = send(IMPORT_PREVIEW, table, format, document, Some(mapping), None);
+        let digest = preview["native_import"]["digest"].as_str().unwrap_or_else(|| panic!("{preview}")).to_owned();
+        let applied = send(IMPORT_APPLY, table, format, document, Some(mapping), Some(&digest));
+        (preview, applied)
+    };
+
+    // An inspection offers the columns a document can fill: not the rowversion, nor a type that is not bound exactly.
+    let inspection = send(IMPORT_INSPECT, "imp", "csv", "id,name\n1,a\n", None, None);
+    assert_eq!(inspection["native_import"]["rows"], 1, "{inspection}");
+    assert_eq!(inspection["native_import"]["source_fields"], serde_json::json!(["id", "name"]));
+    assert_eq!(
+        inspection["native_import"]["target_fields"],
+        serde_json::json!([
+            {"name": "id", "data_type": "int", "required": true},
+            {"name": "name", "data_type": "nvarchar(6)", "required": false},
+            {"name": "price", "data_type": "decimal(9,2)", "required": false},
+            {"name": "flag", "data_type": "bit", "required": false},
+            {"name": "small", "data_type": "tinyint", "required": false},
+            {"name": "big", "data_type": "bigint", "required": false},
+        ]),
+        "{inspection}"
+    );
+
+    // CSV: Unicode text up to the column's UTF-16 length, decimals padded to the scale, Booleans, integer bounds and
+    // NULLs, all checked in the database.
+    let fields = ["id", "name", "price", "flag", "small", "big"];
+    let document =
+        "id,name,price,flag,small,big\n1,Zoë 😀,12.5,TRUE,255,-9223372036854775808\n2,\\N,\\N,false,\\N,1.0e1\n3,\"a,b\",-0.10,true,0,9223372036854775807\n";
+    let (preview, applied) = preview_and_apply("imp", "csv", document, &fields);
+    assert_eq!(preview["native_import"]["rows"], 3, "{preview}");
+    assert_eq!(preview["native_import"]["preview"]["columns"], serde_json::json!(fields), "{preview}");
+    assert_eq!(preview["native_import"]["preview"]["rows"].as_array().map(Vec::len), Some(3), "{preview}");
+    assert_eq!(applied["native_import"]["rows"], 3, "{applied}");
+    assert_eq!(cell("CONVERT(varchar(40), CONVERT(varbinary(40), name), 2) FROM dbo.imp WHERE id = 1"), utf16_hex("Zoë 😀"));
+    assert_eq!(cell("CONVERT(varchar(20), price) FROM dbo.imp WHERE id = 1"), "12.50");
+    assert_eq!(cell("CONVERT(varchar(20), price) FROM dbo.imp WHERE id = 3"), "-0.10");
+    assert_eq!(
+        cell("CONVERT(varchar(1), flag) + ',' + CONVERT(varchar(3), small) + ',' + CONVERT(varchar(30), big) FROM dbo.imp WHERE id = 1"),
+        "1,255,-9223372036854775808"
+    );
+    assert_eq!(cell("CONVERT(varchar(1), flag) + ',' + CONVERT(varchar(30), big) FROM dbo.imp WHERE id = 2"), "0,10");
+    assert_eq!(cell("CONVERT(varchar(5), COUNT(*)) FROM dbo.imp WHERE id = 2 AND name IS NULL AND price IS NULL AND small IS NULL"), "1");
+    assert_eq!(cell("name + ',' + CONVERT(varchar(30), big) FROM dbo.imp WHERE id = 3"), "a,b,9223372036854775807");
+    // The same rows again break the key: the first refused row stops the import and nothing of it stays.
+    let preview = send(IMPORT_PREVIEW, "imp", "csv", document, Some(&fields), None);
+    let digest = preview["native_import"]["digest"].as_str().unwrap().to_owned();
+    assert_eq!(issue(&send(IMPORT_APPLY, "imp", "csv", document, Some(&fields), Some(&digest))), ("conflict".into(), 1, 0));
+    assert_eq!(count("imp"), "3");
+    // A row refused after others were inserted takes them back with it.
+    let document = "id,name\n90,a\n1,b\n";
+    let preview = send(IMPORT_PREVIEW, "imp", "csv", document, Some(&["id", "name"]), None);
+    let digest = preview["native_import"]["digest"].as_str().unwrap().to_owned();
+    assert_eq!(issue(&send(IMPORT_APPLY, "imp", "csv", document, Some(&["id", "name"]), Some(&digest))), ("conflict".into(), 2, 0));
+    assert_eq!(count("imp"), "3");
+
+    // JSON Lines, with columns left to their default and to NULL.
+    let document = "{\"id\": 4, \"name\": \"şğ\", \"price\": 1.25e2, \"flag\": true, \"big\": 7}\n{\"id\": 5, \"name\": null, \"price\": 0.05, \"flag\": false, \"big\": null}\n";
+    let (_, applied) = preview_and_apply("imp", "jsonl", document, &["id", "name", "price", "big"]);
+    assert_eq!(applied["native_import"]["rows"], 2, "{applied}");
+    assert_eq!(cell("CONVERT(varchar(40), CONVERT(varbinary(40), name), 2) FROM dbo.imp WHERE id = 4"), utf16_hex("şğ"));
+    assert_eq!(cell("CONVERT(varchar(20), price) + ',' + CONVERT(varchar(1), flag) + ',' + CONVERT(varchar(30), big) FROM dbo.imp WHERE id = 4"), "125.00,0,7");
+    assert_eq!(cell("CONVERT(varchar(20), price) FROM dbo.imp WHERE id = 5 AND name IS NULL AND big IS NULL AND small IS NULL"), "0.05");
+    let (_, applied) = preview_and_apply("imp", "jsonl", "{\"id\": 6, \"flag\": true}\n", &["id", "flag"]);
+    assert_eq!(applied["native_import"]["rows"], 1, "{applied}");
+    assert_eq!(cell("CONVERT(varchar(1), flag) FROM dbo.imp WHERE id = 6"), "1");
+
+    // Values that do not fit exactly are reported with their row and field, before anything is written.
+    for (document, field) in [
+        ("id,price\n7,1\n8,1.005\n", 2),
+        ("id,name\n7,a\n8,Zoë 😀!\n", 2),
+        ("id,small\n7,1\n8,256\n", 2),
+        ("id,flag\n7,true\n8,1\n", 2),
+        ("id,big\n7,1\n8,1.5\n", 2),
+    ] {
+        let names: Vec<&str> = document.lines().next().unwrap().split(',').collect();
+        assert_eq!(issue(&send(IMPORT_PREVIEW, "imp", "csv", document, Some(&names), None)), ("invalid_value".into(), 2, field), "{document}");
+    }
+    assert_eq!(issue(&send(IMPORT_PREVIEW, "imp", "jsonl", "{\"id\": 7, \"name\": 5}\n", Some(&["id", "name"]), None)), ("invalid_value".into(), 1, 2));
+    assert_eq!(issue(&send(IMPORT_PREVIEW, "imp", "jsonl", "{\"id\": 7, \"price\": \"1.5\"}\n", Some(&["id", "price"]), None)), ("invalid_value".into(), 1, 2));
+    // A required column left out, and a column no field may fill.
+    assert_eq!(code(&send(IMPORT_PREVIEW, "imp", "csv", "name\na\n", Some(&["name"]), None)), "missing_required");
+    assert_eq!(code(&send(IMPORT_PREVIEW, "imp", "csv", "id,rv\n7,1\n", Some(&["id", "rv"]), None)), "invalid_mapping");
+    assert_eq!(count("imp"), "6");
+
+    // An identity column is filled by the server.
+    let inspection = send(IMPORT_INSPECT, "imp_auto", "jsonl", "{\"name\": \"x\"}\n", None, None);
+    assert_eq!(inspection["native_import"]["target_fields"], serde_json::json!([{"name": "name", "data_type": "nvarchar(10)", "required": true}]));
+    let (_, applied) = preview_and_apply("imp_auto", "jsonl", "{\"name\": \"bir\"}\n{\"name\": \"iki\"}\n", &["name"]);
+    assert_eq!(applied["native_import"]["rows"], 2, "{applied}");
+    assert_eq!(code(&send(IMPORT_PREVIEW, "imp_auto", "jsonl", "{\"id\": 9, \"name\": \"x\"}\n", Some(&["id", "name"]), None)), "invalid_mapping");
+
+    // A target changed after the review stops the apply, and nothing is written; so does a digest of another review.
+    let document = "id,qty\n1,1\n";
+    let preview = send(IMPORT_PREVIEW, "imp_changed", "csv", document, Some(&["id", "qty"]), None);
+    let digest = preview["native_import"]["digest"].as_str().unwrap_or_else(|| panic!("{preview}")).to_owned();
+    assert_eq!(code(&send(IMPORT_APPLY, "imp_changed", "csv", document, Some(&["id", "qty"]), Some(&"b".repeat(64)))), "review_changed");
+    server.exec("app", "ALTER TABLE dbo.imp_changed ADD extra int NULL;");
+    assert_eq!(code(&send(IMPORT_APPLY, "imp_changed", "csv", document, Some(&["id", "qty"]), Some(&digest))), "review_changed");
+    assert_eq!(count("imp_changed"), "0");
+
+    // Tables a SQL Server write refuses: one with a trigger, one the login may not insert into.
+    assert_eq!(code(&send(IMPORT_INSPECT, "imp_triggered", "csv", document, None, None)), "target_unavailable");
+    assert_eq!(code(&send(IMPORT_PREVIEW, "imp_triggered", "csv", document, Some(&["id", "qty"]), None)), "target_unavailable");
+    assert_eq!(code(&send(IMPORT_PREVIEW, "imp_readonly", "csv", document, Some(&["id", "qty"]), None)), "target_unavailable");
+
+    // A table another session holds cannot be locked within the lock timeout, and nothing is written.
+    let preview = send(IMPORT_PREVIEW, "imp_locked", "csv", document, Some(&["id", "qty"]), None);
+    let digest = preview["native_import"]["digest"].as_str().unwrap_or_else(|| panic!("{preview}")).to_owned();
+    std::thread::scope(|scope| {
+        let holder = scope
+            .spawn(|| server.sql("app", "BEGIN TRAN; SELECT TOP (1) 1 FROM dbo.imp_locked WITH (TABLOCKX, HOLDLOCK); WAITFOR DELAY '00:00:25'; ROLLBACK;"));
+        let held = "SET NOCOUNT ON; SELECT 'n=' + CONVERT(varchar(5), COUNT(*)) FROM sys.dm_tran_locks
+            WHERE resource_type = 'OBJECT' AND resource_associated_entity_id = OBJECT_ID('dbo.imp_locked') AND request_mode = 'X'";
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !server.sql("app", held).unwrap_or_default().contains("n=1") {
+            assert!(Instant::now() < deadline, "the other session never locked the table");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(code(&send(IMPORT_APPLY, "imp_locked", "csv", document, Some(&["id", "qty"]), Some(&digest))), "target_unavailable");
+        holder.join().unwrap();
+    });
+    assert_eq!(count("imp_locked"), "0");
+    let applied = send(IMPORT_APPLY, "imp_locked", "csv", document, Some(&["id", "qty"]), Some(&digest));
+    assert_eq!(applied["native_import"]["rows"], 1, "{applied}");
+    assert_eq!(count("imp_locked"), "1");
+
+    // SQLite copies stay PostgreSQL's.
+    assert_eq!(code(&send(IMPORT_PREVIEW, "imp", "sqlite-jsonl", "{\"id\": 9}\n", Some(&["id"]), None)), "invalid_request");
 }
 
 const SNAPSHOT_FIXTURE: &str = "

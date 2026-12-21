@@ -26,7 +26,7 @@ const BUDGET: Duration = Duration::from_secs(30);
 
 /// The session every statement runs under: errors end the transaction, locks wait 2 s, and columns are declared
 /// with the settings a snapshot expects.
-const SESSION: &str = "SET XACT_ABORT ON; SET LOCK_TIMEOUT 2000; SET ANSI_PADDING ON; SET ANSI_NULLS ON; SET ANSI_WARNINGS ON;
+pub(crate) const SESSION: &str = "SET XACT_ABORT ON; SET LOCK_TIMEOUT 2000; SET ANSI_PADDING ON; SET ANSI_NULLS ON; SET ANSI_WARNINGS ON;
 	SET QUOTED_IDENTIFIER ON; SET CONCAT_NULL_YIELDS_NULL ON; SET ARITHABORT ON; SET NUMERIC_ROUNDABORT OFF";
 
 /// Whether enabled DDL triggers exist, and whether the login can see every one of them: database triggers need
@@ -43,7 +43,7 @@ const IDENTITY: &str = "SELECT o.object_id,CONVERT(varchar(33),o.create_date,126
 	AND CONVERT(varbinary(256),s.name)=CONVERT(varbinary(256),@schema) AND CONVERT(varbinary(256),o.name)=CONVERT(varbinary(256),@name)";
 
 /// The database by name and by its broker GUID, which no other database shares, with its default collation.
-const DATABASE: &str = "SELECT DB_NAME(),CONVERT(varchar(36),d.service_broker_guid),CONVERT(varchar(33),d.create_date,126),
+pub(crate) const DATABASE: &str = "SELECT DB_NAME(),CONVERT(varchar(36),d.service_broker_guid),CONVERT(varchar(33),d.create_date,126),
 	CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) FROM sys.databases AS d WHERE d.database_id=DB_ID()";
 
 /// The type a column of `family` is added with, from the catalog spelling: built-in types only, sizes in their
@@ -130,7 +130,7 @@ async fn query(conn: &mut Conn, sql: &str, arguments: &[(&str, Param<'_>)]) -> R
 }
 
 /// A lock wait that ran out or a deadlock.
-fn lock_error(error: &tds::Error) -> bool {
+pub(crate) fn lock_error(error: &tds::Error) -> bool {
     matches!(error, tds::Error::Server(server) if matches!(server.number, 1222 | 1205))
 }
 

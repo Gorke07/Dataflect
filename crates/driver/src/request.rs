@@ -246,9 +246,9 @@ impl Request {
                     && self.sql_cursor.is_none()
                     && self.sql_span.is_none()
             }
-            // An import into a PostgreSQL or MySQL table, with no other field: Go refuses the others.
+            // An import into a PostgreSQL, MySQL or SQL Server table, with no other field: Go refuses the others.
             "native-import-inspect" | "native-import-preview" | "native-import-apply" => {
-                matches!(self.source.engine.as_str(), "postgres" | "mysql")
+                (matches!(self.source.engine.as_str(), "postgres" | "mysql") || crate::sqlserver::valid_direct_source(&self.source))
                     && self.source.direct_tls()
                     && self.object.is_some()
                     && self.native_import.is_some()
