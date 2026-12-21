@@ -4598,7 +4598,7 @@ The target login needs ALTER permission on the table, and VIEW ANY DEFINITION an
 The target role needs permission to inspect, lock, and alter this InnoDB table.	
 The target table could not be accessed. Check its name and permissions.	
 The target table could not be written. Check its permissions.	
-The target table could not be written. Check that the login may insert, update and delete its rows, holds VIEW DEFINITION in the database and ALTER on a table with an identity column, and that the table is not locked.	
+The target table could not be written. Check that the login may insert, update and delete its rows, holds VIEW DEFINITION in the database and SELECT on sys.sql_expression_dependencies, holds ALTER on a table with an identity column, and that the table is not locked.	
 The target table does not support reviewed SQL writes.	
 The target table does not support transactional row transfer.	
 The target table has an incoming foreign key. Selected rows were not deleted.	

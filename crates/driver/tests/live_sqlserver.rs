@@ -2614,6 +2614,8 @@ INSERT INTO dbo.versioned (id) VALUES (1);
 INSERT INTO dbo.collated VALUES (1, 'a');
 INSERT INTO dbo.scaled VALUES (1, 1.5);
 INSERT INTO dbo.referenced VALUES (1);
+CREATE TABLE dbo.padded (id int NOT NULL PRIMARY KEY, b varbinary(10) NULL);
+INSERT INTO dbo.padded VALUES (1, 0x0100), (2, 0x01);
 ";
 
 const TRANSFER_TARGET: &str = "
@@ -2635,6 +2637,10 @@ GRANT SELECT, INSERT ON dbo.versioned TO app;
 GRANT SELECT, INSERT ON dbo.collated TO app;
 GRANT SELECT, INSERT ON dbo.scaled TO app;
 GRANT SELECT, INSERT, DELETE ON dbo.referenced TO app;
+SET ANSI_PADDING OFF;
+CREATE TABLE dbo.padded (id int NOT NULL PRIMARY KEY, b varbinary(10) NULL);
+SET ANSI_PADDING ON;
+GRANT SELECT, INSERT ON dbo.padded TO app;
 ";
 
 const TRANSFER: &str = "native-data-transfer";
@@ -2807,6 +2813,19 @@ fn transfers_apply(server: &Server) {
     server.exec("tfa", "UPDATE dbo.stale SET qty = 2 WHERE id = 1;");
     assert_eq!(issue(&send("stale", false, (&source_layout, &target_layout), rows)), "conflict");
     assert_eq!(count("stale"), "0");
+
+    // A target column created with ANSI_PADDING OFF declares the same varbinary(10), but drops the trailing zero bytes of
+    // what it stores. Its declaration passes the review; the read-back after the write differs from the source, so the
+    // transaction is rolled back and nothing is written. A value without trailing zeros is stored as it is.
+    let ((source_layout, source), (target_layout, _)) = snapshots("padded");
+    let padded = |id: i64| serde_json::json!([{"key": source[&id].0, "source_revision": source[&id].1}]);
+    let statements = send("padded", true, (&source_layout, &target_layout), padded(1));
+    assert_eq!(statements["native_data_transfer"]["rows"], 1, "{statements}");
+    assert_eq!(issue(&send("padded", false, (&source_layout, &target_layout), padded(1))), "conflict");
+    assert_eq!(count("padded"), "0");
+    assert_eq!(send("padded", false, (&source_layout, &target_layout), padded(2))["native_data_transfer"]["rows"], 1);
+    assert_eq!(cell("CONVERT(varchar(10), b, 1) FROM dbo.padded WHERE id = 2"), "0x01");
+    assert_eq!(count("padded"), "1");
 
     // A target table another session holds cannot be locked within the lock timeout, and nothing is written.
     let ((source_layout, source), (target_layout, _)) = snapshots("locked");

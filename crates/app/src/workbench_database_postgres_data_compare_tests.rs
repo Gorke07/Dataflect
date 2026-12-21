@@ -1087,3 +1087,295 @@ esac
     assert_eq!(operations.lines().filter(|operation| *operation == "native-data-scan").count(), 2, "{operations}");
     assert!(!operations.lines().any(|operation| operation == "native-data-probe"), "{operations}");
 }
+
+#[cfg(unix)]
+const SQLSERVER_JOB_FIXTURE: &str = "DATAFLECT_TEST_SQLSERVER_TRANSFER_JOB";
+
+/// A paged SQL Server comparison prepares a transfer job of two groups, recorded under the SQL Server scope of the target
+/// table. The first process applies the first group and is interrupted with the second group staged but not sent; the
+/// second process reopens the comparison, proves the staged group was not applied, and continues the job to its end.
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires the isolated SQL Server transfer job test companion"]
+fn sqlserver_transfer_job_resumes_after_an_interrupted_group(cx: &mut gpui::TestAppContext) {
+    use crate::workbench::database_glue::transfer_journal::Store as Journal;
+
+    let fixture = std::path::PathBuf::from(std::env::var_os(SQLSERVER_JOB_FIXTURE).expect("isolated SQL Server transfer job fixture"));
+    assert_eq!(std::env::var_os("DATAFLECT_STATE_DIR").map(std::path::PathBuf::from), Some(fixture.join("state")));
+    let resuming = std::fs::read_to_string(fixture.join("phase")).unwrap().trim() == "resume";
+    let _english = crate::i18n::LangGuard::set("en");
+    let ca = read_ca(&fixture.join("ca.pem")).unwrap();
+    let profile = |name, address| {
+        let endpoint = Endpoint::parse_for(Engine::SqlServer, address).unwrap();
+        Profile::new(name, endpoint, Some(ca.clone()), Environment::Staging).unwrap()
+    };
+    let store = Store::open_default().unwrap();
+    let (source, target) = if resuming {
+        let saved = store.load().unwrap();
+        let find = |name: &str| saved.iter().find(|profile| profile.name == name).expect("profile from the first process").clone();
+        (find("SQL Server job source"), find("SQL Server job target"))
+    } else {
+        let source = profile("SQL Server job source", "reader@127.0.0.1:11433 source_db");
+        let target = profile("SQL Server job target", "reader@127.0.0.1:11433 target_db");
+        store.save(&source).unwrap();
+        store.save(&target).unwrap();
+        (source, target)
+    };
+    let policy = policy::Policy::read_paths(&fixture.join("policy.json"), None);
+    assert!(policy.allows_sqlserver_row_write(&target.endpoint, target.environment));
+    let _policy_guard = store.test_sqlserver_row_policy(policy.clone());
+    let table = RemoteRelation { schema: "dbo".into(), name: "big".into(), kind: "table".into() };
+    // The job is kept under the target table's SQL Server scope, which names the database: the same table of another
+    // database on the server is another scope.
+    let journal = Journal::open_default().unwrap();
+    let scope = reconciliation::scope(&target.endpoint, &table);
+    let other_database = Endpoint::parse_for(Engine::SqlServer, "reader@127.0.0.1:11433 source_db").unwrap();
+    assert_ne!(scope, reconciliation::scope(&other_database, &table));
+    let pending = || journal.pending(&scope).unwrap();
+
+    let (workbench, cx) = crate::qa_workbench_tests::setup(cx);
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    workbench.update_in(cx, |_, window, cx| window.dispatch_action(Box::new(OpenDatabaseManager), cx));
+    let page = workbench.read_with(cx, |workbench, _| match workbench.tabs.page.clone() {
+        Some(Page::Database(page)) => page,
+        _ => panic!("Database Manager did not open"),
+    });
+    page.update_in(cx, |page, window, cx| {
+        page.postgres.policy = policy.clone();
+        page.connect_postgres(source.endpoint.clone(), source.ca.clone(), Some(source.clone()), "source password".into(), window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |page, window, cx| page.open_postgres_relation(table.clone(), window, cx));
+    cx.run_until_parked();
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not painted"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let pick = |cx: &mut gpui::VisualTestContext, value: &str| {
+        page.update_in(cx, |page, _, cx| {
+            let picker = &page.postgres.picker.as_ref().expect("comparison picker open").picker;
+            picker.update(cx, |picker, cx| picker.set_query(value.into(), cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    let has_label = |cx: &mut gpui::VisualTestContext, label: &str| {
+        let snapshot = workbench.update_in(cx, |workbench, window, cx| workbench.a11y_snapshot(window, cx));
+        snapshot.to_tree().nodes.iter().any(|(_, node)| node.label() == Some(label))
+    };
+    click(cx, "postgres-data-actions");
+    cx.simulate_input("Compare data");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pick(cx, "SQL Server job target");
+    pick(cx, "target password");
+    pick(cx, "big");
+
+    if !resuming {
+        assert!(journal.job(&scope).unwrap().is_none());
+        page.read_with(cx, |page, _| {
+            let report =
+                page.postgres.data_report.as_ref().unwrap_or_else(|| panic!("comparison did not open: {:?}", page.postgres.notice.as_ref().map(Notice::label)));
+            assert_large_comparison(&report.comparison, (55, 0, 0, 5));
+            assert_eq!(report.comparison.job_candidates().expect("reviewable integer keys").rows.len(), 55);
+        });
+        click(cx, "postgres-data-job-review");
+        assert!(cx.debug_bounds("postgres-data-job-start").is_some());
+        assert!(journal.job(&scope).unwrap().is_none(), "review alone creates no job or group checkpoint");
+        // The first group is applied through the real job runner, then the process stops with the second group staged:
+        // as a crash after the journal saved the group and before the driver was asked to write it.
+        let job = page.read_with(cx, |page, _| {
+            let report = page.postgres.data_report.as_ref().expect("paged comparison");
+            let pair = report.transfer.as_ref().and_then(transfer::Transfer::pair).expect("saved endpoint pair");
+            let prepared = jobs::prepare(&report.comparison, pair, &table, &table, None).expect("two reviewable groups");
+            assert_eq!(prepared.spec.scope, scope);
+            let groups = prepared.spec.groups.iter().map(|group| (group.inserted, group.updated)).collect::<Vec<_>>();
+            assert_eq!(groups, [(50, 0), (5, 0)]);
+            let job = journal.start_job(prepared.spec).expect("persist reviewed groups");
+            let mut lease = journal.claim_job(&job).expect("claim the job");
+            let checkpoint = jobs::apply_group(&mut lease, pair, &table, &scope, &job.spec.groups[0], &prepared.plans[0], &QueryCancellation::default())
+                .unwrap_or_else(|_| panic!("the first group did not reach its checkpoint"));
+            let batch = reconciliation::batch(scope.clone(), &prepared.plans[1]).expect("exact second group");
+            lease.stage_group(batch, &job.spec.groups[1].digest).expect("stage the second group without sending it");
+            checkpoint
+        });
+        assert_eq!(job.completed, 1);
+        // Staging the second group records a new attempt, which may fall in a later second than the checkpoint's.
+        let mut stored = journal.job(&scope).unwrap().expect("the job is saved");
+        assert!(stored.last_attempt_at >= job.last_attempt_at, "an attempt time never moves back");
+        stored.last_attempt_at = job.last_attempt_at;
+        assert_eq!(stored, job);
+        assert!(pending().is_some(), "the staged group is pending until it is verified");
+        let listed = journal.jobs().unwrap();
+        assert!(listed.iter().any(|record| record.job.spec.scope == scope), "the job is listed under the SQL Server scope");
+        assert!(fixture.join("applied-1").is_file() && !fixture.join("applied-2").exists());
+        return;
+    }
+
+    // Reopened: the staged group's rows are absent from the target, as before it, so it is cleared as not applied and the
+    // remaining group is offered again.
+    assert!(cx.debug_bounds("postgres-data-job-status").is_some());
+    let completed = || journal.job(&scope).unwrap().expect("job from the first process").completed;
+    assert_eq!(completed(), 1);
+    assert!(pending().is_none(), "the staged group was proved not applied");
+    assert!(has_label(cx, "The remaining groups match the saved review. Continue to apply them."));
+    page.read_with(cx, |page, _| {
+        let report = page.postgres.data_report.as_ref().expect("reopened transfer job");
+        assert_large_comparison(&report.comparison, (5, 0, 0, 55));
+    });
+    assert!(!fixture.join("applied-2").exists());
+    click(cx, "postgres-data-job-continue");
+    assert_eq!(completed(), 2);
+    assert!(pending().is_none());
+    assert!(fixture.join("applied-2").is_file());
+    assert!(has_label(cx, "Transfer job complete"));
+    let outcomes = audit::recent().unwrap().into_iter().map(|entry| (entry.engine, entry.operation, entry.outcome)).collect::<Vec<_>>();
+    assert_eq!(outcomes, [(Engine::SqlServer, audit::Operation::Transfer, audit::Outcome::Applied); 2]);
+}
+
+#[cfg(unix)]
+#[test]
+fn sqlserver_mock_companion_exercises_transfer_jobs() {
+    use std::{fs, process::Command};
+
+    if !matches!(audit::transport::Config::read(), Ok(None)) {
+        eprintln!("Skipping the mock SQL Server transfer job test because this machine has audit enrollment.");
+        return;
+    }
+    const TEST: &str = "workbench::database_glue::postgres::schema_compare::data::tests::sqlserver_transfer_job_resumes_after_an_interrupted_group";
+    let (fixture, executable) = crate::workbench::database_glue::postgres::tests::sqlserver::stage_sqlserver_mock(
+        r#"#!/bin/sh
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = '--native-protocol=32' ] || exit 1
+printf 'dataflect-database-driver native-protocol=32\n'
+request=$(/bin/cat)
+directory=${0%/*}
+has() {
+    case "$request" in *"$1"*) ;; *) exit 1 ;; esac
+}
+lacks() {
+    case "$request" in *"$1"*) exit 1 ;; *) ;; esac
+}
+printf '%s\n' "$2" >> "$directory/operations"
+has '"engine":"sqlserver"'
+if [ "$2" = native-data-transfer ]; then
+    # A job group is applied without a review, through the writable target connection; the source is read through its
+    # own read-only connection, and the rows are the group's integer keys with their reviewed revisions.
+    has '"database":"target_db","user":"reader","password":"target password","read_only":false'
+    has '"object":{"schema":"dbo","name":"big","kind":"table"}'
+    has '"native_data_transfer":{"source":{"engine":"sqlserver","host":"127.0.0.1","port":11433,"database":"source_db","user":"reader","password":"source password","read_only":true'
+    has '"environment":"staging","source_layout":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","target_layout":"9999999999999999999999999999999999999999999999999999999999999999"'
+    lacks '"review":true'
+    lacks '"target_revision"'
+    case "$request" in
+      *'"rows":[{"signed_key":[6],'*) group=1; rows=50 ;;
+      *'"rows":[{"signed_key":[56],'*) group=2; rows=5 ;;
+      *) exit 1 ;;
+    esac
+    [ ! -f "$directory/applied-$group" ] || exit 1
+    : > "$directory/applied-$group"
+    printf '{"native_data_transfer":{"rows":%s}}\n' "$rows"
+    exit 0
+fi
+has '"read_only":true'
+case "$request" in
+  *'"database":"source_db"'*) side=source; has '"password":"source password"' ;;
+  *'"database":"target_db"'*) side=target; has '"password":"target password"' ;;
+  *) exit 1 ;;
+esac
+state=0
+[ ! -f "$directory/applied-1" ] || state=1
+[ ! -f "$directory/applied-2" ] || state=2
+case "$2" in
+  verify-profile) printf '{"profile_verified":true}\n' ;;
+  objects) printf '{"objects":[{"schema":"dbo","name":"big","kind":"table"}]}\n' ;;
+  sql-catalog) printf '{"sql_catalog":{"tables":[{"schema":"dbo","name":"big","columns":["id","name"]}],"truncated":false}}\n' ;;
+  open-object|relation-structure)
+    has '"object":{"schema":"dbo","name":"big","kind":"table"}'
+    /bin/cat "$directory/$2.json" ;;
+  native-data-snapshot)
+    has '"object":{"schema":"dbo","name":"big","kind":"table"}'
+    printf '{"native_data_issue":{"code":"limit"}}\n' ;;
+  native-data-scan)
+    has '"object":{"schema":"dbo","name":"big","kind":"table"}'
+    if [ "$side" = source ]; then /bin/cat "$directory/scan-source.json"; else /bin/cat "$directory/scan-target-$state.json"; fi ;;
+  native-data-probe)
+    [ "$side" = target ] || exit 1
+    has '"object":{"schema":"dbo","name":"big","kind":"table"}'
+    has '"native_data_probe":{"layout_revision":"9999999999999999999999999999999999999999999999999999999999999999","keys":[[56],[57],[58],[59],[60]]}'
+    if [ "$state" = 2 ]; then /bin/cat "$directory/probe-after.json"; else printf '{"native_data_probe":{"revisions":[null,null,null,null,null]}}\n'; fi ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    let write = |name: &str, value: serde_json::Value| fs::write(fixture.path().join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+    let text = |value: &str| serde_json::json!({"kind":"text","text":value});
+    write("open-object.json", serde_json::json!({"grid":{"columns":["id","name"],"rows":[[text("1"), text("eins")]],"more_rows":false,"hidden_columns":0}}));
+    let columns = [("id", "int", false, 1), ("name", "nvarchar(40)", true, 0)].map(|(name, data_type, nullable, primary_key)| {
+        serde_json::json!({"name":name, "data_type":data_type, "nullable":nullable, "primary_key":primary_key, "identity":false, "generated":false})
+    });
+    write(
+        "relation-structure.json",
+        serde_json::json!({"structure":{
+            "relation": {"schema":"dbo", "name":"big", "kind":"table"},
+            "columns": columns,
+            "constraints": [{"name":"PK_big","kind":"Primary key","definition":{"text":"PRIMARY KEY ([id])","truncated":false}}],
+            "indexes": [], "columns_truncated": false, "constraints_truncated": false, "indexes_truncated": false
+        }}),
+    );
+    // Each row's revision is the same on both sides once it is copied; the target holds rows 1 to 5 at first, rows 1 to 55
+    // after the first group and rows 1 to 60 after the second.
+    let revision = |id: i64| format!("{:064x}", 0x1000 + id);
+    let page = |layout: char, last: i64| {
+        serde_json::json!({"native_data_scan":{
+            "columns": [
+                {"name":"id","data_type":"int","kind":"integer","primary_key":1},
+                {"name":"name","data_type":"nvarchar(40)","kind":"text","primary_key":0}
+            ],
+            "layout_revision": layout.to_string().repeat(64),
+            "shape": "e".repeat(64),
+            "through": [last],
+            "has_more": false,
+            "rows": (1..=last).map(|id| serde_json::json!({"key":[id], "revision": revision(id)})).collect::<Vec<_>>()
+        }})
+    };
+    write("scan-source.json", page('a', 60));
+    for (state, last) in [(0, 5), (1, 55), (2, 60)] {
+        write(&format!("scan-target-{state}.json"), page('9', last));
+    }
+    write("probe-after.json", serde_json::json!({"native_data_probe":{"revisions": (56..=60).map(revision).collect::<Vec<_>>()}}));
+    write(
+        "policy.json",
+        serde_json::json!({
+            "version": 2, "allowed_write_environments": ["staging"], "endpoints": [
+                {"engine":"sqlserver", "host":"127.0.0.1", "port":11433, "database":"target_db", "environment":"staging"}
+            ]
+        }),
+    );
+    fs::write(fixture.path().join("ca.pem"), "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n").unwrap();
+    for phase in ["prepare", "resume"] {
+        fs::write(fixture.path().join("phase"), phase).unwrap();
+        let child = Command::new(&executable)
+            .args(["--exact", TEST, "--ignored", "--test-threads=1", "--nocapture"])
+            .env("DATAFLECT_STATE_DIR", fixture.path().join("state"))
+            .env("DATAFLECT_CONFIG_DIR", fixture.path().join("config"))
+            .env(SQLSERVER_JOB_FIXTURE, fixture.path())
+            .env_remove("DATAFLECT_TEST_AUDIT_WRITE_CONTROL")
+            .output()
+            .expect("run isolated GPUI transfer job test");
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "isolated GPUI transfer job test failed in its {phase} phase ({})\n{}\n{}",
+            child.status,
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+    assert!(fixture.path().join("applied-1").is_file() && fixture.path().join("applied-2").is_file());
+    let operations = fs::read_to_string(fixture.path().join("operations")).unwrap();
+    // Each group is written once; the reopened job probes the staged group's keys before it continues.
+    assert_eq!(operations.lines().filter(|operation| *operation == "native-data-transfer").count(), 2, "{operations}");
+    assert_eq!(operations.lines().filter(|operation| *operation == "native-data-probe").count(), 1, "{operations}");
+}

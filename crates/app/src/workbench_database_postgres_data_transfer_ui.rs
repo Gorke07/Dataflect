@@ -39,7 +39,7 @@ impl Outcome {
                 DataTransferIssue::DeleteVerification => t("Dataflect could not verify safe deletion. Check the target table name and PROCESS privilege."),
                 DataTransferIssue::SourceUnavailable => t("The source table could not be read for transfer."),
                 DataTransferIssue::TargetUnavailable if engine == Some(Engine::SqlServer) => t(
-                    "The target table could not be written. Check that the login may insert, update and delete its rows, holds VIEW DEFINITION in the database and ALTER on a table with an identity column, and that the table is not locked.",
+                    "The target table could not be written. Check that the login may insert, update and delete its rows, holds VIEW DEFINITION in the database and SELECT on sys.sql_expression_dependencies, holds ALTER on a table with an identity column, and that the table is not locked.",
                 ),
                 DataTransferIssue::TargetUnavailable => t("The target table could not be written. Check its permissions."),
                 DataTransferIssue::Incompatible if engine == Some(Engine::SqlServer) => t(
