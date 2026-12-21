@@ -5065,6 +5065,15 @@ SSH via {}	SSH üzerinden {}
 TLS · Custom CA	TLS · Özel CA
 TLS · System trust	TLS · Sistem güveni
 Use SSH bastion	SSH geçidini kullan
+SSH jump hosts…	SSH atlama sunucuları…
+SSH jump hosts	SSH atlama sunucuları
+Add a jump host…	Atlama sunucusu ekle…
+Jump hosts connect in this order before the SSH bastion, up to three.	Atlama sunucularına bu sırayla, SSH geçidinden önce bağlanılır; en fazla üç tane.
+Remove jump host	Atlama sunucusunu kaldır
+Jump host {}	Atlama sunucusu {}
+Choose a jump host	Bir atlama sunucusu seç
+Add jump host	Atlama sunucusunu ekle
+Jump host alias	Atlama sunucusu takma adı
 Use a host alias from your OpenSSH configuration.	OpenSSH yapılandırmanızdaki bir sunucu takma adını kullanın.
 Writes require review	Yazma işlemleri onay gerektirir
 A saved connection already uses this name.	Bu adı kullanan kayıtlı bir bağlantı var.

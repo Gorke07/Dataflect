@@ -31,6 +31,8 @@ struct Endpoint {
     port: u16,
     database: String,
     ssh: String,
+    /// The jump hosts before the bastion, in order: a rule for the bastion alone does not cover a chain.
+    jumps: Vec<String>,
 }
 
 /// `databasePolicy`.
@@ -57,7 +59,7 @@ impl Policy {
     }
 
     /// `databasePolicy.allows`: writes to this connection in this environment.
-    pub fn allows(&self, engine: &str, host: &str, port: u16, database: &str, ssh: &str, environment: &str) -> bool {
+    pub fn allows(&self, engine: &str, host: &str, port: u16, database: &str, ssh: &str, jumps: &[String], environment: &str) -> bool {
         if !self.managed {
             return true;
         }
@@ -67,7 +69,7 @@ impl Policy {
         if self.classifiers.is_empty() {
             return true;
         }
-        let Some(identity) = endpoint_identity(engine, host, port, database, ssh) else { return false };
+        let Some(identity) = endpoint_identity(engine, host, port, database, ssh, jumps) else { return false };
         self.classifiers.iter().all(|rules| rules.get(&identity).is_some_and(|rule| rule == environment))
     }
 }
@@ -131,6 +133,7 @@ fn decode_endpoint(value: Value) -> Result<(Endpoint, String), Denied> {
     let Value::Object(fields) = value else { return Err(Denied) };
     let (mut engine, mut host, mut database, mut route, mut environment) = (String::new(), String::new(), String::new(), String::new(), String::new());
     let mut port = 0;
+    let mut jumps = None;
     for (key, value) in fields {
         let text = || value.as_str().map(str::to_owned).ok_or(Denied);
         match key.as_str() {
@@ -144,11 +147,20 @@ fn decode_endpoint(value: Value) -> Result<(Endpoint, String), Denied> {
                     return Err(Denied);
                 }
             }
+            // A Rust-only key, present only with at least one jump host.
+            "ssh_jumps" => {
+                let Value::Array(items) = value else { return Err(Denied) };
+                let items = items.into_iter().map(|item| item.as_str().map(str::to_owned).ok_or(Denied)).collect::<Result<Vec<_>, _>>()?;
+                if items.is_empty() {
+                    return Err(Denied);
+                }
+                jumps = Some(items);
+            }
             "environment" => environment = text()?,
             _ => return Err(Denied),
         }
     }
-    let identity = endpoint_identity(&engine, &host, port, &database, &route).ok_or(Denied)?;
+    let identity = endpoint_identity(&engine, &host, port, &database, &route, &jumps.unwrap_or_default()).ok_or(Denied)?;
     if !matches!(environment.as_str(), "development" | "staging" | "production" | "unclassified") {
         return Err(Denied);
     }
@@ -156,7 +168,7 @@ fn decode_endpoint(value: Value) -> Result<(Endpoint, String), Denied> {
 }
 
 /// `policyEndpointIdentity`.
-fn endpoint_identity(engine: &str, host: &str, port: u16, database: &str, route: &str) -> Option<Endpoint> {
+fn endpoint_identity(engine: &str, host: &str, port: u16, database: &str, route: &str, jumps: &[String]) -> Option<Endpoint> {
     let host = normalized_host(host)?;
     if port == 0
         || !matches!(engine, "postgres" | "mysql" | "sqlserver")
@@ -164,11 +176,12 @@ fn endpoint_identity(engine: &str, host: &str, port: u16, database: &str, route:
         || database.chars().count() > 256
         || database.chars().any(unsafe_character)
         || !route.is_empty() && !crate::ssh::valid_alias(route)
+        || !jumps.is_empty() && (route.is_empty() || jumps.len() > crate::ssh::MAX_JUMPS || !jumps.iter().all(|jump| crate::ssh::valid_alias(jump)))
         || engine == "sqlserver" && (!route.is_empty() || database.encode_utf16().count() > 128)
     {
         return None;
     }
-    Some(Endpoint { engine: engine.to_owned(), host, port, database: database.to_owned(), ssh: route.to_owned() })
+    Some(Endpoint { engine: engine.to_owned(), host, port, database: database.to_owned(), ssh: route.to_owned(), jumps: jumps.to_vec() })
 }
 
 /// `normalizedDatabasePolicyHost`: an IP address in its canonical form, or a DNS name in lower case.
@@ -258,7 +271,7 @@ pub(crate) fn sqlserver_row_write(source: &crate::source::Source, environment: &
 /// `authorizeSQLServerRowWrite`.
 fn authorize_sqlserver_row_write(machine: Policy, supplemental: Option<&std::ffi::OsStr>, source: &crate::source::Source, environment: &str) -> bool {
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
-    let allows = |policy: &Policy| policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment);
+    let allows = |policy: &Policy| policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, &source.ssh_jumps, environment);
     if source.engine != "sqlserver" || !machine.managed || machine.classifiers.is_empty() || !allows(&machine) {
         return false;
     }
@@ -681,9 +694,42 @@ mod tests {
             br#"{"version":2,"allowed_write_environments":["staging","development"],"endpoints":[{"engine":"postgres","host":"DB","port":5432,"database":"app","environment":"staging"}]}"#,
         )
         .unwrap();
-        assert!(policy.allows("postgres", "db", 5432, "app", "", "staging"));
-        assert!(!policy.allows("postgres", "db", 5432, "app", "", "development"));
-        assert!(!policy.allows("postgres", "db", 5432, "other", "", "staging"));
-        assert!(Policy::default().allows("postgres", "", 0, "", "", "anything"));
+        assert!(policy.allows("postgres", "db", 5432, "app", "", &[], "staging"));
+        assert!(!policy.allows("postgres", "db", 5432, "app", "", &[], "development"));
+        assert!(!policy.allows("postgres", "db", 5432, "other", "", &[], "staging"));
+        assert!(Policy::default().allows("postgres", "", 0, "", "", &[], "anything"));
+    }
+
+    /// A chain is its own endpoint: a rule for the bastion alone does not cover it, and the order of the jump hosts
+    /// counts.
+    #[test]
+    fn jump_hosts_are_part_of_the_endpoint() {
+        let rule = |route: &str| {
+            format!(
+                r#"{{"version":2,"allowed_write_environments":["staging"],"endpoints":[{{"engine":"postgres","host":"db","port":5432,"database":"app","environment":"staging",{route}}}]}}"#
+            )
+        };
+        let jumps = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let bastion = decode(rule(r#""ssh_bastion":"edge""#).as_bytes()).unwrap();
+        assert!(bastion.allows("postgres", "db", 5432, "app", "edge", &[], "staging"));
+        assert!(!bastion.allows("postgres", "db", 5432, "app", "edge", &jumps(&["a"]), "staging"));
+        let chain = decode(rule(r#""ssh_bastion":"edge","ssh_jumps":["a","b"]"#).as_bytes()).unwrap();
+        assert!(chain.allows("postgres", "db", 5432, "app", "edge", &jumps(&["a", "b"]), "staging"));
+        assert!(!chain.allows("postgres", "db", 5432, "app", "edge", &jumps(&["b", "a"]), "staging"));
+        assert!(!chain.allows("postgres", "db", 5432, "app", "edge", &jumps(&["A", "b"]), "staging"));
+        assert!(!chain.allows("postgres", "db", 5432, "app", "edge", &[], "staging"));
+        for route in [
+            r#""ssh_jumps":["a"]"#,
+            r#""ssh_bastion":"edge","ssh_jumps":[]"#,
+            r#""ssh_bastion":"edge","ssh_jumps":["-a"]"#,
+            r#""ssh_bastion":"edge","ssh_jumps":["a","b","c","d"]"#,
+            r#""ssh_bastion":"edge","ssh_jumps":"a""#,
+            r#""ssh_bastion":"edge","ssh_jumps":[1]"#,
+        ] {
+            assert!(decode(rule(route).as_bytes()).is_err(), "{route}");
+        }
+        assert!(decode(rule(r#""ssh_bastion":"edge","ssh_jumps":["a","b","c"]"#).as_bytes()).is_ok());
+        let sqlserver = rule(r#""ssh_bastion":"edge","ssh_jumps":["a"]"#).replace("postgres", "sqlserver");
+        assert!(decode(sqlserver.as_bytes()).is_err());
     }
 }

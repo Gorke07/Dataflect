@@ -448,6 +448,34 @@ mod tests {
         assert!(!scope.matches(MigrationEndpoint { endpoint: source.endpoint, ..target }));
     }
 
+    /// Both sides of a PostgreSQL migration keep their jump hosts, in order, through the real builder and the wire gate;
+    /// the MySQL driver, which connects directly, never gets them.
+    #[test]
+    fn migration_requests_carry_jump_hosts_on_both_sides() {
+        let chain = |engine, names: &[&str]| {
+            Endpoint::parse_for(engine, "fixture@localhost:5432 app")
+                .unwrap()
+                .with_ssh_bastion(Some("edge"))
+                .unwrap()
+                .with_ssh_jumps(&names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>())
+                .unwrap()
+        };
+        let (origin, destination) = (chain(Engine::Postgres, &["outer", "inner"]), chain(Engine::Postgres, &["inner", "outer"]));
+        let source = MigrationEndpoint { endpoint: &origin, password: "source password", ca: None, schema: "src" };
+        let target = MigrationEndpoint { endpoint: &destination, password: "target password", ca: None, schema: "dst" };
+        let steps = [step()];
+        let built = request(source, target, WriteEnvironment::Staging, &steps, None).unwrap();
+        assert_eq!(built.validate_wire(), Ok(()));
+        let value = serde_json::to_value(built).unwrap();
+        assert_eq!(value["source"]["ssh_jumps"], json!(["inner", "outer"]));
+        assert_eq!(value["native_migration"]["source"]["ssh_jumps"], json!(["outer", "inner"]));
+        assert!(!Scope::capture(target).matches(MigrationEndpoint { endpoint: &origin, ..target }), "the order is part of the target");
+
+        let mysql = chain(Engine::Mysql, &["outer"]);
+        let mysql = MigrationEndpoint { endpoint: &mysql, password: "target password", ca: None, schema: "dst" };
+        assert_eq!(request(mysql, mysql, WriteEnvironment::Staging, &steps, None).err(), Some(ProbeError::Rejected));
+    }
+
     #[test]
     fn migration_review_refuses_unvalidated_types_and_mismatching_returned_sql() {
         let step = step();

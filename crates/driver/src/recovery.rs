@@ -559,10 +559,9 @@ fn plain(text: &str) -> bool {
 /// password and certificates in private files in `scratch` and no user or system service files.
 fn utility_connection(source: &Source, scratch: &Scratch) -> Result<Vec<String>, Fail> {
     let refused = Err(Fail::Connection);
-    let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
     if source.engine != "postgres"
         || !source.direct_tls()
-        || !ssh.is_empty()
+        || source.uses_ssh()
         || source.port == 0
         || source.database.is_empty()
         || source.user.is_empty()
@@ -688,13 +687,12 @@ fn backup_request(data: &[u8], operation: &str) -> Result<Source, Fail> {
     let refused = Err(Fail::Connection);
     let Ok(request) = serde_json::from_slice::<Request>(data) else { return refused };
     let Some(source) = request.source else { return refused };
-    let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
     if !crate::request::strict_deep(data)
         || request.operation.as_deref() != Some(operation)
         || source.engine != if operation == MYSQL_BACKUP { "mysql" } else { "postgres" }
         || !source.read_only
         || !source.direct_tls()
-        || !ssh.is_empty()
+        || source.uses_ssh()
         // `writePostgresBackup` refuses this before looking for the tools.
         || (operation == BACKUP && requires_explicit_ca(&source))
     {
@@ -884,7 +882,7 @@ fn valid_name(name: &str) -> bool {
 fn authorize(maintenance: &Source, destination: &str, environment: &str) -> Result<(), Fail> {
     let policy = crate::policy::current().map_err(|_| Fail::Denied)?;
     let ssh = maintenance.ssh_bastion.as_deref().unwrap_or_default();
-    let allows = |database: &str| policy.allows(&maintenance.engine, &maintenance.host, maintenance.port, database, ssh, environment);
+    let allows = |database: &str| policy.allows(&maintenance.engine, &maintenance.host, maintenance.port, database, ssh, &maintenance.ssh_jumps, environment);
     if crate::policy::write_bit(environment) == 0 || !allows(&maintenance.database) || !allows(destination) {
         return Err(Fail::Denied);
     }
@@ -1003,7 +1001,7 @@ struct Prepared {
 
 async fn prepare(limits: &Limits, maintenance: &Source, input: &mut tokio::io::Stdin, destination: &str, environment: &str) -> Result<Prepared, Fail> {
     let invalid = Err(Fail::RestoreInvalid);
-    if maintenance.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty())
+    if maintenance.uses_ssh()
         || !valid_name(&maintenance.database)
         || maintenance.database == destination
         || !valid_name(destination)
@@ -1540,6 +1538,29 @@ mod tests {
             format!("{base} x"),
         ] {
             assert_eq!(restore_request(broken.as_bytes(), "postgres").err(), Some(Fail::RestoreInvalid), "{broken}");
+        }
+    }
+
+    /// A backup refuses jump hosts as it refuses a bastion, also jump hosts without one.
+    #[test]
+    fn backups_refuse_ssh_routes() {
+        let request = |route: serde_json::Value| {
+            let mut request = serde_json::json!({
+                "operation": BACKUP,
+                "source": {"engine": "postgres", "host": "127.0.0.1", "port": 5432, "database": "app", "user": "u", "read_only": true},
+            });
+            for (key, value) in route.as_object().unwrap() {
+                request["source"][key] = value.clone();
+            }
+            backup_request(request.to_string().as_bytes(), BACKUP).err()
+        };
+        assert_eq!(request(serde_json::json!({})), None);
+        for route in [
+            serde_json::json!({"ssh_bastion": "edge"}),
+            serde_json::json!({"ssh_jumps": ["a"]}),
+            serde_json::json!({"ssh_bastion": "edge", "ssh_jumps": ["a"]}),
+        ] {
+            assert_eq!(request(route.clone()), Some(Fail::Connection), "{route}");
         }
     }
 

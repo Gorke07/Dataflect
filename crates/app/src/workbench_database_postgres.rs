@@ -188,7 +188,7 @@ impl Engine {
 
 #[path = "workbench_database_postgres_client_identity.rs"]
 mod client_identity;
-use client_identity::{valid_endpoint_host, valid_ssh_bastion};
+use client_identity::{MAX_SSH_JUMPS, valid_endpoint_host, valid_ssh_bastion, valid_ssh_jumps};
 
 #[path = "workbench_database_postgres_endpoint.rs"]
 mod endpoint;
@@ -491,41 +491,10 @@ impl PostgresPreview {
     pub(super) fn saved_query_owner(&self) -> Option<SavedQueryOwner> {
         let session = self.session.as_ref()?;
         let document = if session.sql_active() { session.sql.tab_id } else { session.data.id };
-        let scope_key = session.profile.as_ref().map_or_else(
-            || {
-                let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
-                digest.update(session.endpoint.engine.label().as_bytes());
-                digest.update(b"\0");
-                let plain = session.endpoint.clone().with_ssh_bastion(None).and_then(|endpoint| endpoint.with_mysql_session_time_zone(None));
-                if Endpoint::parse_for(session.endpoint.engine, &session.endpoint.address()) == plain {
-                    digest.update(session.endpoint.address().as_bytes());
-                } else {
-                    digest.update(b"structured\0");
-                    for value in [&session.endpoint.user, &session.endpoint.host, &session.endpoint.database] {
-                        digest.update(value.as_bytes());
-                        digest.update(b"\0");
-                    }
-                    digest.update(&session.endpoint.port.to_be_bytes());
-                }
-                digest.update(b"\0");
-                digest.update(session.ca.as_deref().unwrap_or_default().as_bytes());
-                if let Some(alias) = session.endpoint.ssh_bastion() {
-                    digest.update(b"\0ssh\0");
-                    digest.update(alias.as_bytes());
-                }
-                if let Some(identity) = session.endpoint.client_identity_digest.as_deref() {
-                    digest.update(b"\0client-identity\0");
-                    digest.update(identity.as_bytes());
-                }
-                if let Some(zone) = session.endpoint.mysql_session_time_zone() {
-                    digest.update(b"\0mysql-session-time-zone\0");
-                    digest.update(zone.as_bytes());
-                }
-                let fingerprint: String = digest.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
-                format!("endpoint/{fingerprint}")
-            },
-            |profile| format!("profile/{}", profile.id()),
-        );
+        let scope_key = session
+            .profile
+            .as_ref()
+            .map_or_else(|| endpoint_scope_key(&session.endpoint, session.ca.as_deref()), |profile| format!("profile/{}", profile.id()));
         Some(SavedQueryOwner::Remote { connection: session.connection_id(), document, scope_key })
     }
 
@@ -1428,6 +1397,49 @@ fn completion_matcher(endpoint: &Endpoint, tables: &[PostgresCompletionRelation]
 #[path = "workbench_database_postgres_pem.rs"]
 mod pem;
 use pem::{read_ca, read_pem_file};
+
+/// The saved-query scope of a connection without a saved profile: its address (or its parts when the address does
+/// not say it all), trusted CA, SSH route with its jump hosts, client identity and MySQL session time zone.
+fn endpoint_scope_key(endpoint: &Endpoint, ca: Option<&str>) -> String {
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    digest.update(endpoint.engine.label().as_bytes());
+    digest.update(b"\0");
+    let plain = endpoint.clone().with_ssh_bastion(None).and_then(|endpoint| endpoint.with_mysql_session_time_zone(None));
+    if Endpoint::parse_for(endpoint.engine, &endpoint.address()) == plain {
+        digest.update(endpoint.address().as_bytes());
+    } else {
+        digest.update(b"structured\0");
+        for value in [&endpoint.user, &endpoint.host, &endpoint.database] {
+            digest.update(value.as_bytes());
+            digest.update(b"\0");
+        }
+        digest.update(&endpoint.port.to_be_bytes());
+    }
+    digest.update(b"\0");
+    digest.update(ca.unwrap_or_default().as_bytes());
+    if let Some(alias) = endpoint.ssh_bastion() {
+        digest.update(b"\0ssh\0");
+        digest.update(alias.as_bytes());
+    }
+    // Only with jump hosts, so a route without them keeps its scope; an alias holds no NUL.
+    if !endpoint.ssh_jumps().is_empty() {
+        digest.update(b"\0ssh-jumps");
+        for jump in endpoint.ssh_jumps() {
+            digest.update(b"\0");
+            digest.update(jump.as_bytes());
+        }
+    }
+    if let Some(identity) = endpoint.client_identity_digest.as_deref() {
+        digest.update(b"\0client-identity\0");
+        digest.update(identity.as_bytes());
+    }
+    if let Some(zone) = endpoint.mysql_session_time_zone() {
+        digest.update(b"\0mysql-session-time-zone\0");
+        digest.update(zone.as_bytes());
+    }
+    let fingerprint: String = digest.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("endpoint/{fingerprint}")
+}
 
 #[cfg(test)]
 #[path = "workbench_database_postgres_tests.rs"]

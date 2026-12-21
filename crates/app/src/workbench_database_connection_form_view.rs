@@ -363,7 +363,20 @@ fn connection_route(form: &ConnectionForm, actions: &Actions, p: &Palette) -> Op
     }
 
     let ssh_value = alias.map_or_else(|| t("SSH bastion…").to_owned(), workspace::display_text);
-    Some(
+    let jumps = alias.is_some().then(|| {
+        let value = if form.ssh_jumps.is_empty() {
+            t("None").to_owned()
+        } else {
+            form.ssh_jumps.iter().map(|jump| workspace::display_text(jump)).collect::<Vec<_>>().join(" → ")
+        };
+        setting_row(
+            t("SSH jump hosts"),
+            Some(t("Jump hosts connect in this order before the SSH bastion, up to three.")),
+            Some(actions.button("database-connection-form-ssh-jumps", value, FormAction::ChooseSshJumps).description(Some(t("SSH jump hosts")))),
+            p,
+        )
+    });
+    let bastion = Some(
         div()
             .flex()
             .flex_wrap()
@@ -383,7 +396,11 @@ fn connection_route(form: &ConnectionForm, actions: &Actions, p: &Palette) -> Op
                     ))
                 },
             ),
-    )
+    );
+    match (bastion, jumps) {
+        (Some(bastion), Some(jumps)) => Some(div().flex().flex_col().gap(px(10.)).child(bastion).child(jumps)),
+        (bastion, _) => bastion,
+    }
 }
 
 fn field(id: &'static str, label: &'static str, field: &Entity<TextField>, error: Option<&'static str>, actions: &Actions, cx: &App) -> gpui::Div {

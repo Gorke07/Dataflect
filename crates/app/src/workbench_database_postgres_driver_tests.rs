@@ -66,6 +66,95 @@ fn ssh_bastion_scope_persists_without_changing_database_identity() {
     assert!(direct.with_ssh_bastion(Some(&"z".repeat(128))).is_some());
 }
 
+/// Pinned before jump hosts existed: the saved endpoint and the request the driver gets, byte for byte, for a direct
+/// and a bastion route.
+#[test]
+fn routes_keep_their_saved_and_wire_bytes() {
+    let direct = endpoint();
+    let routed = direct.clone().with_ssh_bastion(Some("edge")).unwrap();
+    assert_eq!(
+        serde_json::to_string(&direct).unwrap(),
+        r#"{"engine":"postgres","user":"db_reader","host":"database.example","port":5432,"database":"inventory"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&routed).unwrap(),
+        r#"{"engine":"postgres","user":"db_reader","host":"database.example","port":5432,"database":"inventory","ssh_bastion":"edge"}"#
+    );
+    let wire = |endpoint: &Endpoint| serde_json::to_string(&Request::new("query", endpoint, "secret", Some("CA"), None)).unwrap();
+    assert_eq!(
+        wire(&direct),
+        r#"{"operation":"query","source":{"engine":"postgres","host":"database.example","port":5432,"database":"inventory","user":"db_reader","password":"secret","read_only":true,"ca_certificate_pem":"CA"}}"#
+    );
+    assert_eq!(
+        wire(&routed),
+        r#"{"operation":"query","source":{"engine":"postgres","host":"database.example","port":5432,"database":"inventory","user":"db_reader","password":"secret","read_only":true,"ca_certificate_pem":"CA","ssh_bastion":"edge"}}"#
+    );
+}
+
+fn jumps(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// Jump hosts belong to a bastion route: they need a bastion, go with it, are saved only when there are any and are
+/// checked on load as the driver checks them.
+#[test]
+fn jump_hosts_persist_with_their_bastion() {
+    let direct = endpoint();
+    assert!(direct.clone().with_ssh_jumps(&jumps(&["outer"])).is_none(), "jump hosts need a bastion");
+    let routed = direct.clone().with_ssh_bastion(Some("edge")).unwrap();
+    let chain = routed.clone().with_ssh_jumps(&jumps(&["outer", "inner"])).unwrap();
+    assert!(chain.validated());
+    assert_ne!(chain, routed);
+    assert_ne!(chain, routed.clone().with_ssh_jumps(&jumps(&["inner", "outer"])).unwrap());
+    assert_eq!(chain.clone().with_ssh_jumps(&[]), Some(routed.clone()));
+    // Another bastion keeps the chain; going direct drops it.
+    assert_eq!(chain.clone().with_ssh_bastion(Some("other")).unwrap().ssh_jumps(), jumps(&["outer", "inner"]));
+    assert_eq!(chain.clone().with_ssh_bastion(None), Some(direct.clone()));
+    assert!(routed.clone().with_ssh_jumps(&jumps(&["a", "a", "a"])).is_some(), "a repeated alias is allowed");
+    for invalid in [jumps(&["a", "b", "c", "d"]), jumps(&[""]), jumps(&["-o"]), jumps(&["user@host"])] {
+        assert!(routed.clone().with_ssh_jumps(&invalid).is_none(), "{invalid:?}");
+    }
+    let saved = serde_json::to_value(&chain).unwrap();
+    assert_eq!(saved["ssh_jumps"], serde_json::json!(["outer", "inner"]));
+    assert_eq!(serde_json::from_value::<Endpoint>(saved.clone()).unwrap(), chain);
+    for invalid in
+        [serde_json::json!([]), serde_json::json!(null), serde_json::json!(["-o"]), serde_json::json!(["a", "b", "c", "d"]), serde_json::json!("outer")]
+    {
+        let mut broken = saved.clone();
+        broken["ssh_jumps"] = invalid.clone();
+        assert!(serde_json::from_value::<Endpoint>(broken).is_err(), "{invalid}");
+    }
+    // A file edited to name jump hosts without a bastion loads, but is no valid profile.
+    let mut unrouted = saved;
+    unrouted.as_object_mut().unwrap().remove("ssh_bastion");
+    assert!(!serde_json::from_value::<Endpoint>(unrouted).unwrap().validated());
+    // Never for SQL Server, which takes no SSH.
+    let sqlserver = Endpoint::parse_for(Engine::SqlServer, "reader@db.example Fixture").unwrap();
+    assert!(sqlserver.with_ssh_jumps(&jumps(&["outer"])).is_none());
+}
+
+/// The driver gets the chain right after the bastion, and only with one.
+#[test]
+fn jump_hosts_reach_the_driver_after_the_bastion() {
+    let chain = endpoint().with_ssh_bastion(Some("edge")).unwrap().with_ssh_jumps(&jumps(&["outer", "inner"])).unwrap();
+    let wire = serde_json::to_string(&Request::new("query", &chain, "secret", Some("CA"), None)).unwrap();
+    assert_eq!(
+        wire,
+        r#"{"operation":"query","source":{"engine":"postgres","host":"database.example","port":5432,"database":"inventory","user":"db_reader","password":"secret","read_only":true,"ca_certificate_pem":"CA","ssh_bastion":"edge","ssh_jumps":["outer","inner"]}}"#
+    );
+    let forged = jumps(&["outer"]);
+    let direct = endpoint();
+    let mut unrouted = Request::new("query", &direct, "secret", None, None);
+    unrouted.source.ssh_jumps = &forged;
+    assert!(serde_json::to_vec(&unrouted).is_err(), "jump hosts without a bastion never reach the driver");
+    let too_many = jumps(&["a", "b", "c", "d"]);
+    let mut overlong = Request::new("query", &chain, "secret", None, None);
+    overlong.source.ssh_jumps = &too_many;
+    assert!(serde_json::to_vec(&overlong).is_err());
+    // A chain refuses a TLS client certificate as a bastion does.
+    assert!(Request::client_identity_verification(&chain, "secret", None, "cert", "key").is_err());
+}
+
 #[test]
 fn ssh_bastion_failures_expose_only_stable_transport_codes() {
     let parse = |response: &[u8]| parse_response::<Verification>(response, PROBE_RESPONSE_BYTES).map(|receipt| receipt.profile_verified);

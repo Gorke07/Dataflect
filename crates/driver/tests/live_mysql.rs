@@ -1539,6 +1539,59 @@ fn mariadb_ssh_bastions_match_the_go_driver() {
     ssh_bastions_match(Flavor::MariaDb);
 }
 
+/// Jump hosts before the bastion, which the Go driver never had, with the fixture's server as every hop: MySQL
+/// reads through each chain over verified TLS, a bad host key on the first hop or on the bastion is the bastion's own
+/// failure, no OpenSSH client outlives its run, and a backup refuses jump hosts as it refuses a bastion.
+#[test]
+fn mysql_ssh_jump_chains_reach_the_database() {
+    let Some(server) = Server::start(Flavor::MySql) else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    server.sql("CREATE TABLE app.items (id int PRIMARY KEY, name varchar(20)); INSERT INTO app.items VALUES (1, 'a'); GRANT SELECT ON app.* TO 'app'@'%'");
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let run = |operation: &str, route: serde_json::Value, fields: serde_json::Value| {
+        let mut request = fields;
+        request["operation"] = operation.into();
+        request["source"] = server.source();
+        for (key, value) in route.as_object().unwrap() {
+            request["source"][key] = value.clone();
+        }
+        let request = request.to_string();
+        common::run_timed(&common::rust_driver(), &["--native-protocol=32", operation], request.as_bytes(), true, None, &env).0
+    };
+    let reply = |operation: &str, route: serde_json::Value, fields: serde_json::Value| {
+        let outcome = run(operation, route.clone(), fields);
+        assert_eq!(outcome.code, Some(0), "{route}: {}", outcome.stdout);
+        outcome.stdout
+    };
+    let quick = Duration::from_secs(1);
+    for count in 1..=3 {
+        let route = serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": vec!["jump"; count]});
+        let verified = reply("verify-profile", route.clone(), serde_json::json!({}));
+        assert!(verified.contains("profile_verified"), "{route}: {verified}");
+        let grid = reply("query", route.clone(), serde_json::json!({"sql": "SELECT name FROM items"}));
+        assert!(grid.contains("\"grid\"") && grid.contains("\"a\""), "{route}: {grid}");
+        bastion.assert_no_clients(quick, &route.to_string());
+    }
+    let failed = reply("verify-profile", serde_json::json!({"ssh_bastion": "unknown"}), serde_json::json!({}));
+    assert!(failed.contains(r#""ssh_issue":{"code":"connection_failed"}"#), "{failed}");
+    for (jumps, alias) in [(vec!["unknown"], "jump"), (vec!["changed", "jump"], "jump"), (vec!["jump"], "unknown"), (vec!["jump", "jump"], "changed")] {
+        let route = serde_json::json!({"ssh_bastion": alias, "ssh_jumps": jumps});
+        assert_eq!(reply("verify-profile", route.clone(), serde_json::json!({})), failed, "{route}");
+        bastion.assert_no_clients(quick, &route.to_string());
+    }
+    let route = serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": ["jump", "stall"]});
+    let stalled = reply("verify-profile", route.clone(), serde_json::json!({}));
+    assert!(!stalled.contains("profile_verified"), "{stalled}");
+    bastion.assert_no_clients(quick, &route.to_string());
+    let backup = |route: serde_json::Value| run("native-mysql-backup", route, serde_json::json!({}));
+    let refused = backup(serde_json::json!({"ssh_bastion": "jump"}));
+    assert!(refused.code != Some(0) && refused.raw == common::BANNER.as_bytes(), "{refused:?}");
+    for route in [serde_json::json!({"ssh_jumps": ["jump"]}), serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": ["jump"]})] {
+        assert_eq!(backup(route.clone()), refused, "{route}");
+    }
+}
+
 /// SIGTERM through a bastion: the same reply as Go, about as soon, and no OpenSSH process left behind.
 #[test]
 fn sigterm_cancels_a_mysql_query_through_a_bastion_as_in_go() {

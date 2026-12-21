@@ -105,7 +105,7 @@ fn source_failure(fail: Fail) -> Stop {
 
 /// `validNativeMySQLMigration`: nullable `INT` columns added to one table, over direct connections.
 pub(crate) fn valid(target: &Source, input: &Input) -> bool {
-    let ssh = |source: &Source| source.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty());
+    let ssh = Source::uses_ssh;
     let plaintext = |source: &Source| source.local_plaintext == Some(true);
     if plaintext(target) || plaintext(&input.source) || ssh(target) || ssh(&input.source) {
         return false;

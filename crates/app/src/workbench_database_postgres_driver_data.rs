@@ -704,6 +704,33 @@ mod tests {
         refused(&|request| request.object = Some(long));
     }
 
+    /// A transfer between two routed PostgreSQL databases sends each side its own chain through the real builder.
+    #[test]
+    fn transfers_carry_each_side_its_jump_hosts() {
+        let chain = |database: &str, names: &[&str]| {
+            Endpoint::parse_for(Engine::Postgres, &format!("writer@localhost:5432 {database}"))
+                .unwrap()
+                .with_ssh_bastion(Some("edge"))
+                .unwrap()
+                .with_ssh_jumps(&names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>())
+                .unwrap()
+        };
+        let (origin_endpoint, target_endpoint) = (chain("origin", &["outer", "inner"]), chain("destination", &["only"]));
+        let relation = RemoteRelation { schema: "public".into(), name: "items".into(), kind: "table".into() };
+        let source = DataTransferEndpoint { endpoint: &origin_endpoint, password: "read", ca: Some("test-ca"), relation: &relation };
+        let target = DataTransferEndpoint { endpoint: &target_endpoint, password: "write", ca: Some("test-ca"), relation: &relation };
+        let plan = DataTransferPlan::new(
+            Digest([1; 32]),
+            Digest([2; 32]),
+            vec![TransferRow { key: vec![Digest([5; 32])], source_revision: None, target_revision: Some(Digest([6; 32])) }],
+        );
+        let request = transfer_request(source, target, WriteEnvironment::Staging, &plan).unwrap();
+        assert_eq!(request.validate_wire(), Ok(()));
+        let value = serde_json::to_value(request).unwrap();
+        assert_eq!((&value["source"]["ssh_bastion"], &value["source"]["ssh_jumps"]), (&json!("edge"), &json!(["only"])));
+        assert_eq!(value["native_data_transfer"]["source"]["ssh_jumps"], json!(["outer", "inner"]));
+    }
+
     #[test]
     fn sql_server_transfers_pass_the_wire_gate_as_reviews_and_applies_of_direct_connections() {
         let endpoint = |database: &str| Endpoint::parse_for(Engine::SqlServer, &format!("writer@localhost:1433 {database}")).unwrap();

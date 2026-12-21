@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Endpoint, Engine, Environment, device_file, valid_endpoint_host, valid_ssh_bastion};
+use super::{Endpoint, Engine, Environment, device_file, valid_endpoint_host, valid_ssh_bastion, valid_ssh_jumps};
 
 pub(super) const SUPPLEMENTAL_ENV: &str = "DATAFLECT_DATABASE_POLICY";
 pub(super) const DENIED_MESSAGE: &str = "This database write is disabled by the managed database policy.";
@@ -101,6 +101,8 @@ struct EndpointKey {
     port: u16,
     database: String,
     ssh_bastion: Option<String>,
+    /// The jump hosts before the bastion, in order: a rule for the bastion alone does not cover a chain.
+    ssh_jumps: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,6 +133,7 @@ impl EndpointKey {
             && self.port == endpoint.port
             && self.database == endpoint.database
             && self.ssh_bastion.as_deref() == endpoint.ssh_bastion()
+            && self.ssh_jumps == endpoint.ssh_jumps()
             && self.host.matches(&endpoint.host)
     }
 }
@@ -376,6 +379,9 @@ struct WireRule {
     database: String,
     #[serde(default, deserialize_with = "present")]
     ssh_bastion: Option<String>,
+    /// Present only with at least one jump host, as the driver reads it.
+    #[serde(default, deserialize_with = "present")]
+    ssh_jumps: Option<Vec<String>>,
     environment: PolicyString<Environment>,
 }
 
@@ -391,12 +397,19 @@ fn decode_rules(wire: Vec<PolicyObject<WireRule>>) -> Result<Vec<EndpointRule>, 
             || rule.database.chars().count() > 256
             || rule.database.chars().any(|ch| ext_manifest::is_deceptive(ch) || matches!(ch, '\u{2028}' | '\u{2029}'))
             || rule.ssh_bastion.as_deref().is_some_and(|alias| !valid_ssh_bastion(alias))
+            || rule.ssh_jumps.as_deref().is_some_and(|jumps| rule.ssh_bastion.is_none() || !valid_ssh_jumps(jumps))
             || rule.engine.0 == Engine::SqlServer && (rule.ssh_bastion.is_some() || rule.database.encode_utf16().count() > 128)
         {
             return Err(());
         }
-        let key =
-            EndpointKey { engine: rule.engine.0, host: Host::normalized(&rule.host), port: rule.port, database: rule.database, ssh_bastion: rule.ssh_bastion };
+        let key = EndpointKey {
+            engine: rule.engine.0,
+            host: Host::normalized(&rule.host),
+            port: rule.port,
+            database: rule.database,
+            ssh_bastion: rule.ssh_bastion,
+            ssh_jumps: rule.ssh_jumps.unwrap_or_default(),
+        };
         if rules.iter().any(|existing| existing.key == key) {
             return Err(());
         }
@@ -658,6 +671,38 @@ mod tests {
         set(&system, v2(vec![rule("::ffff:192.0.2.7", "staging")]));
         let ip = Endpoint::from_parts(Engine::Postgres, "different user", "192.0.2.7", 5432, "inventory").unwrap();
         assert!(Policy::read_paths(&system, None).allows_for(&ip, Environment::Staging));
+    }
+
+    /// A rule names a chain as the driver reads it: `ssh_jumps` only with a bastion, one to three aliases, never for
+    /// SQL Server. A bastion rule does not cover a chain through it, and the order of the jump hosts counts.
+    #[test]
+    fn v2_rules_name_jump_hosts_in_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = directory.path().join("system.json");
+        let mut chain_rule = rule("db.example", "staging");
+        chain_rule["ssh_bastion"] = json!("edge");
+        chain_rule["ssh_jumps"] = json!(["outer", "inner"]);
+        file(&system, &serde_json::to_vec(&v2(vec![chain_rule.clone()])).unwrap());
+        let jumps = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let bastion = Endpoint::from_parts(Engine::Postgres, "u", "db.example", 5432, "inventory").unwrap().with_ssh_bastion(Some("edge")).unwrap();
+        let chain = bastion.clone().with_ssh_jumps(&jumps(&["outer", "inner"])).unwrap();
+        let policy = Policy::read_paths(&system, None);
+        assert_eq!(policy.classification(&chain), Classification::Managed(Environment::Staging));
+        for peer in [bastion.clone(), bastion.clone().with_ssh_jumps(&jumps(&["inner", "outer"])).unwrap(), bastion.with_ssh_jumps(&jumps(&["outer"])).unwrap()]
+        {
+            assert_eq!(policy.classification(&peer), Classification::Unlisted, "{:?}", peer.ssh_jumps());
+        }
+        for invalid in [json!(null), json!([]), json!(["-x"]), json!(["a", "b", "c", "d"]), json!("outer")] {
+            let mut broken = chain_rule.clone();
+            broken["ssh_jumps"] = invalid.clone();
+            assert!(decode_value(&v2(vec![broken])).is_err(), "{invalid}");
+        }
+        let mut unrouted = chain_rule.clone();
+        unrouted.as_object_mut().unwrap().remove("ssh_bastion");
+        assert!(decode_value(&v2(vec![unrouted])).is_err());
+        let mut sqlserver = chain_rule;
+        sqlserver["engine"] = json!("sqlserver");
+        assert!(decode_value(&v2(vec![sqlserver])).is_err());
     }
 
     #[test]

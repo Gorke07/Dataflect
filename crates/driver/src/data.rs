@@ -586,6 +586,9 @@ async fn collect_rows(client: &Client, object: &Object, columns: &[DataColumn], 
 pub(crate) struct LayoutSource<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     ssh_bastion: &'a str,
+    /// Only with jump hosts, so a revision without them is Go's.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    ssh_jumps: &'a [String],
     engine: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     host: &'a str,
@@ -608,6 +611,7 @@ impl<'a> LayoutSource<'a> {
     pub(crate) fn of(source: &'a Source, read_only: bool) -> Self {
         Self {
             ssh_bastion: source.ssh_bastion.as_deref().unwrap_or_default(),
+            ssh_jumps: &source.ssh_jumps,
             engine: &source.engine,
             host: &source.host,
             port: source.port,

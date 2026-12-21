@@ -148,8 +148,13 @@ fn state_root() -> Result<PathBuf, Unavailable> {
 pub(in super::super) fn scope_key(endpoint: &Endpoint, schema: &str) -> String {
     let host = endpoint.host.parse::<IpAddr>().map_or_else(|_| endpoint.host.to_ascii_lowercase(), |address| address.to_canonical().to_string());
     // Users on the same route and schema share a write lease, including after profile edits.
-    let identity = (endpoint.engine, host, endpoint.port, endpoint.ssh_bastion(), schema);
-    let bytes = serde_json::to_vec(&identity).expect("an endpoint identity consists of finite scalar values");
+    // Jump hosts join the identity only when there are any, so leases of routes without them keep their keys.
+    let bytes = if endpoint.ssh_jumps().is_empty() {
+        serde_json::to_vec(&(endpoint.engine, host, endpoint.port, endpoint.ssh_bastion(), schema))
+    } else {
+        serde_json::to_vec(&(endpoint.engine, host, endpoint.port, endpoint.ssh_bastion(), endpoint.ssh_jumps(), schema))
+    }
+    .expect("an endpoint identity consists of finite scalar values");
     digest(&SHA256, &bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -207,6 +212,25 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_keys_keep_their_digests() {
+        // Pinned before jump hosts existed: leases of direct and bastion routes keep these keys.
+        let direct = Endpoint::from_parts(super::super::Engine::Postgres, "writer", "DB.Example", 5432, "app").unwrap();
+        assert_eq!(scope_key(&direct, "public"), "62abd6a5871a4adc8d432bffee8cb5df153a833b22d701d1fa7c6f824849e3e9");
+        let routed = direct.with_ssh_bastion(Some("edge")).unwrap();
+        assert_eq!(scope_key(&routed, "public"), "ef19d6f474e69f81ef14be1bd112ad9d80701eddb30077a0a6b276c43a52eaf3");
+    }
+
+    #[test]
+    fn jump_hosts_change_the_lease_in_order() {
+        let routed = Endpoint::from_parts(super::super::Engine::Postgres, "writer", "db.example", 5432, "app").unwrap().with_ssh_bastion(Some("edge")).unwrap();
+        let chain = |names: &[&str]| routed.clone().with_ssh_jumps(&names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>()).unwrap();
+        let one = scope_key(&chain(&["a", "b"]), "public");
+        assert_ne!(one, scope_key(&routed, "public"));
+        assert_ne!(one, scope_key(&chain(&["b", "a"]), "public"));
+        assert_eq!(one, scope_key(&chain(&["a", "b"]), "public"));
+    }
 
     fn groups() -> [Group; 3] {
         ["accounts", "inventory", "orders"].map(|table| Group { table: table.into(), changes: 1, state: State::Pending })

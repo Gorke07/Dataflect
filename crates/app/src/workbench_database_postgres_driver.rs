@@ -881,6 +881,8 @@ struct Source<'a> {
     client_certificate_pem: Option<&'a str>,
     client_private_key_pem: Option<&'a str>,
     ssh_bastion: Option<&'a str>,
+    /// Sent only when there are any, so a request without jump hosts keeps its bytes.
+    ssh_jumps: &'a [String],
     mysql_session_time_zone: Option<&'a str>,
     client_identity_required: bool,
 }
@@ -888,6 +890,9 @@ struct Source<'a> {
 impl Source<'_> {
     fn validate_wire_options(&self) -> Result<(), ProbeError> {
         if self.mysql_session_time_zone.is_some() && self.engine != "mysql" {
+            return Err(ProbeError::Rejected);
+        }
+        if !self.ssh_jumps.is_empty() && (self.ssh_bastion.is_none() || !client_identity::valid_ssh_jumps(self.ssh_jumps)) {
             return Err(ProbeError::Rejected);
         }
         match (self.client_certificate_pem, self.client_private_key_pem) {
@@ -908,7 +913,8 @@ impl Serialize for Source<'_> {
             ("ssh_bastion", self.ssh_bastion),
             ("mysql_session_time_zone", self.mysql_session_time_zone),
         ];
-        let mut source = serializer.serialize_struct("Source", 7 + optional.iter().filter(|(_, field)| field.is_some()).count())?;
+        let jumps = usize::from(!self.ssh_jumps.is_empty());
+        let mut source = serializer.serialize_struct("Source", 7 + jumps + optional.iter().filter(|(_, field)| field.is_some()).count())?;
         source.serialize_field("engine", self.engine)?;
         source.serialize_field("host", self.host)?;
         source.serialize_field("port", &self.port)?;
@@ -919,6 +925,9 @@ impl Serialize for Source<'_> {
         for (name, value) in optional {
             if let Some(value) = value {
                 source.serialize_field(name, value)?;
+            }
+            if name == "ssh_bastion" && !self.ssh_jumps.is_empty() {
+                source.serialize_field("ssh_jumps", self.ssh_jumps)?;
             }
         }
         source.end()
@@ -947,6 +956,7 @@ impl<'a> Request<'a> {
             client_certificate_pem: identity.map(client_identity::Identity::certificate),
             client_private_key_pem: identity.map(client_identity::Identity::private_key),
             ssh_bastion: endpoint.ssh_bastion(),
+            ssh_jumps: endpoint.ssh_jumps(),
             mysql_session_time_zone: endpoint.mysql_session_time_zone(),
             client_identity_required: endpoint.client_identity_required(),
         };

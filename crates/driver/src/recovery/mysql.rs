@@ -216,7 +216,7 @@ fn utility_options(source: &Source, flavor: &str, scratch: &Scratch) -> Result<P
     let ca = source.ca_certificate_pem.as_deref().unwrap_or_default();
     if source.engine != "mysql"
         || !source.direct_tls()
-        || source.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty())
+        || source.uses_ssh()
         || ca.is_empty()
         || source.port == 0
         || !crate::data::valid_identifier(&source.database)
@@ -1908,7 +1908,7 @@ struct Prepared {
 
 /// `prepareMySQLRestore`: the checked request, the staged archive and its plan, and the inspected server.
 async fn prepare(limits: &Limits, maintenance: &Source, input: &mut tokio::io::Stdin, destination: &str, environment: &str) -> Result<Prepared, Fail> {
-    if maintenance.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty())
+    if maintenance.uses_ssh()
         || maintenance.ca_certificate_pem.as_deref().unwrap_or_default().is_empty()
         || maintenance.port == 0
         || maintenance.user.is_empty()

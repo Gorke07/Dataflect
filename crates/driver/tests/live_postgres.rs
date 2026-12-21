@@ -1339,6 +1339,101 @@ fn ssh_bastions_match_the_go_driver() {
     }
 }
 
+/// Jump hosts before the bastion, which the Go driver never had: the fixture's server is every hop, chained through
+/// itself. Each chain reaches the database over verified TLS, a bad host key on the first hop or on the bastion is
+/// the bastion's own failure, and no OpenSSH client outlives its run, not even one stuck in a key exchange.
+#[test]
+fn ssh_jump_chains_reach_the_database() {
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(bastion) = Bastion::start() else { return };
+    let config = bastion.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let run = |operation: &str, route: serde_json::Value, fields: serde_json::Value| {
+        let mut request = serde_json::json!({"operation": operation, "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+            "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        }});
+        for (key, value) in route.as_object().unwrap() {
+            request["source"][key] = value.clone();
+        }
+        for (key, value) in fields.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let request = request.to_string();
+        common::run_timed(&common::rust_driver(), &["--native-protocol=32", operation], request.as_bytes(), true, None, &env).0
+    };
+    let reply = |operation: &str, route: serde_json::Value, fields: serde_json::Value| {
+        let outcome = run(operation, route.clone(), fields);
+        assert_eq!(outcome.code, Some(0), "{route}: {}", outcome.stdout);
+        outcome.stdout
+    };
+    let quick = std::time::Duration::from_secs(1);
+    for count in 1..=3 {
+        let route = serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": vec!["jump"; count]});
+        let verified = reply("verify-profile", route.clone(), serde_json::json!({}));
+        assert!(verified.contains("profile_verified"), "{route}: {verified}");
+        let grid = reply("query", route.clone(), serde_json::json!({"sql": "SELECT 7 AS seven"}));
+        assert!(grid.contains("\"grid\"") && grid.contains("seven"), "{route}: {grid}");
+        bastion.assert_no_clients(quick, &route.to_string());
+    }
+    // The failures are the bastion's: the same reply as a bastion alone with the same bad key.
+    let failed = reply("verify-profile", serde_json::json!({"ssh_bastion": "unknown"}), serde_json::json!({}));
+    assert!(failed.contains(r#""ssh_issue":{"code":"connection_failed"}"#), "{failed}");
+    for (jumps, alias) in [
+        (vec!["unknown"], "jump"),
+        (vec!["changed"], "jump"),
+        (vec!["unknown", "jump", "jump"], "jump"),
+        (vec!["jump"], "unknown"),
+        (vec!["jump"], "changed"),
+        (vec!["jump", "jump", "jump"], "changed"),
+        (vec!["jump", "changed"], "jump"),
+    ] {
+        let route = serde_json::json!({"ssh_bastion": alias, "ssh_jumps": jumps});
+        assert_eq!(reply("verify-profile", route.clone(), serde_json::json!({})), failed, "{route}");
+        assert_eq!(reply("native-schema-names", route.clone(), serde_json::json!({})), failed, "{route}");
+        bastion.assert_no_clients(quick, &route.to_string());
+    }
+    // A hop that never finishes its key exchange: the driver gives up after its connect timeout and takes the
+    // whole chain down with it, where the inner client would otherwise linger for its own timeouts.
+    for jumps in [vec!["stall"], vec!["jump", "stall"]] {
+        let route = serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": jumps});
+        let stalled = reply("verify-profile", route.clone(), serde_json::json!({}));
+        assert!(!stalled.contains("profile_verified"), "{route}: {stalled}");
+        bastion.assert_no_clients(quick, &route.to_string());
+    }
+    // The app stops a driver by killing its process group: a chain in its own group goes with it, in a running
+    // query or stuck in a key exchange.
+    #[cfg(unix)]
+    for (jumps, sql) in [(vec!["jump", "jump"], "SELECT pg_sleep(30)"), (vec!["jump", "stall"], "SELECT 1")] {
+        let route = serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": jumps});
+        let request = serde_json::json!({"operation": "query", "sql": sql, "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app", "user": "postgres", "password": "secret",
+            "read_only": true, "ca_certificate_pem": cluster.ca("ca"), "ssh_bastion": "jump", "ssh_jumps": route["ssh_jumps"],
+        }});
+        let hops = route["ssh_jumps"].as_array().unwrap().len() + 1;
+        common::run_group_killed(&["--native-protocol=32", "query"], request.to_string().as_bytes(), &env, || bastion.clients().len() >= hops, quick);
+        bastion.assert_no_clients(quick, &format!("{route} after the driver's group was killed"));
+    }
+    let invalid = r#""ssh_issue":{"code":"invalid_alias"}"#;
+    for route in [
+        serde_json::json!({"ssh_jumps": ["jump"]}),
+        serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": [""]}),
+        serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": ["-jump"]}),
+        serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": ["jump", "jump", "jump", "jump"]}),
+    ] {
+        let refused = reply("verify-profile", route.clone(), serde_json::json!({}));
+        assert!(refused.contains(invalid), "{route}: {refused}");
+    }
+    // Where a bastion is refused, jump hosts are too: a backup ends as it ends for a bastion, with only the banner.
+    let backup = |route: serde_json::Value| run("native-postgres-backup", route, serde_json::json!({}));
+    let refused = backup(serde_json::json!({"ssh_bastion": "jump"}));
+    assert!(refused.code != Some(0) && refused.raw == common::BANNER.as_bytes(), "{refused:?}");
+    for route in [serde_json::json!({"ssh_jumps": ["jump"]}), serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": ["jump"]})] {
+        assert_eq!(backup(route.clone()), refused, "{route}");
+    }
+    bastion.assert_no_clients(quick, "the end");
+}
+
 #[test]
 fn sigterm_cancels_a_query_through_a_bastion_as_in_go() {
     let _replies = common::replies();

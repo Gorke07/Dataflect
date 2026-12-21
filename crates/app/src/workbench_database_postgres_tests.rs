@@ -2152,3 +2152,25 @@ fn native_postgres_checks_selected_sql_without_running_it(cx: &mut gpui::TestApp
         assert_eq!(session.sql.preview_for_test().unwrap().1.rows, [vec![Cell::Text { value: "7".into(), complete: true }]]);
     });
 }
+
+/// Pinned before jump hosts existed: saved queries of a connection without a profile keep these scopes.
+#[test]
+fn endpoint_scope_keys_keep_their_digests() {
+    let direct = Endpoint::from_parts(Engine::Postgres, "reader", "db.example", 5432, "sales").unwrap();
+    assert_eq!(endpoint_scope_key(&direct, None), "endpoint/73c6281318e3e9a5c4e59b699d6aa8234e663634164038c7fd9feed8a419bfeb");
+    let routed = direct.clone().with_ssh_bastion(Some("edge")).unwrap();
+    assert_eq!(endpoint_scope_key(&routed, Some("CA")), "endpoint/d456dba9779b7d26d6fb084ab999211348fc7ef9ffa18452dded63f166585680");
+    let structured = Endpoint::from_parts(Engine::Mysql, "a b", "db.example", 3306, "shop").unwrap().with_ssh_bastion(Some("edge")).unwrap();
+    assert_eq!(endpoint_scope_key(&structured, None), "endpoint/a96873b4b25e3ba6745d59763104115a37f4e32fd74f9ef0b1259e60020ad53b");
+}
+
+#[test]
+fn jump_hosts_change_the_endpoint_scope_key_in_order() {
+    let routed = Endpoint::from_parts(Engine::Postgres, "reader", "db.example", 5432, "sales").unwrap().with_ssh_bastion(Some("edge")).unwrap();
+    let chain = |names: &[&str]| routed.clone().with_ssh_jumps(&names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>()).unwrap();
+    let one = endpoint_scope_key(&chain(&["a", "b"]), None);
+    assert_ne!(one, endpoint_scope_key(&routed, None));
+    assert_ne!(one, endpoint_scope_key(&chain(&["b", "a"]), None));
+    assert_ne!(one, endpoint_scope_key(&chain(&["a"]), None));
+    assert_eq!(one, endpoint_scope_key(&chain(&["a", "b"]), None));
+}

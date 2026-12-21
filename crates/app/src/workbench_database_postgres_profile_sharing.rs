@@ -108,6 +108,7 @@ impl DatabasePage {
             items.push(pick_item(t("SSH bastion…"), None));
             if endpoint.ssh_bastion().is_some() {
                 items.push(pick_item(t("Connect directly"), None));
+                items.push(pick_item(t("SSH jump hosts…"), Some(ssh::jumps_label(endpoint))));
             }
         }
         let mut detail = tf(
@@ -138,6 +139,14 @@ impl DatabasePage {
                     let mut revised = draft.clone();
                     revised.template.endpoint = endpoint;
                     page.review_postgres_template(revised, window, cx);
+                }
+                Pick::Item { source: 0, index: 4 } if extended_security && draft.template.endpoint.ssh_bastion().is_some() => {
+                    let draft = draft.clone();
+                    page.edit_postgres_ssh_jumps(draft.template.endpoint.clone(), window, cx, move |page, endpoint, window, cx| {
+                        let mut revised = draft.clone();
+                        revised.template.endpoint = endpoint;
+                        page.review_postgres_template(revised, window, cx);
+                    });
                 }
                 _ => {}
             },

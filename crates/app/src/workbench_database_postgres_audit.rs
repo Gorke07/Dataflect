@@ -516,7 +516,14 @@ fn fingerprint(endpoint: &Endpoint) -> String {
     let mut digest = Context::new(&SHA256);
     digest.update(b"codeyard-database-audit-endpoint-v1");
     digest.update(&endpoint.port.to_be_bytes());
-    for part in [engine, &host, &endpoint.database, &endpoint.user, endpoint.ssh_bastion().unwrap_or_default()] {
+    // Jump hosts add one length-prefixed part only when there are any, so routes without them keep their
+    // fingerprints.
+    let jumps = endpoint.ssh_jumps().join(",");
+    let mut parts = vec![engine, &host, &endpoint.database, &endpoint.user, endpoint.ssh_bastion().unwrap_or_default()];
+    if !jumps.is_empty() {
+        parts.push(&jumps);
+    }
+    for part in parts {
         digest.update(&(part.len() as u64).to_be_bytes());
         digest.update(part.as_bytes());
     }
@@ -544,6 +551,23 @@ mod tests {
             .unwrap()
             .with_ssh_bastion(Some("SecretBastion"))
             .unwrap()
+    }
+
+    #[test]
+    fn endpoint_fingerprints_keep_their_digests() {
+        // Pinned before jump hosts existed: journals of direct and bastion routes keep these fingerprints.
+        assert_eq!(fingerprint(&endpoint()), "33b3188fae73a537e650a381ccfd5f3480cfa03fa9d9041636d9081f58618177");
+        assert_eq!(fingerprint(&endpoint().with_ssh_bastion(None).unwrap()), "46b6642d9f2ee4793be7c41e82e9192ed18ac188bd277b9db71802e4f3eaadcc");
+    }
+
+    #[test]
+    fn jump_hosts_change_the_fingerprint_in_order() {
+        let routed = endpoint();
+        let chain = |names: &[&str]| routed.clone().with_ssh_jumps(&names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>()).unwrap();
+        let one = fingerprint(&chain(&["a", "b"]));
+        assert_ne!(one, fingerprint(&routed));
+        assert_ne!(one, fingerprint(&chain(&["b", "a"])));
+        assert_ne!(one, fingerprint(&chain(&["a"])));
     }
 
     #[test]

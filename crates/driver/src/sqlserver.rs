@@ -11,8 +11,7 @@ use crate::tds::{self, Conn, Token};
 /// user, password and database each set, without NUL, at most 512 bytes and 128 UTF-16 units; the user without a
 /// domain.
 pub(crate) fn valid_direct_source(source: &Source) -> bool {
-    if source.engine != "sqlserver" || !source.direct_tls() || source.ssh_bastion.as_deref().is_some_and(|hop| !hop.is_empty()) || source.has_client_identity()
-    {
+    if source.engine != "sqlserver" || !source.direct_tls() || source.uses_ssh() || source.has_client_identity() {
         return false;
     }
     if source.host.is_empty() || source.port == 0 || !crate::source::valid_server_host(&source.host) || source.user.contains('\\') {

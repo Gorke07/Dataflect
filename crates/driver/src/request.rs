@@ -1215,6 +1215,16 @@ mod tests {
         }
         let bastion = SOURCE.replace("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\"");
         assert!(request(&format!(r#"{{"operation":"verify-profile",{bastion}}}"#)).is_some());
+        // Jump hosts travel with the bastion, and SQL Server, which takes no SSH, refuses them as it refuses a bastion.
+        let chain = SOURCE.replace("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\",\"ssh_jumps\":[\"a\",\"b\"]");
+        assert!(request(&format!(r#"{{"operation":"verify-profile",{chain}}}"#)).is_some());
+        for chain in [
+            sqlserver.replace("\"read_only\":true", "\"read_only\":true,\"ssh_jumps\":[\"a\"]"),
+            sqlserver.replace("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\",\"ssh_jumps\":[\"a\"]"),
+        ] {
+            assert!(request(&format!(r#"{{"operation":"verify-profile",{chain}}}"#)).is_none(), "{chain}");
+            assert!(Request::parse("native-data-snapshot", snapshot(&chain, "").as_bytes()).is_none(), "{chain}");
+        }
         // MySQL and MariaDB: a read-only profile check is answered here, also over SSH or with a valid session time
         // zone; writable, with a zone Go refuses, or any other operation, it goes to Go.
         let mysql = SOURCE.replace("postgres", "mysql");

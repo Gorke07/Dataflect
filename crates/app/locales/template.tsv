@@ -115,6 +115,7 @@ Add a CA certificate to use PostgreSQL backup and restore on Windows.
 Add a co-author to the commit message	
 Add a debug configuration	
 Add a host	
+Add a jump host…	
 Add account	
 Add another key	
 Add column	
@@ -122,6 +123,7 @@ Add comment
 Add comment…	
 Add dependency	
 Add filter…	
+Add jump host	
 Add remote	
 Add sort column…	
 Add the staged changes to the last commit (and give it the message above, if there is one)	
@@ -521,6 +523,7 @@ Choose a destination outside the database and its journal files.
 Choose a file instead.	
 Choose a filter column	
 Choose a folder on this computer…	
+Choose a jump host	
 Choose a previous query	
 Choose a query from this connection’s history	
 Choose a regular SQLite file.	
@@ -2155,6 +2158,9 @@ Job ID {}
 Job run history	
 Job run history…	
 Jul	
+Jump host alias	
+Jump host {}	
+Jump hosts connect in this order before the SSH bastion, up to three.	
 Jump to Bottom	
 Jump to latest and follow	
 Jun	
@@ -3350,6 +3356,7 @@ Remove from recent
 Remove from the workspace file	
 Remove image	
 Remove it from Recent?	
+Remove jump host	
 Remove key	
 Remove notebook cell {}?	
 Remove project	
@@ -3693,6 +3700,8 @@ SSH Hosts
 SSH bastion alias	
 SSH bastion…	
 SSH host	
+SSH jump hosts	
+SSH jump hosts…	
 SSH via {}	
 SSH {0}: {1}. Docker must be installed and accessible to the SSH user on the remote host.	
 Same apart from whitespace	

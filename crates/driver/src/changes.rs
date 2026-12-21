@@ -205,7 +205,7 @@ fn preflight(source: &Source, environment: &str, apply: bool, digest: Option<&st
 pub(crate) fn policy_allows(source: &Source, environment: &str) -> Result<bool, WriteError> {
     let policy = crate::policy::current().map_err(|_| WriteError::denied())?;
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
-    if !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment) {
+    if !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, &source.ssh_jumps, environment) {
         return Err(WriteError::denied());
     }
     Ok(policy.classified())
@@ -264,7 +264,7 @@ pub async fn run(
 
 /// SIGTERM ends a write as it ends the Go driver: through a bastion the driver listens for it, otherwise it dies.
 fn interrupts(source: &Source) -> Interrupts {
-    Interrupts { sigterm: source.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty()), cancel: false }
+    Interrupts { sigterm: source.uses_ssh(), cancel: false }
 }
 
 /// `plan`: review the edits in a read-only transaction.

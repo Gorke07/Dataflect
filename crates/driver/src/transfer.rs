@@ -553,7 +553,7 @@ fn mutation_sql(table: &Table<'_>, change: &Mutation<'_>) -> (String, Vec<Option
 fn policy_classified(target: &Source, environment: &str) -> Result<bool, Stop> {
     let policy = crate::policy::current().map_err(|_| Stop::Denied)?;
     let ssh = target.ssh_bastion.as_deref().unwrap_or_default();
-    if !policy.allows(&target.engine, &target.host, target.port, &target.database, ssh, environment) {
+    if !policy.allows(&target.engine, &target.host, target.port, &target.database, ssh, &target.ssh_jumps, environment) {
         return Err(Stop::Denied);
     }
     Ok(policy.classified())
@@ -662,7 +662,7 @@ pub async fn run(target: &Source, object: Option<&Object>, input: &Input) -> Res
     if target.engine == "mysql" {
         return mysql::run(target, object, input).await;
     }
-    let ssh = |source: &Source| source.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty());
+    let ssh = Source::uses_ssh;
     let limits = Limits { deadline: Instant::now() + BUDGET, sigterm: target.read_only || ssh(target) || ssh(&input.source) };
     let keys: HashSet<String> = input.rows.iter().map(Selection::identity).collect();
     let (source_columns, source_rows) = read_source(input, &keys, true, limits).await?;
@@ -1028,7 +1028,7 @@ mod mysql {
     /// `native-data-transfer` into a MySQL table, after the policy and request checks. Go listens for SIGTERM only
     /// with an SSH hop on either side.
     pub(super) async fn run(target: &Source, object: &Object, input: &Input) -> Result<Receipt, Stop> {
-        let ssh = |source: &Source| source.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty());
+        let ssh = Source::uses_ssh;
         let limits = Limits { deadline: Instant::now() + BUDGET, sigterm: ssh(target) || ssh(&input.source) };
         let keys: HashSet<String> = input.rows.iter().map(Selection::identity).collect();
         let (source_columns, source_rows) = read_source(input, &keys, true, limits).await?;

@@ -27,6 +27,9 @@ pub struct Source {
     pub client_private_key_pem: Option<String>,
     #[serde(default)]
     pub ssh_bastion: Option<String>,
+    /// The jump hosts before the bastion, in order; absent when there are none.
+    #[serde(default)]
+    pub ssh_jumps: Vec<String>,
     /// The value as sent, when present at all, even as `null`: Go rejects a `null` here, and any value outside MySQL.
     #[serde(default, deserialize_with = "present")]
     mysql_session_time_zone: Option<serde_json::Value>,
@@ -108,6 +111,11 @@ impl Source {
     /// The CA bundle, when one is set.
     pub fn ca_bundle(&self) -> Option<&str> {
         self.ca_certificate_pem.as_deref().filter(|pem| !pem.is_empty())
+    }
+
+    /// Whether the connection goes through SSH: a bastion, or jump hosts, which are refused without one.
+    pub fn uses_ssh(&self) -> bool {
+        set(&self.ssh_bastion) || !self.ssh_jumps.is_empty()
     }
 
     /// Whether the settings name a single server (`connectWithOptions`).

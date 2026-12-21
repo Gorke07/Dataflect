@@ -365,6 +365,32 @@ pub fn run_timed(
     (Outcome { stdout: String::from_utf8_lossy(&stdout).into_owned(), code: status.code(), raw: stdout }, elapsed)
 }
 
+/// Start the driver as the app does, in a process group of its own, send `stdin` after its banner, and `settle`
+/// after `ready` holds kill the whole group with SIGKILL, as the app stops a driver that does not end.
+#[cfg(unix)]
+pub fn run_group_killed(args: &[&str], stdin: &[u8], env: &[(&str, &str)], ready: impl Fn() -> bool, settle: Duration) {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(rust_driver());
+    command.args(args).env_clear().env("TZ", ZONE).envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.process_group(0);
+    let mut child = command.spawn().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let mut byte = [0];
+    while output.read(&mut byte).unwrap() == 1 && byte[0] != b'\n' {}
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(stdin).unwrap();
+    drop(input);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "the driver never got ready");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(settle);
+    // SAFETY: the group of our own unreaped child.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    child.wait().unwrap();
+}
+
 /// The Go reply, after checking that the Rust driver gives the same one. `answer_here` also requires that the Rust
 /// code produced it without the Go build.
 pub fn same(args: &[&str], stdin: &[u8], answer_here: bool) -> Option<Outcome> {
@@ -492,9 +518,45 @@ pub fn without_script_elapsed(stdout: &str) -> String {
 
 /// A disposable OpenSSH server on loopback that only lets this user in with a test key, and the client
 /// configuration for it: `jump` trusts its host key, `unknown` has no host key on file and `changed` another key.
+/// `stall` is a listener that sends an SSH banner and then nothing, so a client to it hangs in its key exchange.
 pub struct Bastion {
     dir: tempfile::TempDir,
     sshd: std::process::Child,
+    stall: Stall,
+}
+
+/// The `stall` listener's thread, stopped when the fixture goes.
+struct Stall {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Stall {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.write_all(b"SSH-2.0-OpenSSH_9.9\r\n");
+                held.push(stream);
+            }
+        });
+        Self { port, stop }
+    }
+}
+
+impl Drop for Stall {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+    }
 }
 
 impl Bastion {
@@ -532,10 +594,17 @@ impl Bastion {
                 path(known)
             ));
         }
+        let stall = Stall::start();
+        config.push_str(&format!(
+            "Host stall\n  HostName 127.0.0.1\n  Port {}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
+            stall.port,
+            path("client_key"),
+            path("known_hosts")
+        ));
         std::fs::write(path("ssh_config"), config).unwrap();
         let sshd = Command::new("/usr/sbin/sshd").args(["-D", "-f", &path("sshd_config"), "-E", &path("sshd.log")]).spawn().unwrap();
         // The bastion owns the process from here, so dropping it stops sshd even if it never listens.
-        let bastion = Self { dir, sshd };
+        let bastion = Self { dir, sshd, stall };
         for _ in 0..100 {
             if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
                 return Some(bastion);
@@ -547,6 +616,26 @@ impl Bastion {
 
     pub fn config(&self) -> String {
         self.dir.path().join("ssh_config").display().to_string()
+    }
+
+    /// The OpenSSH clients still running with this fixture's configuration: every hop of a chain names it.
+    pub fn clients(&self) -> Vec<String> {
+        let output = Command::new("/bin/ps").args(["-axww", "-o", "pid=,command="]).output().unwrap();
+        let config = self.config();
+        String::from_utf8_lossy(&output.stdout).lines().filter(|line| line.contains(&config) && line.contains("ssh ")).map(str::to_owned).collect()
+    }
+
+    /// Fail unless every client of this fixture is gone within `within`.
+    pub fn assert_no_clients(&self, within: Duration, context: &str) {
+        let deadline = Instant::now() + within;
+        loop {
+            let clients = self.clients();
+            if clients.is_empty() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{context}: OpenSSH clients left running: {clients:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

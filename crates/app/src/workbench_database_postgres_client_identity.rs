@@ -77,6 +77,7 @@ impl PartialEq for Endpoint {
             && self.port == other.port
             && self.database == other.database
             && self.ssh_bastion == other.ssh_bastion
+            && self.ssh_jumps == other.ssh_jumps
             && self.client_identity_digest == other.client_identity_digest
             && self.mysql_session_time_zone() == other.mysql_session_time_zone()
     }
@@ -137,6 +138,24 @@ pub(super) fn valid_ssh_bastion(alias: &str) -> bool {
     (1..=128).contains(&alias.len())
         && alias.as_bytes()[0].is_ascii_alphanumeric()
         && alias.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// The most jump hosts a route may have before its bastion, as the driver allows.
+pub(super) const MAX_SSH_JUMPS: usize = 3;
+
+/// One to three jump host aliases, each as a bastion alias. A repeated alias is allowed: two aliases may name one host
+/// anyway, and the driver chains them as given.
+pub(super) fn valid_ssh_jumps(jumps: &[String]) -> bool {
+    (1..=MAX_SSH_JUMPS).contains(&jumps.len()) && jumps.iter().all(|jump| valid_ssh_bastion(jump))
+}
+
+/// A saved list of jump hosts: present only when not empty.
+pub(super) fn deserialize_ssh_jumps<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let jumps = <Vec<String> as serde::Deserialize>::deserialize(deserializer)?;
+    if !valid_ssh_jumps(&jumps) {
+        return Err(serde::de::Error::custom("invalid SSH jump host aliases"));
+    }
+    Ok(jumps)
 }
 
 pub(super) fn deserialize_ssh_bastion<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {

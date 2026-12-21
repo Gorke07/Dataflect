@@ -14,6 +14,9 @@ pub(super) const SUFFIX: &str = ".dataflect-connection.json";
 const DIRECT_VERSION: u64 = 1;
 const ROUTED_VERSION: u64 = 2;
 const MYSQL_TIME_ZONE_VERSION: u64 = 3;
+/// A route with jump hosts before its bastion, with or without a MySQL session time zone. Installs that predate it
+/// refuse the file rather than connect through the bastion alone.
+const JUMP_VERSION: u64 = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Template {
@@ -59,6 +62,9 @@ impl Template {
         }
         let wire: Wire = serde_json::from_slice(bytes).map_err(|_| TemplateError::Malformed)?;
         match wire.version {
+            DIRECT_VERSION | ROUTED_VERSION | MYSQL_TIME_ZONE_VERSION if wire.ssh_jumps.is_some() => return Err(TemplateError::Malformed),
+            JUMP_VERSION if wire.ssh_jumps.as_ref().is_none_or(Vec::is_empty) || wire.ssh_bastion.is_none() => return Err(TemplateError::Malformed),
+            JUMP_VERSION => {}
             DIRECT_VERSION if wire.ssh_bastion.is_some() => return Err(TemplateError::Malformed),
             ROUTED_VERSION if wire.ssh_bastion.is_none() => return Err(TemplateError::Malformed),
             DIRECT_VERSION | ROUTED_VERSION if wire.mysql_session_time_zone.is_some() => return Err(TemplateError::Malformed),
@@ -68,6 +74,7 @@ impl Template {
         }
         let endpoint = Endpoint::from_parts(wire.engine, &wire.user, &wire.host, wire.port, &wire.database)
             .and_then(|endpoint| endpoint.with_ssh_bastion(wire.ssh_bastion.as_deref()))
+            .and_then(|endpoint| endpoint.with_ssh_jumps(wire.ssh_jumps.as_deref().unwrap_or_default()))
             .and_then(|endpoint| endpoint.with_mysql_session_time_zone(wire.mysql_session_time_zone.as_deref()))
             .ok_or(TemplateError::InvalidProfile)?;
         let template = Self { name: wire.name, endpoint, environment: wire.environment };
@@ -80,7 +87,10 @@ impl Template {
         let endpoint = &self.endpoint;
         let ssh_bastion = endpoint.ssh_bastion().map(str::to_owned);
         let mysql_session_time_zone = endpoint.mysql_session_time_zone().map(str::to_owned);
-        let version = if mysql_session_time_zone.is_some() {
+        let ssh_jumps = (!endpoint.ssh_jumps().is_empty()).then(|| endpoint.ssh_jumps().to_vec());
+        let version = if ssh_jumps.is_some() {
+            JUMP_VERSION
+        } else if mysql_session_time_zone.is_some() {
             MYSQL_TIME_ZONE_VERSION
         } else if ssh_bastion.is_some() {
             ROUTED_VERSION
@@ -97,6 +107,7 @@ impl Template {
             user: endpoint.user.clone(),
             environment: self.environment,
             ssh_bastion,
+            ssh_jumps,
             mysql_session_time_zone,
         };
         let mut bytes = serde_json::to_vec_pretty(&wire).map_err(|_| TemplateError::Malformed)?;
@@ -128,8 +139,14 @@ struct Wire {
     environment: Environment,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_string")]
     ssh_bastion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_jumps")]
+    ssh_jumps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_string")]
     mysql_session_time_zone: Option<String>,
+}
+
+fn present_jumps<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::<String>::deserialize(deserializer).map(Some)
 }
 
 fn present_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
@@ -269,7 +286,9 @@ mod tests {
             (2, Some(json!("-oHost")), TemplateError::InvalidProfile),
             (2, Some(json!("")), TemplateError::InvalidProfile),
             (3, None, TemplateError::Malformed),
-            (4, None, TemplateError::UnsupportedVersion),
+            (4, None, TemplateError::Malformed),
+            (4, Some(json!("team")), TemplateError::Malformed),
+            (5, None, TemplateError::UnsupportedVersion),
         ] {
             let mut wire = legacy();
             wire["version"] = json!(version);
@@ -317,6 +336,52 @@ mod tests {
         assert_eq!(decode(&wire), Err(TemplateError::InvalidProfile));
         wire["mysql_session_time_zone"] = Value::Null;
         assert_eq!(decode(&wire), Err(TemplateError::Malformed));
+    }
+
+    #[test]
+    fn native_profile_template_requires_v4_for_jump_hosts() {
+        let jumps = vec!["outer".to_owned(), "inner".to_owned()];
+        let endpoint = Endpoint::from_parts(Engine::Mysql, "team ops", "db.example", 3306, "logs")
+            .unwrap()
+            .with_ssh_bastion(Some("team-gateway"))
+            .unwrap()
+            .with_ssh_jumps(&jumps)
+            .unwrap();
+        let profile = Profile::new("Analytics", endpoint, None, Environment::Staging).unwrap();
+        let template = Template::from_profile(&profile).unwrap();
+        let wire: Value = serde_json::from_slice(&template.encode().unwrap()).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "version": 4, "name": "Analytics", "engine": "mysql", "host": "db.example", "port": 3306, "database": "logs",
+                "user": "team ops", "environment": "staging", "ssh_bastion": "team-gateway", "ssh_jumps": ["outer", "inner"]
+            })
+        );
+        assert_eq!(decode(&wire).unwrap(), template);
+        let mut zoned = wire.clone();
+        zoned["mysql_session_time_zone"] = json!("+05:30");
+        let decoded = decode(&zoned).unwrap();
+        assert_eq!((decoded.endpoint.ssh_jumps(), decoded.endpoint.mysql_session_time_zone()), (jumps.as_slice(), Some("+05:30")));
+        assert_eq!(serde_json::from_slice::<Value>(&decoded.encode().unwrap()).unwrap(), zoned);
+        for version in [1, 2, 3] {
+            let mut older = wire.clone();
+            older["version"] = json!(version);
+            assert_eq!(decode(&older), Err(TemplateError::Malformed), "{version}");
+        }
+        for (jumps, expected) in [
+            (json!([]), TemplateError::Malformed),
+            (Value::Null, TemplateError::Malformed),
+            (json!("outer"), TemplateError::Malformed),
+            (json!(["-o"]), TemplateError::InvalidProfile),
+            (json!(["a", "b", "c", "d"]), TemplateError::InvalidProfile),
+        ] {
+            let mut broken = wire.clone();
+            broken["ssh_jumps"] = jumps.clone();
+            assert_eq!(decode(&broken), Err(expected), "{jumps}");
+        }
+        let mut unrouted = wire;
+        unrouted.as_object_mut().unwrap().remove("ssh_bastion");
+        assert_eq!(decode(&unrouted), Err(TemplateError::Malformed));
     }
 
     #[test]

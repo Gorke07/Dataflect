@@ -186,6 +186,8 @@ pub(crate) fn same_target(a: &Source, first: &str, b: &Source, second: &str) -> 
     if first != second
         || a.port != b.port
         || !equal_fold(a.ssh_bastion.as_deref().unwrap_or_default(), b.ssh_bastion.as_deref().unwrap_or_default())
+        || a.ssh_jumps.len() != b.ssh_jumps.len()
+        || !a.ssh_jumps.iter().zip(&b.ssh_jumps).all(|(a, b)| equal_fold(a, b))
         || a.database != b.database
     {
         return false;
@@ -463,6 +465,9 @@ struct Identity {
 pub(crate) struct DigestSource<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     ssh_bastion: &'a str,
+    /// Only with jump hosts, so a digest without them is Go's.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    ssh_jumps: &'a [String],
     engine: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     host: &'a str,
@@ -494,6 +499,7 @@ impl<'a> DigestSource<'a> {
     pub(crate) fn of(source: &'a Source, read_only: bool) -> Self {
         Self {
             ssh_bastion: source.ssh_bastion.as_deref().unwrap_or_default(),
+            ssh_jumps: &source.ssh_jumps,
             engine: &source.engine,
             host: &source.host,
             port: source.port,
@@ -543,7 +549,7 @@ fn digest(target: &Source, input: &Input, statements: &[String], identities: &BT
 pub(crate) fn policy_allows(target: &Source, environment: &str) -> Result<(), Stop> {
     let policy = crate::policy::current().map_err(|_| Stop::Denied)?;
     let ssh = target.ssh_bastion.as_deref().unwrap_or_default();
-    if policy.allows(&target.engine, &target.host, target.port, &target.database, ssh, environment) { Ok(()) } else { Err(Stop::Denied) }
+    if policy.allows(&target.engine, &target.host, target.port, &target.database, ssh, &target.ssh_jumps, environment) { Ok(()) } else { Err(Stop::Denied) }
 }
 
 fn sqlstate(error: &tokio_postgres::Error) -> Option<&str> {
@@ -720,6 +726,42 @@ pub async fn run(apply: bool, target: &Source, input: Option<&Input>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Jump hosts are part of the connection: without them the encoded source is byte for byte the one before
+    /// chains existed; with them it names them after the bastion, and the chain decides whether two connections
+    /// reach one database, in order and with the bastion's case rule.
+    #[test]
+    fn jump_hosts_are_part_of_the_connection() {
+        let source = |route: serde_json::Value| {
+            let mut source = serde_json::json!({"engine": "postgres", "host": "db", "port": 5432, "database": "app", "user": "u", "password": "p"});
+            for (key, value) in route.as_object().unwrap() {
+                source[key] = value.clone();
+            }
+            serde_json::from_value::<Source>(source).unwrap()
+        };
+        let bastion = source(serde_json::json!({"ssh_bastion": "edge"}));
+        assert_eq!(
+            serde_json::to_string(&DigestSource::of(&bastion, true)).unwrap(),
+            r#"{"ssh_bastion":"edge","engine":"postgres","host":"db","port":5432,"database":"app","user":"u","read_only":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&crate::data::LayoutSource::of(&bastion, true)).unwrap(),
+            r#"{"ssh_bastion":"edge","engine":"postgres","host":"db","port":5432,"database":"app","user":"u","read_only":true}"#
+        );
+        let chain = source(serde_json::json!({"ssh_bastion": "edge", "ssh_jumps": ["a", "b"]}));
+        assert_eq!(
+            serde_json::to_string(&DigestSource::of(&chain, true)).unwrap(),
+            r#"{"ssh_bastion":"edge","ssh_jumps":["a","b"],"engine":"postgres","host":"db","port":5432,"database":"app","user":"u","read_only":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&crate::data::LayoutSource::of(&chain, true)).unwrap(),
+            r#"{"ssh_bastion":"edge","ssh_jumps":["a","b"],"engine":"postgres","host":"db","port":5432,"database":"app","user":"u","read_only":true}"#
+        );
+        assert!(same_target(&chain, "s", &source(serde_json::json!({"ssh_bastion": "EDGE", "ssh_jumps": ["A", "b"]})), "s"));
+        assert!(!same_target(&chain, "s", &bastion, "s"));
+        assert!(!same_target(&chain, "s", &source(serde_json::json!({"ssh_bastion": "edge", "ssh_jumps": ["b", "a"]})), "s"));
+        assert!(!same_target(&chain, "s", &source(serde_json::json!({"ssh_bastion": "edge", "ssh_jumps": ["a"]})), "s"));
+    }
 
     #[test]
     fn column_types_follow_go() {

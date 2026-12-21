@@ -758,7 +758,7 @@ fn check(
 pub(crate) fn policy_allows(source: &Source, environment: &str) -> Result<bool, Stop> {
     let policy = crate::policy::current().map_err(|_| Stop::Denied)?;
     let ssh = source.ssh_bastion.as_deref().unwrap_or_default();
-    if !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, environment) {
+    if !policy.allows(&source.engine, &source.host, source.port, &source.database, ssh, &source.ssh_jumps, environment) {
         return Err(Stop::Denied);
     }
     Ok(policy.classified())
@@ -790,7 +790,7 @@ pub async fn run(
     }
     // A review is read-only: SIGTERM and the budget cancel its statement. An apply is writable: SIGTERM ends the
     // process unless an SSH hop is in use, and an interrupted statement only loses its connection.
-    let ssh = source.ssh_bastion.as_deref().is_some_and(|ssh| !ssh.is_empty());
+    let ssh = source.uses_ssh();
     let interrupts = if apply { Interrupts { sigterm: ssh, cancel: false } } else { Interrupts { sigterm: true, cancel: true } };
     let committing = Flag::new(false);
     let result = postgres::with_session_interrupts(source, BUDGET, interrupts, async |session| {

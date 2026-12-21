@@ -1093,6 +1093,29 @@ mod tests {
         assert_eq!(store.load().unwrap(), [mysql, postgres]);
     }
 
+    /// A profile keeps its jump hosts through the catalog, a profile without them saves no key for them, and a chain
+    /// is refused a saved TLS update as a bastion is.
+    #[test]
+    fn jump_hosts_round_trip_through_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let jumps = vec!["outer".to_owned(), "inner".to_owned()];
+        let mut chain = profile("Chain", None);
+        chain.endpoint = chain.endpoint.with_ssh_bastion(Some("edge")).unwrap().with_ssh_jumps(&jumps).unwrap();
+        let mut routed = profile("Routed", None);
+        routed.endpoint = routed.endpoint.with_ssh_bastion(Some("edge")).unwrap();
+        store.save(&chain).unwrap();
+        store.save(&routed).unwrap();
+        let loaded = Store::open(dir.path()).unwrap().load().unwrap();
+        assert_eq!(loaded.iter().find(|profile| profile.name == "Chain"), Some(&chain));
+        assert_eq!(loaded.iter().find(|profile| profile.name == "Routed"), Some(&routed));
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(store.directory.join(CATALOG_NAME)).unwrap()).unwrap();
+        let saved = |name: &str| json["profiles"].as_array().unwrap().iter().find(|profile| profile["name"] == name).unwrap()["endpoint"].clone();
+        assert_eq!(saved("Chain")["ssh_jumps"], serde_json::json!(["outer", "inner"]));
+        assert!(saved("Routed").get("ssh_jumps").is_none());
+        assert!(!chain.supports_saved_tls_update());
+    }
+
     #[test]
     fn sql_server_tls_trust_update_preserves_profile_and_requires_an_exact_match() {
         let directory = tempfile::tempdir().unwrap();

@@ -29,6 +29,10 @@ impl DatabasePage {
             items.push(pick_item(t("SSH bastion…"), None));
             items.push(pick_item(if endpoint.ssh_bastion().is_some() { t("Connect directly") } else { t("Use a TLS client certificate…") }, None));
         }
+        let jumps = (extended_security && endpoint.ssh_bastion().is_some()).then(|| {
+            items.push(pick_item(t("SSH jump hosts…"), Some(ssh::jumps_label(&endpoint))));
+            items.len() - 1
+        });
         let mysql_time_zone = (endpoint.engine == Engine::Mysql).then_some(items.len());
         if mysql_time_zone.is_some() {
             let detail = endpoint.mysql_session_time_zone().map_or_else(|| t("Server default").into(), |zone| format!("UTC{zone}"));
@@ -51,6 +55,7 @@ impl DatabasePage {
                         page.prompt_postgres_client_trust(direct, window, cx);
                     }
                 }
+                Pick::Item { index, .. } if Some(index) == jumps => page.edit_postgres_ssh_jumps(endpoint.clone(), window, cx, Self::prompt_postgres_trust),
                 Pick::Item { index, .. } if Some(index) == mysql_time_zone => {
                     page.prompt_mysql_session_time_zone(endpoint.clone(), Self::prompt_postgres_trust, window, cx);
                 }

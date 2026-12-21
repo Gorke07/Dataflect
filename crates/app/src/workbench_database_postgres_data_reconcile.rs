@@ -48,14 +48,17 @@ pub(super) fn scope(endpoint: &Endpoint, table: &RemoteRelation) -> String {
         Engine::Mysql => ("mysql", ""),
         Engine::SqlServer => ("sqlserver", endpoint.database.as_str()),
     };
-    for part in [
-        engine,
-        &endpoint.host.trim_end_matches('.').to_ascii_lowercase(),
-        &endpoint.ssh_bastion.as_deref().unwrap_or_default().to_ascii_lowercase(),
-        database,
-        &table.schema,
-        &table.name,
-    ] {
+    // Jump hosts add one part only when there are any, so routes without them keep their scopes. The parts are
+    // length-prefixed, so the extra part cannot make one scope read as another; an alias holds no comma.
+    let jumps = endpoint.ssh_jumps().iter().map(|jump| jump.to_ascii_lowercase()).collect::<Vec<_>>().join(",");
+    let host = endpoint.host.trim_end_matches('.').to_ascii_lowercase();
+    let bastion = endpoint.ssh_bastion.as_deref().unwrap_or_default().to_ascii_lowercase();
+    let mut parts = vec![engine, &host, &bastion];
+    if !jumps.is_empty() {
+        parts.push(&jumps);
+    }
+    parts.extend([database, &table.schema, &table.name]);
+    for part in parts {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part);
     }
@@ -252,6 +255,27 @@ mod tests {
         assert_eq!(scope(&postgres, &table("public", "events")), "015bf7f3f34c5d1fac6f449e0bb152c5b1e464251d38a7826f03456f9253bc79");
         let mysql = Endpoint::from_parts(Engine::Mysql, "reader", "db.example", 3306, "shop").unwrap();
         assert_eq!(scope(&mysql, &table("shop", "orders")), "66b31ca7f549b8d3094202c4caba70ed856985b120c29c8e88d736d2e2e52b13");
+    }
+
+    #[test]
+    fn bastion_scopes_keep_their_digests() {
+        // Pinned before jump hosts existed: a journal through a bastion alone keeps this scope.
+        let table = RemoteRelation { schema: "public".into(), name: "events".into(), kind: "table".into() };
+        let routed = Endpoint::from_parts(Engine::Postgres, "reader", "db.example", 5432, "sales").unwrap().with_ssh_bastion(Some("Edge")).unwrap();
+        assert_eq!(scope(&routed, &table), "00765e97c5de5b241e6ed593fcea0d52f097e02c616c933977963286b724a1b2");
+    }
+
+    #[test]
+    fn jump_hosts_change_the_scope_in_order() {
+        let table = RemoteRelation { schema: "public".into(), name: "events".into(), kind: "table".into() };
+        let routed = Endpoint::from_parts(Engine::Postgres, "reader", "db.example", 5432, "sales").unwrap().with_ssh_bastion(Some("Edge")).unwrap();
+        let chain = |names: &[&str]| routed.clone().with_ssh_jumps(&names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>()).unwrap();
+        let one = scope(&chain(&["a", "b"]), &table);
+        assert_ne!(one, scope(&routed, &table));
+        assert_ne!(one, scope(&chain(&["b", "a"]), &table));
+        assert_ne!(one, scope(&chain(&["a"]), &table));
+        // Case does not matter, as for the bastion.
+        assert_eq!(one, scope(&chain(&["A", "b"]), &table));
     }
 
     #[test]

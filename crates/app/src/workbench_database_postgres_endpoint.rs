@@ -1,7 +1,7 @@
 //! Server connection addressing and validation.
 
 use super::{Engine, client_identity};
-use client_identity::{deserialize_ssh_bastion, valid_endpoint_host, valid_ssh_bastion};
+use client_identity::{deserialize_ssh_bastion, deserialize_ssh_jumps, valid_endpoint_host, valid_ssh_bastion, valid_ssh_jumps};
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +14,10 @@ pub(super) struct Endpoint {
     pub(super) database: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_ssh_bastion")]
     pub(super) ssh_bastion: Option<String>,
+    /// The jump hosts before the bastion, in order. Only with a bastion; left out of the saved profile when empty,
+    /// so profiles without them keep their bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "deserialize_ssh_jumps")]
+    pub(super) ssh_jumps: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "client_identity::deserialize_digest")]
     pub(super) client_identity_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_mysql_session_time_zone")]
@@ -60,6 +64,7 @@ impl Endpoint {
             port,
             database: database.into(),
             ssh_bastion: None,
+            ssh_jumps: Vec::new(),
             client_identity_digest: None,
             mysql_session_time_zone: None,
             client_identity: None,
@@ -67,16 +72,34 @@ impl Endpoint {
         endpoint.validated().then_some(endpoint)
     }
 
+    /// The route through `alias`, keeping any jump hosts before it; without a bastion the connection is direct and
+    /// has no jump hosts either.
     pub(crate) fn with_ssh_bastion(mut self, alias: Option<&str>) -> Option<Self> {
         if alias.is_some_and(|alias| !self.engine.supports_full_workspace() || !valid_ssh_bastion(alias) || self.client_identity_required()) {
             return None;
         }
         self.ssh_bastion = alias.map(str::to_owned);
+        if alias.is_none() {
+            self.ssh_jumps.clear();
+        }
         Some(self)
     }
 
     pub(crate) fn ssh_bastion(&self) -> Option<&str> {
         self.ssh_bastion.as_deref()
+    }
+
+    /// The route with these jump hosts before its bastion, which it must already have.
+    pub(crate) fn with_ssh_jumps(mut self, jumps: &[String]) -> Option<Self> {
+        if !jumps.is_empty() && (self.ssh_bastion().is_none() || !valid_ssh_jumps(jumps)) {
+            return None;
+        }
+        self.ssh_jumps = jumps.to_vec();
+        Some(self)
+    }
+
+    pub(crate) fn ssh_jumps(&self) -> &[String] {
+        &self.ssh_jumps
     }
 
     pub(super) fn with_mysql_session_time_zone(mut self, time_zone: Option<&str>) -> Option<Self> {
@@ -106,6 +129,7 @@ impl Endpoint {
                 && Self::valid_database(self.engine, &self.database)
                 && valid_endpoint_host(&self.host)
                 && self.ssh_bastion().is_none()
+                && self.ssh_jumps.is_empty()
                 && !self.client_identity_required();
         }
         self.port != 0
@@ -113,6 +137,7 @@ impl Endpoint {
             && Self::valid_database(self.engine, &self.database)
             && valid_endpoint_host(&self.host)
             && self.ssh_bastion().is_none_or(|alias| valid_ssh_bastion(alias) && !self.client_identity_required())
+            && (self.ssh_jumps.is_empty() || self.ssh_bastion().is_some() && valid_ssh_jumps(&self.ssh_jumps))
     }
 
     pub(super) fn valid_user(engine: Engine, value: &str) -> bool {

@@ -20,6 +20,8 @@ pub(super) struct ConnectionForm {
     environment_options: [FocusHandle; Environment::CHOICES.len()],
     mysql_session_time_zone: Option<String>,
     ssh_bastion: Option<String>,
+    /// The jump hosts before the bastion, in order; empty without a bastion.
+    ssh_jumps: Vec<String>,
     focus: FocusHandle,
     name: Entity<TextField>,
     host: Entity<TextField>,
@@ -72,6 +74,7 @@ enum FormAction {
     ChooseClientIdentity,
     ClearClientIdentity,
     ChooseSshBastion,
+    ChooseSshJumps,
     ClearSshBastion,
     Test,
     Save,
@@ -110,6 +113,7 @@ impl ConnectionForm {
             environment_options: std::array::from_fn(|_| cx.focus_handle()),
             mysql_session_time_zone: None,
             ssh_bastion: None,
+            ssh_jumps: Vec::new(),
             focus: cx.focus_handle(),
             name,
             host,
@@ -156,6 +160,7 @@ impl ConnectionForm {
         self.engine = engine;
         self.mysql_session_time_zone = None;
         self.ssh_bastion = None;
+        self.ssh_jumps.clear();
         if self.client_identity.take().is_some() {
             self.remember = false;
         }
@@ -201,7 +206,8 @@ impl ConnectionForm {
             self.database.read(cx).text().trim(),
         )?
         .with_mysql_session_time_zone(self.mysql_session_time_zone.as_deref())?
-        .with_ssh_bastion(self.ssh_bastion.as_deref())?;
+        .with_ssh_bastion(self.ssh_bastion.as_deref())?
+        .with_ssh_jumps(&self.ssh_jumps)?;
         if let Some(identity) = &self.client_identity { endpoint.with_client_identity(identity.clone()) } else { Some(endpoint) }
     }
 }
@@ -342,7 +348,11 @@ impl DatabasePage {
             FormAction::ChooseSshBastion if form.engine.supports_full_workspace() && form.client_identity.is_none() => {
                 self.pick_connection_form_ssh(window, cx)
             }
-            FormAction::ClearSshBastion => form.ssh_bastion = None,
+            FormAction::ChooseSshJumps if form.ssh_bastion.is_some() => self.pick_connection_form_ssh_jumps(window, cx),
+            FormAction::ClearSshBastion => {
+                form.ssh_bastion = None;
+                form.ssh_jumps.clear();
+            }
             FormAction::ChooseClientIdentity if form.engine.supports_full_workspace() && form.ssh_bastion.is_none() => {
                 self.pick_connection_form_client_identity(window, cx);
             }
@@ -514,6 +524,31 @@ impl DatabasePage {
                 && form.client_identity.is_none()
             {
                 form.ssh_bastion = endpoint.ssh_bastion().map(str::to_owned);
+                form.ssh_jumps = endpoint.ssh_jumps().to_vec();
+                page.dismiss_postgres_picker(window, cx);
+                if let Some(focus) = &focus {
+                    window.focus(focus);
+                }
+            }
+        });
+    }
+
+    fn pick_connection_form_ssh_jumps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.postgres.connection_form.as_ref() else { return };
+        let Some(endpoint) = form.endpoint(cx) else {
+            self.show_connection_form_error(Notice::InvalidAddress, window);
+            return;
+        };
+        let owner = form.name.entity_id();
+        let engine = form.engine;
+        let focus = window.focused(cx);
+        self.edit_postgres_ssh_jumps(endpoint, window, cx, move |page, endpoint, window, cx| {
+            if let Some(form) = &mut page.postgres.connection_form
+                && form.name.entity_id() == owner
+                && form.engine == engine
+                && form.ssh_bastion.as_deref() == endpoint.ssh_bastion()
+            {
+                form.ssh_jumps = endpoint.ssh_jumps().to_vec();
                 page.dismiss_postgres_picker(window, cx);
                 if let Some(focus) = &focus {
                     window.focus(focus);
@@ -642,4 +677,92 @@ impl DatabasePage {
 
 fn connection_pem_path_prompt(prompt: &'static str) -> gpui::PathPromptOptions {
     gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(prompt.into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The connection form edits the jump hosts before its bastion through the picker: add from an alias, move,
+    /// remove, at most three, and Done carries them into the endpoint; going direct drops them.
+    #[gpui::test]
+    fn the_form_edits_jump_hosts_in_order(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::{OpenDatabaseManager, Page};
+        let _english = crate::i18n::LangGuard::set("en");
+        let (workbench, cx) = crate::qa_workbench_tests::setup(cx);
+        workbench.update_in(cx, |_, window, cx| window.dispatch_action(Box::new(OpenDatabaseManager), cx));
+        cx.run_until_parked();
+        let page = workbench.read_with(cx, |workbench, _| match workbench.tabs.page.clone() {
+            Some(Page::Database(page)) => page,
+            _ => panic!("Database Manager did not open"),
+        });
+        page.update_in(cx, |page, window, cx| page.open_new_database_connection_form(window, cx));
+        page.update_in(cx, |page, _, cx| {
+            let form = page.postgres.connection_form.as_mut().expect("connection form");
+            for (field, value) in [(&form.host, "db.example"), (&form.database, "inventory"), (&form.user, "reader")] {
+                field.update(cx, |field, cx| field.set_text(value, cx));
+            }
+            form.ssh_bastion = Some("edge".into());
+        });
+        cx.run_until_parked();
+        let action = |cx: &mut gpui::VisualTestContext, action: FormAction| {
+            page.update_in(cx, |page, window, cx| page.connection_form_action(action, window, cx));
+            cx.run_until_parked();
+        };
+        let rows = |cx: &mut gpui::VisualTestContext| {
+            page.update_in(cx, |page, window, cx| {
+                let view = page.postgres.picker.as_ref().expect("jump host picker").picker.read(cx).a11y_view(12, window);
+                (view.placeholder, view.rows.into_iter().map(|(label, _)| label).collect::<Vec<_>>())
+            })
+        };
+        let choose = |cx: &mut gpui::VisualTestContext, query: &str| {
+            page.update_in(cx, |page, _, cx| {
+                let picker = &page.postgres.picker.as_ref().expect("jump host picker").picker;
+                picker.update(cx, |picker, cx| picker.set_query(query.into(), cx));
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        let add = |cx: &mut gpui::VisualTestContext, alias: &str| {
+            choose(cx, "Add a jump host");
+            assert_eq!(rows(cx).0, "Choose a jump host");
+            choose(cx, "Enter an SSH alias");
+            assert_eq!(rows(cx).0, "Jump host alias");
+            choose(cx, alias);
+        };
+        let jumps = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |page, _| page.postgres.connection_form.as_ref().unwrap().ssh_jumps.clone());
+
+        action(cx, FormAction::ChooseSshJumps);
+        assert_eq!(rows(cx), ("SSH jump hosts".to_owned(), vec!["Add a jump host…".to_owned(), "Done".to_owned()]));
+        add(cx, "outer");
+        add(cx, "inner");
+        assert_eq!(rows(cx).1, ["1. outer", "2. inner", "Add a jump host…", "Done"]);
+        // An alias OpenSSH would read as an option is refused and the list stays as it was.
+        choose(cx, "Add a jump host");
+        choose(cx, "Enter an SSH alias");
+        choose(cx, "-oProxyCommand=x");
+        assert!(page.read_with(cx, |page, _| page.postgres.notice.is_some()));
+        assert_eq!(rows(cx).0, "Jump host alias");
+        choose(cx, "third");
+        assert_eq!(rows(cx).1, ["1. outer", "2. inner", "3. third", "Done"], "no fourth jump host");
+        choose(cx, "1. outer");
+        assert_eq!(rows(cx), ("Jump host outer".to_owned(), vec!["Move later".to_owned(), "Remove jump host".to_owned(), "Back".to_owned()]));
+        choose(cx, "Move later");
+        assert_eq!(rows(cx).1, ["1. inner", "2. outer", "3. third", "Done"]);
+        choose(cx, "3. third");
+        choose(cx, "Remove jump host");
+        assert_eq!(rows(cx).1, ["1. inner", "2. outer", "Add a jump host…", "Done"]);
+        assert!(jumps(cx).is_empty(), "nothing changes before Done");
+        choose(cx, "Done");
+        assert!(page.read_with(cx, |page, _| page.postgres.picker.is_none()));
+        assert_eq!(jumps(cx), ["inner", "outer"]);
+        let endpoint = page.read_with(cx, |page, cx| page.postgres.connection_form.as_ref().unwrap().endpoint(cx)).expect("a valid endpoint");
+        assert_eq!((endpoint.ssh_bastion(), endpoint.ssh_jumps()), (Some("edge"), ["inner".to_owned(), "outer".to_owned()].as_slice()));
+        assert_eq!(ssh::route_label(&endpoint).as_deref(), Some("SSH via inner → outer → edge"));
+        action(cx, FormAction::ClearSshBastion);
+        assert!(jumps(cx).is_empty());
+        let direct = page.read_with(cx, |page, cx| page.postgres.connection_form.as_ref().unwrap().endpoint(cx)).expect("a valid endpoint");
+        assert!(direct.ssh_bastion().is_none() && direct.ssh_jumps().is_empty());
+    }
 }
