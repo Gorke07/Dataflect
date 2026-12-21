@@ -2,8 +2,9 @@
 //! [`crate::sql_write`], run against a table that a SQL Server row edit could also change.
 //!
 //! The table must pass the row edit's proofs (no trigger, foreign key, check constraint, computed column, security
-//! predicate or schema-bound dependent, and a primary key), and every column must be a type whose value is read
-//! exactly: an integer, `bit`, `decimal`/`numeric`, `nvarchar(1..4000)` or `rowversion`. The review digests the
+//! predicate or schema-bound dependent, and a primary key). A statement assigns and compares only columns whose value
+//! is read and bound exactly: an integer, `bit`, `decimal`/`numeric` or `nvarchar(1..4000)`. Columns of most other
+//! types are fingerprinted with SHA-256, so that a change to them after the review is a conflict. The review digests the
 //! table's proof, the compiled statement and every matched row. The apply locks the table in a serializable
 //! transaction, proves and digests it all again and writes only when the digest is the reviewed one, the policy still
 //! grants it and the statement changes exactly the reviewed number of rows.
@@ -64,6 +65,9 @@ struct Column {
     Default: bool,
     Primary: bool,
     Indexed: bool,
+    /// Whether values of this column are read and bound exactly, so that a statement may assign or compare it.
+    /// Any other column is only fingerprinted in the preimages.
+    Exact: bool,
     #[serde(skip)]
     writable: bool,
 }
@@ -82,9 +86,13 @@ impl Column {
         }
     }
 
-    /// How a preimage reads the column: text as its exact UTF-16 bytes, a decimal as its text.
+    /// How a preimage reads the column: text as its exact UTF-16 bytes, a decimal as its text, and a column of any
+    /// other type as the SHA-256 of its stored bytes.
     fn witness(&self) -> String {
         let name = quote(&self.Name);
+        if !self.Exact {
+            return format!("HASHBYTES('SHA2_256',CONVERT(varbinary(max),{name}))");
+        }
         match self.Type {
             NVARCHAR => format!("CONVERT(varbinary(8000),{name})"),
             DECIMAL | NUMERIC => format!("CONVERT(varchar(82),{name})"),
@@ -193,6 +201,19 @@ fn supported_shape(system_type: i64, length: i64, precision: i64, scale: i64) ->
     }
 }
 
+/// Whether a column of a type a write does not bind can still be fingerprinted exactly: its value converts to the
+/// bytes it is stored as. The deprecated LOB types, `sql_variant` and CLR types cannot.
+fn fingerprinted(system_type: i64) -> bool {
+    matches!(
+        system_type,
+        TINYINT | SMALLINT | INT | BIGINT | BIT | DECIMAL | NUMERIC | NVARCHAR
+            // uniqueidentifier, date, time, datetime2, datetimeoffset, smalldatetime, real, money, datetime, float
+            | 36 | 40 | 41 | 42 | 43 | 58 | 59 | 60 | 61 | 62
+            // smallmoney, varbinary, varchar, binary, char, nchar, xml
+            | 122 | 165 | 167 | 173 | 175 | 239 | 241
+    )
+}
+
 /// The table's proof: a refusal is `unsupported_target`, a missing privilege `target_unavailable`.
 async fn read_table(conn: &mut Conn, object: &Object, action: &str) -> Result<Table, Stop> {
     let permitted = query(conn, PERMISSION_PROOF, &[]).await?;
@@ -216,7 +237,7 @@ async fn read_table(conn: &mut Conn, object: &Object, action: &str) -> Result<Ta
         else {
             return Err(Stop::Failed);
         };
-        let column = Column {
+        let mut column = Column {
             Name: scan_string(name)?,
             ID: scan_int(id)?,
             Type: scan_int(system_type)?,
@@ -228,15 +249,16 @@ async fn read_table(conn: &mut Conn, object: &Object, action: &str) -> Result<Ta
             Default: scan_bool(default)?,
             Primary: scan_bool(primary)?,
             Indexed: scan_bool(indexed)?,
+            Exact: false,
             writable: scan_bool(writable)?,
         };
+        column.Exact = scan_int(user_type)? == column.Type && supported_shape(column.Type, column.Length, column.Precision, column.Scale);
         if !scan_bool(readable)? {
             return Err(Stop::TargetUnavailable);
         }
         if column.ID <= 0
             || !scan_bool(ordinary)?
-            || scan_int(user_type)? != column.Type
-            || !supported_shape(column.Type, column.Length, column.Precision, column.Scale)
+            || !column.Exact && !fingerprinted(column.Type)
             || column.Name.is_empty()
             || !crate::browse::valid_column(&column.Name)
         {
@@ -369,7 +391,7 @@ fn compile_where(predicates: &[Field], table: &Table, offset: usize) -> Result<(
             expressions.push(format!("{name} {}", predicate.op));
             continue;
         }
-        if column.Type == ROWVERSION {
+        if column.Type == ROWVERSION || !column.Exact {
             return Err(Stop::UnsupportedTarget);
         }
         args.push(argument(column, &predicate.raw)?);
@@ -385,7 +407,12 @@ fn compile(statement: &Statement, table: &Table) -> Result<Compiled, Stop> {
     for assignment in &statement.assignments {
         let column = table.column(&assignment.name)?;
         // Identity and rowversion values come from the server; a key or indexed column could move the row.
-        if !column.writable || column.Identity || column.Type == ROWVERSION || statement.action == "update" && (column.Primary || column.Indexed) {
+        if !column.writable
+            || !column.Exact
+            || column.Identity
+            || column.Type == ROWVERSION
+            || statement.action == "update" && (column.Primary || column.Indexed)
+        {
             return Err(if column.writable { Stop::UnsupportedTarget } else { Stop::TargetUnavailable });
         }
         args.push(argument(column, &assignment.raw)?);
@@ -626,6 +653,7 @@ mod tests {
             Default: false,
             Primary: false,
             Indexed: false,
+            Exact: true,
             writable: true,
         }
     }
@@ -637,7 +665,14 @@ mod tests {
             ID: 7,
             Created: "c".into(),
             Modified: "m".into(),
-            Columns: vec![id, column("name", NVARCHAR), column("price", DECIMAL), column("on", BIT), column("rv", ROWVERSION)],
+            Columns: vec![
+                id,
+                column("name", NVARCHAR),
+                column("price", DECIMAL),
+                column("on", BIT),
+                column("rv", ROWVERSION),
+                Column { Exact: false, ..column("at", 42) },
+            ],
         }
     }
 
@@ -691,6 +726,11 @@ mod tests {
         assert_eq!(refused("UPDATE dbo.t SET name = N'x' WHERE id = 3000000000"), Some(Stop::UnsupportedSql));
         assert_eq!(refused("UPDATE dbo.t SET [on] = 2 WHERE id = 3"), Some(Stop::UnsupportedSql));
         assert_eq!(refused("DELETE FROM dbo.t WHERE rv = 1"), Some(Stop::UnsupportedTarget));
+        // A column only fingerprinted is neither assigned nor compared, but may be tested for NULL.
+        assert_eq!(refused("UPDATE dbo.t SET at = NULL WHERE id = 3"), Some(Stop::UnsupportedTarget));
+        assert_eq!(refused("DELETE FROM dbo.t WHERE at = N'2026-01-01'"), Some(Stop::UnsupportedTarget));
+        assert_eq!(refused("DELETE FROM dbo.t WHERE at IS NULL AND id = 3"), None);
+        assert_eq!(table().Columns[5].witness(), "HASHBYTES('SHA2_256',CONVERT(varbinary(max),[at]))");
     }
 
     #[test]

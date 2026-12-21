@@ -457,6 +457,14 @@ INSERT INTO dbo.sw_triggered (id, qty) VALUES (1, 1);
 EXEC('CREATE TRIGGER dbo.sw_audit ON dbo.sw_triggered AFTER UPDATE AS SET NOCOUNT ON');
 CREATE TABLE dbo.sw_dated (id int PRIMARY KEY, at datetime2 NULL);
 INSERT INTO dbo.sw_dated (id) VALUES (1);
+CREATE TABLE dbo.sw_wide (id int PRIMARY KEY, qty int NOT NULL, at datetime2 NULL, code varchar(10) NULL, body nvarchar(max) NULL,
+  doc xml NULL, blob varbinary(max) NULL, ratio float NULL, cash money NULL, uid uniqueidentifier NULL, day date NULL,
+  offset datetimeoffset NULL, letter nchar(2) NULL, created datetime NOT NULL DEFAULT '2026-01-01');
+INSERT INTO dbo.sw_wide (id, qty, at, code, body, doc, blob, ratio, cash, uid, day, offset, letter)
+  VALUES (1, 1, '2026-02-03T04:05:06.1234567', 'abc', REPLICATE(CONVERT(nvarchar(max), N'ü'), 9000), N'<a b=''1''/>', 0x00ff,
+  0.1, 1.2345, NEWID(), '2026-02-03', '2026-02-03T04:05:06+03:00', N'xy');
+CREATE TABLE dbo.sw_variant (id int PRIMARY KEY, qty int NOT NULL, v sql_variant NULL);
+INSERT INTO dbo.sw_variant (id, qty) VALUES (1, 1);
 CREATE TABLE dbo.sw_identity (id int IDENTITY PRIMARY KEY, name nvarchar(10) NULL);
 CREATE TABLE dbo.sw_readonly (id int PRIMARY KEY, qty int NOT NULL);
 INSERT INTO dbo.sw_readonly (id, qty) VALUES (1, 1);
@@ -464,6 +472,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON dbo.sw TO app;
 GRANT SELECT, UPDATE ON dbo.sw_many TO app;
 GRANT SELECT, UPDATE ON dbo.sw_triggered TO app;
 GRANT SELECT, UPDATE ON dbo.sw_dated TO app;
+GRANT SELECT, INSERT, UPDATE ON dbo.sw_wide TO app;
+GRANT SELECT, UPDATE ON dbo.sw_variant TO app;
 GRANT SELECT, INSERT ON dbo.sw_identity TO app;
 GRANT SELECT ON dbo.sw_readonly TO app;
 ";
@@ -562,6 +572,29 @@ fn sql_writes_apply(server: &Server) {
     assert_eq!(review["native_sql_write"]["matched_rows"], 1, "{review}");
     assert_eq!(applied["native_sql_write"]["rows"], 1, "{applied}");
     assert_eq!(cell("CONVERT(varchar(5), COUNT(*)) FROM dbo.sw WHERE id = 3"), "0");
+
+    // Columns of other types are fingerprinted: a table with them is written through its exact columns, and a change
+    // to one of them after the review is a conflict.
+    let sql = "UPDATE dbo.sw_wide SET qty = 2 WHERE id = 1 AND at IS NOT NULL";
+    let (review, applied) = review_and_apply(sql, None);
+    assert_eq!(review["native_sql_write"]["matched_rows"], 1, "{review}");
+    assert_eq!(applied["native_sql_write"]["rows"], 1, "{applied}");
+    assert_eq!(cell("CONVERT(varchar(5), qty) FROM dbo.sw_wide WHERE id = 1"), "2");
+    let sql = "UPDATE dbo.sw_wide SET qty = 3 WHERE id = 1";
+    for change in ["at = DATEADD(nanosecond, 100, at)", "body = body + N'x'", "doc = N'<a b=''2''/>'", "ratio = 0.1000000000000001", "letter = N'xz'"] {
+        let review = send(SQL_WRITE_REVIEW, sql, None, None);
+        let digest = review["native_sql_write"]["digest"].as_str().unwrap_or_else(|| panic!("{review}")).to_owned();
+        server.exec("app", &format!("UPDATE dbo.sw_wide SET {change} WHERE id = 1"));
+        assert_eq!(issue(&send(SQL_WRITE_APPLY, sql, Some(&digest), None)), "conflict", "{change}");
+    }
+    assert_eq!(cell("CONVERT(varchar(5), qty) FROM dbo.sw_wide WHERE id = 1"), "2");
+    // An insert may leave fingerprinted columns to their defaults, but not assign or compare them.
+    let (_, applied) = review_and_apply("INSERT INTO dbo.sw_wide (id, qty) VALUES (2, 5)", None);
+    assert_eq!(applied["native_sql_write"]["rows"], 1, "{applied}");
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw_wide SET code = N'x' WHERE id = 1", None, None)), "unsupported_target");
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw_wide SET qty = 4 WHERE code = N'abc'", None, None)), "unsupported_target");
+    // A type that cannot be fingerprinted still refuses the table.
+    assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw_variant SET qty = 2 WHERE id = 1", None, None)), "unsupported_target");
 
     // More than 50 matched rows.
     assert_eq!(issue(&send(SQL_WRITE_REVIEW, "UPDATE dbo.sw_many SET grp = 2 WHERE grp = 1", None, None)), "limit");

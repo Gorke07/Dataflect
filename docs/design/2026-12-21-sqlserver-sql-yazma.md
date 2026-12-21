@@ -25,15 +25,24 @@ Tablo, hücre düzenlemenin tablo kanıtından geçmek zorunda. Şunlardan biri 
 - bellek içi, temporal, ledger, graph, external ya da FileTable tablo, çoğaltma ya da CDC altındaki tablo;
 - salt okunur ya da gecikmeli dayanıklılıklı veritabanı.
 
-Her sütunun türü değeri tam okunup tam yazılabilen bir tür olmalı. Desteklenen türler:
+Sütunlar iki gruba ayrılır.
+
+Değeri tam okunup tam yazılabilen türler: bunlara değer atanabilir ve eşitlik koşulunda kullanılabilirler.
 
 - `tinyint`, `smallint`, `int`, `bigint`;
 - `bit`;
 - `decimal` ve `numeric`;
 - `nvarchar(1..4000)`;
-- `rowversion`.
+- `rowversion` (yalnız okunur, atanamaz).
 
-Başka türde tek bir sütun bile tabloyu reddettirir (`datetime2`, `varchar`, `nvarchar(max)` vb.). Gizli, şifreli, maskeli, seyrek ya da takma türlü sütunlar da reddedilir.
+Yalnız parmak izi alınan türler: satır özetine saklandıkları baytların SHA-256'sı ile girerler. Bu yüzden gözden geçirmeden sonra değişirlerse uygulama çakışma verir. Onlara değer atanamaz, eşitlik koşulunda kullanılamazlar, yalnız `IS [NOT] NULL` ile sınanabilirler. Bu gruba girenler:
+
+- `uniqueidentifier`, `date`, `time`, `datetime2`, `datetimeoffset`, `smalldatetime`, `datetime`;
+- `real`, `float`, `money`, `smallmoney`;
+- `varchar`, `char`, `nchar`, `nvarchar(max)`, `varbinary`, `binary`, `xml`;
+- takma türler (alias types).
+
+Parmak izi alınamayan türler tabloyu reddettirir: `text`, `ntext`, `image`, `sql_variant` ve CLR türleri. Gizli, şifreli, maskeli ve seyrek sütunlar da tabloyu reddettirir.
 
 ## Reddedilen ifadeler
 
@@ -76,7 +85,8 @@ Tetikleyiciler reddedildiği için etkilenen satır sayısı güvenilir.
   - UPDATE, parametreli INSERT ve DELETE;
   - gözden geçirmeden sonra değişen satırda çakışma ve sahte özette çakışma;
   - 50 satır sınırı;
-  - tetikleyicili, `datetime2` sütunlu, identity anahtarlı ve yetkisiz tablonun reddi.
+  - tetikleyicili, identity anahtarlı, `sql_variant` sütunlu ve yetkisiz tablonun reddi;
+  - çok türlü bir tabloda yazma, ve parmak izi alınan bir sütun (datetime2, nvarchar(max), xml, float, nchar) gözden geçirmeden sonra değişince çakışma.
 - PostgreSQL ve MySQL'in SQL yazma testleri değişmeden geçiyor. Ayrıştırıcıya SQL Server söz dizimi eklendi, öteki iki dilin yolu aynı kaldı.
 
 ## Sıradakiler
