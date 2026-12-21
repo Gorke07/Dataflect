@@ -271,3 +271,238 @@ fn native_workspace_transfers_sqlite_table_to_postgres_and_detects_existing_copy
     assert!(notice(cx).is_some_and(|message| message.contains("destination contains different rows")));
     assert_eq!(read(), rows);
 }
+
+#[test]
+fn sql_server_import_refusals_name_what_the_table_needs() {
+    let _english = crate::i18n::LangGuard::set("en");
+    let label = |engine| issue_notice(engine, ImportIssue { code: ImportIssueCode::TargetUnavailable, row: None, field: None }).label().to_owned();
+    assert_eq!(
+        label(Engine::SqlServer),
+        "SQL Server cannot import into this table now. Check that the login may insert into it and the table is not locked, and that it has a primary key, no triggers or foreign keys, and a NULL, default or generated value for every column the file does not fill."
+    );
+    for engine in [Engine::Postgres, Engine::Mysql] {
+        assert_eq!(label(engine), "The destination cannot accept this import. Check the table and permissions.");
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires the isolated SQL Server import test companion"]
+fn sqlserver_import_reviews_and_applies_a_csv_file(cx: &mut gpui::TestAppContext) {
+    let fixture = PathBuf::from(std::env::var_os("DATAFLECT_TEST_SQLSERVER_IMPORT").expect("isolated SQL Server import fixture"));
+    assert_eq!(std::env::var_os("DATAFLECT_STATE_DIR").map(PathBuf::from), Some(fixture.join("state")));
+    assert!(matches!(audit::transport::Config::read(), Ok(None)), "the isolated import fixture requires an unenrolled audit scope");
+    let _english = crate::i18n::LangGuard::set("en");
+    let endpoint = Endpoint::parse_for(Engine::SqlServer, "dataflect_writer@127.0.0.1:11433 import_fixture").unwrap();
+    let ca = read_ca(&fixture.join("ca.pem")).unwrap();
+    let profile = Profile::new("SQL Server import fixture", endpoint.clone(), Some(ca.clone()), Environment::Staging).unwrap();
+    let store = profiles::Store::open_default().unwrap();
+    store.save(&profile).unwrap();
+    let policy = policy::Policy::read_paths(&fixture.join("policy.json"), None);
+    assert!(policy.allows_sqlserver_row_write(&profile.endpoint, profile.environment));
+    let _policy_guard = store.test_sqlserver_row_policy(policy.clone());
+    let relation = RemoteRelation { schema: "fixture".into(), name: "items".into(), kind: "table".into() };
+
+    let (workbench, cx) = crate::qa_workbench_tests::setup(cx);
+    cx.simulate_resize(gpui::size(px(900.), px(780.)));
+    workbench.update_in(cx, |_, window, cx| window.dispatch_action(Box::new(OpenDatabaseManager), cx));
+    let page = workbench.read_with(cx, |workbench, _| match workbench.tabs.page.clone() {
+        Some(Page::Database(page)) => page,
+        _ => panic!("Database Manager did not open"),
+    });
+    page.update_in(cx, |page, window, cx| {
+        page.connect_postgres(endpoint.clone(), Some(ca.clone()), Some(profile.clone()), "fixture password".into(), window, cx)
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |page, window, cx| page.open_postgres_relation(relation.clone(), window, cx));
+    cx.run_until_parked();
+    // Without the exact managed rule, SQL Server offers no import.
+    assert!(
+        page.read_with(cx, |page, cx| page.postgres.session.as_ref().is_some_and(|session| session.data.preview.is_some())
+            && !page.can_start_postgres_import(cx))
+    );
+    page.update(cx, |page, cx| {
+        page.postgres.policy = policy.clone();
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+        let center = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not available")).center();
+        cx.simulate_click(center, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let notice = |cx: &gpui::VisualTestContext| page.read_with(cx, |page, _| page.postgres.notice.as_ref().map(|entry| entry.label().to_owned()));
+    click(cx, "postgres-data-actions");
+    // A SQLite copy stays PostgreSQL's.
+    assert_eq!(page.read_with(cx, |page, cx| page.postgres.picker.as_ref().unwrap().picker.read(cx).labels()), ["Export…", "Import…"]);
+    cx.simulate_input("Import");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_path_selection(Some(vec![fixture.join("items.csv")]));
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        let flow =
+            page.postgres.import.as_ref().unwrap_or_else(|| panic!("the inspection did not open: {:?}", page.postgres.notice.as_ref().map(Notice::label)));
+        assert_eq!(flow.form.source_fields, ["id", "caption", "amount", "active"]);
+        assert!(flow.form.can_review(), "same-named destination columns are mapped");
+    });
+    click(cx, "postgres-import-review");
+    assert!(
+        page.read_with(cx, |page, _| matches!(page.postgres.import.as_ref().map(|flow| &flow.phase), Some(Phase::Reviewed(review)) if review.rows() == 2)),
+        "{:?}",
+        notice(cx)
+    );
+    assert!(cx.debug_bounds("postgres-import-sample").is_some());
+    assert!(!fixture.join("applied").exists(), "the review must not write");
+    click(cx, "postgres-import-apply");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(notice(cx).as_deref(), Some("Imported 2 rows."));
+    page.read_with(cx, |page, _| {
+        assert!(page.postgres.import.is_none());
+        assert_eq!(page.postgres.session.as_ref().unwrap().data.preview.as_ref().unwrap().rows.len(), 3, "the table is read again after the import");
+    });
+    let outcomes = audit::recent().unwrap().into_iter().map(|entry| (entry.engine, entry.operation, entry.outcome)).collect::<Vec<_>>();
+    assert_eq!(outcomes, [(Engine::SqlServer, audit::Operation::Import, audit::Outcome::Applied)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn sqlserver_mock_companion_exercises_csv_import() {
+    use std::{fs, process::Command};
+
+    if !matches!(audit::transport::Config::read(), Ok(None)) {
+        eprintln!("Skipping the mock SQL Server import test because this machine has audit enrollment.");
+        return;
+    }
+    const TEST: &str = "workbench::database_glue::postgres::remote_import::tests::sqlserver_import_reviews_and_applies_a_csv_file";
+    let (fixture, executable) = crate::workbench::database_glue::postgres::tests::sqlserver::stage_sqlserver_mock(
+        r#"#!/bin/sh
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = '--native-protocol=32' ] || exit 1
+printf 'dataflect-database-driver native-protocol=32\n'
+request=$(/bin/cat)
+directory=${0%/*}
+has() {
+    case "$request" in *"$1"*) ;; *) exit 1 ;; esac
+}
+lacks() {
+    case "$request" in *"$1"*) exit 1 ;; *) ;; esac
+}
+has '"engine":"sqlserver"'
+has '"database":"import_fixture","user":"dataflect_writer"'
+if [ "$2" = native-import-apply ]; then
+    has '"read_only":false'
+else
+    has '"read_only":true'
+fi
+mapping='"mapping":[{"source":"id","target":"id"},{"source":"caption","target":"caption"},{"source":"amount","target":"amount"},{"source":"active","target":"active"}]'
+case "$2" in
+  verify-profile) printf '{"profile_verified":true}\n' ;;
+  objects) printf '{"objects":[{"schema":"fixture","name":"items","kind":"table"}]}\n' ;;
+  sql-catalog) printf '{"sql_catalog":{"tables":[{"schema":"fixture","name":"items","columns":["id","caption","amount","active"]}],"truncated":false}}\n' ;;
+  open-object|relation-structure)
+    has '"object":{"schema":"fixture","name":"items","kind":"table"}'
+    if [ "$2" = relation-structure ]; then /bin/cat "$directory/structure.json"
+    elif [ -f "$directory/applied" ]; then /bin/cat "$directory/grid-after.json"
+    else /bin/cat "$directory/grid-before.json"; fi ;;
+  native-import-inspect|native-import-preview|native-import-apply)
+    has '"object":{"schema":"fixture","name":"items","kind":"table"}'
+    has "\"native_import\":{\"format\":\"csv\",\"contents\":\"$(/bin/cat "$directory/contents.b64")\",\"environment\":\"staging\""
+    lacks '"source_types"'
+    [ ! -f "$directory/applied" ] || exit 1
+    case "$2" in
+      native-import-inspect) lacks '"mapping"'; lacks '"digest"'; /bin/cat "$directory/inspect.json" ;;
+      native-import-preview) has "$mapping"; lacks '"digest"'; /bin/cat "$directory/preview.json" ;;
+      *)
+        has "$mapping"
+        has '"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
+        : > "$directory/applied"
+        printf '{"native_import":{"rows":2,"source_fields":[],"target_fields":[]}}\n' ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+printf '%s\n' "$2" >> "$directory/operations"
+"#,
+    );
+    let write = |name, value: serde_json::Value| fs::write(fixture.path().join(name), serde_json::to_vec(&value).unwrap()).unwrap();
+    write(
+        "policy.json",
+        serde_json::json!({
+            "version": 2, "allowed_write_environments": ["staging"], "endpoints": [
+                {"engine":"sqlserver", "host":"127.0.0.1", "port":11433, "database":"import_fixture", "environment":"staging"}
+            ]
+        }),
+    );
+    let csv = "id,caption,amount,active\n2,İzmir,12.50,true\n3,,0,false\n";
+    fs::write(fixture.path().join("items.csv"), csv).unwrap();
+    fs::write(fixture.path().join("contents.b64"), crate::texttools::base64_encode(csv)).unwrap();
+    let text = |value: &str| serde_json::json!({"kind":"text","text":value});
+    let grid = |rows: &[[&str; 4]]| {
+        serde_json::json!({"grid":{
+            "columns": ["id", "caption", "amount", "active"],
+            "rows": rows.iter().map(|row| row.iter().map(|value| text(value)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            "more_rows": false, "hidden_columns": 0
+        }})
+    };
+    write("grid-before.json", grid(&[["1", "a", "1.00", "1"]]));
+    write("grid-after.json", grid(&[["1", "a", "1.00", "1"], ["2", "İzmir", "12.50", "1"], ["3", "", "0.00", "0"]]));
+    let columns = [("id", "int", false, 1), ("caption", "nvarchar(40)", true, 0), ("amount", "decimal(10,2)", true, 0), ("active", "bit", true, 0)]
+        .map(|(name, data_type, nullable, primary_key)| {
+            serde_json::json!({"name":name, "data_type":data_type, "nullable":nullable, "primary_key":primary_key, "identity":false, "generated":false})
+        });
+    write(
+        "structure.json",
+        serde_json::json!({"structure":{
+            "relation": {"schema":"fixture", "name":"items", "kind":"table"},
+            "columns": columns,
+            "constraints": [{"name":"PK_items","kind":"Primary key","definition":{"text":"PRIMARY KEY ([id])","truncated":false}}],
+            "indexes": [], "columns_truncated": false, "constraints_truncated": false, "indexes_truncated": false
+        }}),
+    );
+    let fields = serde_json::json!([
+        {"name":"id", "data_type":"int", "required":true},
+        {"name":"caption", "data_type":"nvarchar(40)", "required":false},
+        {"name":"amount", "data_type":"decimal(10,2)", "required":false},
+        {"name":"active", "data_type":"bit", "required":false}
+    ]);
+    let sources = serde_json::json!(["id", "caption", "amount", "active"]);
+    write("inspect.json", serde_json::json!({"native_import":{"rows":2, "source_fields":sources, "target_fields":fields}}));
+    write(
+        "preview.json",
+        serde_json::json!({"native_import":{
+            "rows": 2, "source_fields": sources, "target_fields": fields,
+            "preview": {
+                "columns": ["id", "caption", "amount", "active"],
+                "rows": [
+                    [{"kind":"number","text":"2"}, {"kind":"text","text":"İzmir"}, {"kind":"number","text":"12.50"}, {"kind":"boolean","text":"true"}],
+                    [{"kind":"number","text":"3"}, {"kind":"null","text":""}, {"kind":"number","text":"0"}, {"kind":"boolean","text":"false"}]
+                ],
+                "more_rows": false, "hidden_columns": 0
+            },
+            "digest": "a".repeat(64)
+        }}),
+    );
+    fs::write(fixture.path().join("ca.pem"), "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n").unwrap();
+    let child = Command::new(executable)
+        .args(["--exact", TEST, "--ignored", "--test-threads=1", "--nocapture"])
+        .env("DATAFLECT_STATE_DIR", fixture.path().join("state"))
+        .env("DATAFLECT_CONFIG_DIR", fixture.path().join("config"))
+        .env("DATAFLECT_TEST_SQLSERVER_IMPORT", fixture.path())
+        .env_remove("DATAFLECT_TEST_AUDIT_WRITE_CONTROL")
+        .output()
+        .expect("run isolated GPUI import test");
+    assert!(
+        child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+        "isolated GPUI import test failed ({})\n{}\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(fixture.path().join("applied").is_file());
+    let operations = fs::read_to_string(fixture.path().join("operations")).unwrap();
+    let imports = operations.lines().filter(|operation| operation.starts_with("native-import-")).collect::<Vec<_>>();
+    assert_eq!(imports, ["native-import-inspect", "native-import-preview", "native-import-apply"], "{operations}");
+    assert!(operations.ends_with("native-import-apply\nopen-object\n"), "the table is read again after the import: {operations}");
+}

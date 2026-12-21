@@ -30,7 +30,7 @@ impl DatabasePage {
                 destination: &destination,
                 context: &context,
                 available: self.import_available(cx),
-                write_allowed: self.postgres.policy.allows_for(&flow.target.profile.endpoint, flow.target.profile.environment),
+                write_allowed: self.postgres.policy.allows_sql_write(&flow.target.profile.endpoint, flow.target.profile.environment),
             },
             Self::import_action,
             p,

@@ -189,6 +189,24 @@ pub(super) struct Payload<'a> {
     digest: Option<&'a str>,
 }
 
+impl Payload<'_> {
+    /// Whether the payload is exactly what a SQL Server import sends for the operation: a CSV or JSON Lines document
+    /// (never a SQLite copy), a mapping onto SQL Server column names except for an inspection, and a digest only to
+    /// apply. Source names are document fields, not SQL Server names, so only the shared bounds apply to them.
+    pub(super) fn valid_for_sqlserver(&self, operation: &str) -> bool {
+        matches!(self.format, "csv" | "jsonl")
+            && self.source_types.is_none()
+            && match operation {
+                "native-import-inspect" => self.mapping.is_none(),
+                "native-import-preview" | "native-import-apply" => {
+                    self.mapping.is_some_and(|mapping| valid_mapping(mapping) && mapping.iter().all(|field| super::valid_sql_server_identifier(&field.target)))
+                }
+                _ => false,
+            }
+            && self.digest.is_some() == (operation == "native-import-apply")
+    }
+}
+
 fn request<'a>(
     operation: &'static str,
     connection: ImportConnection<'a>,
@@ -201,7 +219,8 @@ fn request<'a>(
     if cancellation.is_cancelled() {
         return Err(ProbeError::Cancelled);
     }
-    if !connection.endpoint.engine.supports_full_workspace()
+    // SQL Server imports files only; a SQLite copy stays PostgreSQL's.
+    if !(connection.endpoint.engine.supports_full_workspace() || connection.endpoint.engine == super::Engine::SqlServer)
         || (file.is_sqlite_snapshot() && connection.endpoint.engine != super::Engine::Postgres)
         || relation.kind != "table"
         || !valid_relation(connection.endpoint.engine, relation)
@@ -635,6 +654,107 @@ mod tests {
         assert_eq!(requests[1]["native_import"]["mapping"][0]["target"], "label");
         assert_eq!(requests[2]["source"]["read_only"], false);
         assert_eq!(requests[2]["native_import"]["digest"], digest);
+    }
+
+    #[test]
+    fn sql_server_imports_pass_the_wire_gate_with_exact_read_only_flags() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("items.csv");
+        std::fs::write(&path, "id,caption\n1,a\n").unwrap();
+        let token = QueryCancellation::default();
+        let file = SourceFile::capture(&path, &token).unwrap();
+        let endpoint = Endpoint::parse_for(Engine::SqlServer, "operator@localhost:1433 fixture").unwrap();
+        let connection = ImportConnection { endpoint: &endpoint, password: "fixture-password", ca: Some("test-ca"), environment: WriteEnvironment::Staging };
+        let relation = RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "table".into() };
+        let mapping = [ImportMapping { source: "id".into(), target: "id".into() }, ImportMapping { source: "caption".into(), target: "label".into() }];
+        let digest = "a".repeat(64);
+        let build = |operation, mapping: Option<&'static [ImportMapping]>, digest: Option<&'static str>| {
+            request(operation, connection, &relation, &file, mapping, digest, &token).unwrap()
+        };
+        let mapping: &'static [ImportMapping] = Box::leak(Box::new(mapping));
+        let digest: &'static str = Box::leak(digest.into_boxed_str());
+        let requests = [
+            build("native-import-inspect", None, None),
+            build("native-import-preview", Some(mapping), None),
+            build("native-import-apply", Some(mapping), Some(digest)),
+        ];
+        for (request, read_only) in requests.iter().zip([true, true, false]) {
+            // Every request passes the SQL Server wire gate the driver run applies before the companion starts.
+            assert_eq!(request.validate_wire(), Ok(()), "{}", request.operation);
+            let value = serde_json::to_value(request).unwrap();
+            assert_eq!((&value["source"]["engine"], &value["source"]["read_only"]), (&json!("sqlserver"), &json!(read_only)));
+            assert_eq!((&value["native_import"]["format"], &value["native_import"]["environment"]), (&json!("csv"), &json!("staging")));
+            assert_eq!(value["object"], json!({"schema":"dbo","name":"items","kind":"table"}));
+        }
+
+        // Each change below leaves a request the SQL Server driver would refuse, so the app never sends it.
+        let refused = |change: &dyn Fn(&mut Request<'_>)| {
+            for operation in ["native-import-inspect", "native-import-preview", "native-import-apply"] {
+                let (mapping, digest) = match operation {
+                    "native-import-inspect" => (None, None),
+                    "native-import-preview" => (Some(mapping), None),
+                    _ => (Some(mapping), Some(digest)),
+                };
+                let mut request = build(operation, mapping, digest);
+                change(&mut request);
+                assert_eq!(request.validate_wire(), Err(ProbeError::Rejected), "{operation}");
+            }
+        };
+        refused(&|request| request.source.read_only = !request.source.read_only);
+        refused(&|request| request.source.ssh_bastion = Some("bastion"));
+        refused(&|request| request.source.client_identity_required = true);
+        refused(&|request| request.source.ca_certificate_pem = Some(" "));
+        refused(&|request| request.object = None);
+        refused(&|request| request.native_import = None);
+        refused(&|request| request.sql = Some("SELECT 1"));
+        let view: &'static RemoteRelation = Box::leak(Box::new(RemoteRelation { schema: "dbo".into(), name: "items".into(), kind: "view".into() }));
+        refused(&|request| request.object = Some(view));
+        let long: &'static RemoteRelation = Box::leak(Box::new(RemoteRelation { schema: "dbo".into(), name: "n".repeat(129), kind: "table".into() }));
+        refused(&|request| request.object = Some(long));
+        // A SQLite copy stays PostgreSQL's, even if a payload claimed one.
+        refused(&|request| request.native_import.as_mut().unwrap().format = "sqlite-jsonl");
+        let types: &'static BTreeMap<String, &'static str> = Box::leak(Box::new(BTreeMap::from([("id".to_owned(), "INTEGER")])));
+        refused(&|request| request.native_import.as_mut().unwrap().source_types = Some(types));
+        let long_target: &'static [ImportMapping] = Box::leak(Box::new([ImportMapping { source: "id".into(), target: "t".repeat(129) }]));
+        let mut preview = build("native-import-preview", Some(long_target), None);
+        assert_eq!(preview.validate_wire(), Err(ProbeError::Rejected));
+        // Only an inspection goes without a mapping, and only an apply carries a digest.
+        preview.native_import.as_mut().unwrap().mapping = None;
+        assert_eq!(preview.validate_wire(), Err(ProbeError::Rejected));
+        let mut inspect = build("native-import-inspect", None, None);
+        inspect.native_import.as_mut().unwrap().mapping = Some(mapping);
+        assert_eq!(inspect.validate_wire(), Err(ProbeError::Rejected));
+        let mut preview = build("native-import-preview", Some(mapping), None);
+        preview.native_import.as_mut().unwrap().digest = Some(digest);
+        assert_eq!(preview.validate_wire(), Err(ProbeError::Rejected));
+        let mut apply = build("native-import-apply", Some(mapping), Some(digest));
+        apply.native_import.as_mut().unwrap().digest = None;
+        assert_eq!(apply.validate_wire(), Err(ProbeError::Rejected));
+        // An import payload belongs to the import operations only.
+        let mut other = build("native-import-inspect", None, None);
+        other.operation = "objects";
+        other.object = None;
+        assert_eq!(other.validate_wire(), Err(ProbeError::Rejected));
+
+        let snapshot = database::SqlitePostgresSnapshot {
+            rows: 1,
+            columns: vec![database::SqlitePostgresColumn { name: "id".into(), declared_type: "INTEGER".into(), postgres_type: "BIGINT" }],
+            json_lines: "{\"id\":1}\n".into(),
+        };
+        let copy = SourceFile::from_sqlite_snapshot("source".into(), &snapshot).unwrap();
+        assert!(matches!(request("native-import-inspect", connection, &relation, &copy, None, None, &token), Err(ProbeError::Rejected)));
+
+        // JSON Lines passes the gate as CSV does.
+        let lines = directory.path().join("items.jsonl");
+        std::fs::write(&lines, "{\"id\":1,\"caption\":\"a\"}\n").unwrap();
+        let lines = SourceFile::capture(&lines, &token).unwrap();
+        for (operation, mapping, digest) in
+            [("native-import-inspect", None, None), ("native-import-preview", Some(mapping), None), ("native-import-apply", Some(mapping), Some(digest))]
+        {
+            let request = request(operation, connection, &relation, &lines, mapping, digest, &token).unwrap();
+            assert_eq!(request.native_import.as_ref().unwrap().format, "jsonl");
+            assert_eq!(request.validate_wire(), Ok(()), "{operation}");
+        }
     }
 
     #[test]

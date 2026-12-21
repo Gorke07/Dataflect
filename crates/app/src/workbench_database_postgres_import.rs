@@ -38,12 +38,24 @@ impl Target {
 
     fn from_session(session: &Session) -> Option<Self> {
         let (profile, relation) = Self::eligible(session)?;
-        let (profile, environment) = edit::write_profile(profile)?;
+        // SQL Server imports under the same exact policy rule as its other writes.
+        let (profile, environment) = edit::sql_write_profile(profile)?;
         Some(Self { owner: session.data_identity(), profile, environment, relation: relation.clone() })
     }
 
     fn connection<'a>(&'a self, password: &'a str) -> ImportConnection<'a> {
         ImportConnection { endpoint: &self.profile.endpoint, password, ca: self.profile.ca.as_deref(), environment: self.environment }
+    }
+
+    fn engine(&self) -> Engine {
+        self.profile.endpoint.engine
+    }
+
+    /// A SQL Server inspection and preview are gated in the app by the current machine policy, as its SQL write and
+    /// migration reviews are; the driver reads the policy again before it connects. The apply is gated by
+    /// `with_current_sql_write_profile`.
+    fn review_denied(&self) -> bool {
+        self.engine() == Engine::SqlServer && !profiles::Store::open_default().is_ok_and(|store| store.allows_sql_write(&self.profile))
     }
 
     fn relation_label(&self) -> String {
@@ -104,7 +116,7 @@ impl DatabasePage {
             .session
             .as_ref()
             .and_then(Target::eligible)
-            .is_some_and(|(profile, _)| self.postgres.policy.allows_for(&profile.endpoint, profile.environment))
+            .is_some_and(|(profile, _)| self.postgres.policy.allows_sql_write(&profile.endpoint, profile.environment))
     }
 
     pub(in crate::workbench::database_glue) fn can_start_postgres_import(&self, cx: &App) -> bool {
@@ -183,8 +195,11 @@ impl DatabasePage {
         let (id, token) = self.postgres.start_work(WorkKind::InspectingImport);
         let task = cx.background_spawn(async move {
             let (file, source_types) = capture(&token)?;
+            if inspected.review_denied() {
+                return Err(Notice::Failed(driver::ProbeError::PolicyDenied));
+            }
             let inspection = driver::inspect_import(inspected.connection(&password), &inspected.relation, &file, &token)
-                .map_err(|error| source_import_notice(&file, error))?;
+                .map_err(|error| source_import_notice(inspected.engine(), &file, error))?;
             Ok::<_, Notice>((file, inspection, source_types))
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -256,7 +271,12 @@ impl DatabasePage {
         let Some(session) = self.postgres.session.as_ref().filter(|session| flow.target.matches(session)) else { return };
         let (target, file, mapping, password) = (flow.target.clone(), flow.file.clone(), flow.selected_mapping(), session.password.clone());
         let (work, token) = self.postgres.start_work(WorkKind::ReviewingImport);
-        let task = cx.background_spawn(async move { driver::preview_import(target.connection(&password), &target.relation, &file, &mapping, &token) });
+        let task = cx.background_spawn(async move {
+            if target.review_denied() {
+                return Err(ImportError::Driver(driver::ProbeError::PolicyDenied));
+            }
+            driver::preview_import(target.connection(&password), &target.relation, &file, &mapping, &token)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |page, window, cx| {
@@ -270,7 +290,7 @@ impl DatabasePage {
                             flow.form.scroll = ScrollHandle::new();
                             window.focus(&flow.form.scroll_focus);
                         }
-                        Err(error) => page.postgres.notice = Some(source_import_notice(&flow.file, error)),
+                        Err(error) => page.postgres.notice = Some(source_import_notice(flow.target.engine(), &flow.file, error)),
                     }
                 }
                 cx.notify();
@@ -287,7 +307,7 @@ impl DatabasePage {
         }
         let Some(flow) = self.postgres.import.as_ref().filter(|flow| flow.id == id) else { return };
         let Phase::Reviewed(review) = &flow.phase else { return };
-        if !self.postgres.policy.allows_for(&flow.target.profile.endpoint, flow.target.profile.environment) {
+        if !self.postgres.policy.allows_sql_write(&flow.target.profile.endpoint, flow.target.profile.environment) {
             self.postgres.notice = Some(Notice::Failed(driver::ProbeError::PolicyDenied));
             cx.notify();
             return;
@@ -331,8 +351,9 @@ impl DatabasePage {
                 audit::Operation::Import,
                 &target.profile,
                 || {
-                    profiles::Store::open_default()
-                        .and_then(|store| store.with_current_profile(&target.profile, || driver::apply_import(target.connection(&password), &review, &token)))
+                    profiles::Store::open_default().and_then(|store| {
+                        store.with_current_sql_write_profile(&target.profile, || driver::apply_import(target.connection(&password), &review, &token))
+                    })
                 },
                 |result| match result {
                     Ok(_) => audit::Outcome::Applied,
@@ -380,15 +401,15 @@ impl DatabasePage {
                     }
                     Ok(Err(ImportApplyError::NotStarted(error))) => {
                         flow.phase = Phase::Reviewed(review);
-                        import_notice(error)
+                        import_notice(flow.target.engine(), error)
                     }
                     Ok(Err(ImportApplyError::Rejected(issue))) => {
                         flow.phase = Phase::Mapping;
-                        source_import_notice(&flow.file, ImportError::Issue(issue))
+                        source_import_notice(flow.target.engine(), &flow.file, ImportError::Issue(issue))
                     }
                     Ok(Err(ImportApplyError::OutcomeUnknown)) => {
                         flow.phase = Phase::Unknown;
-                        issue_notice(ImportIssue { code: ImportIssueCode::CommitUnconfirmed, row: None, field: None })
+                        issue_notice(flow.target.engine(), ImportIssue { code: ImportIssueCode::CommitUnconfirmed, row: None, field: None })
                     }
                     Err(error) => {
                         flow.phase = Phase::Reviewed(review);
@@ -408,7 +429,7 @@ fn capture_notice(error: CaptureError) -> Notice {
     if error == CaptureError::Cancelled { Notice::Failed(driver::ProbeError::Cancelled) } else { Notice::ImportIssue(error.label().to_owned()) }
 }
 
-fn source_import_notice(file: &SourceFile, error: ImportError) -> Notice {
+fn source_import_notice(engine: Engine, file: &SourceFile, error: ImportError) -> Notice {
     if file.is_sqlite_snapshot()
         && let ImportError::Issue(issue) = &error
     {
@@ -422,13 +443,13 @@ fn source_import_notice(file: &SourceFile, error: ImportError) -> Notice {
             _ => {}
         }
     }
-    import_notice(error)
+    import_notice(engine, error)
 }
 
-fn import_notice(error: ImportError) -> Notice {
+fn import_notice(engine: Engine, error: ImportError) -> Notice {
     match error {
         ImportError::Driver(error) => Notice::Failed(error),
-        ImportError::Issue(issue) => issue_notice(issue),
+        ImportError::Issue(issue) => issue_notice(engine, issue),
         ImportError::SnapshotColumnType { name, expected, actual } => Notice::ImportIssue(tf(
             "Column {} requires {} in PostgreSQL. The destination type is {}.",
             &[&display_text(&name), &expected, &display_text(&actual)],
@@ -436,8 +457,12 @@ fn import_notice(error: ImportError) -> Notice {
     }
 }
 
-fn issue_notice(issue: ImportIssue) -> Notice {
+fn issue_notice(engine: Engine, issue: ImportIssue) -> Notice {
     let label = match issue.code {
+        // SQL Server refuses a table its write proof rejects as unavailable, so name what that proof requires.
+        ImportIssueCode::TargetUnavailable if engine == Engine::SqlServer => t(
+            "SQL Server cannot import into this table now. Check that the login may insert into it and the table is not locked, and that it has a primary key, no triggers or foreign keys, and a NULL, default or generated value for every column the file does not fill.",
+        ),
         ImportIssueCode::InvalidRequest => t("The import request is invalid. Choose the file and destination again."),
         ImportIssueCode::InvalidDocument => t("The import file could not be parsed. Check its headers and row format."),
         ImportIssueCode::InvalidMapping => t("Check the source and destination column mapping."),

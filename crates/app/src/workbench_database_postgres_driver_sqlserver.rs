@@ -11,6 +11,9 @@ const SQL_WRITE_REVIEW: &str = "native-sql-write-review";
 const SQL_WRITE_APPLY: &str = "native-sql-write-apply";
 const MIGRATION_REVIEW: &str = "native-migration-review";
 const MIGRATION_APPLY: &str = "native-migration-apply";
+const IMPORT_INSPECT: &str = "native-import-inspect";
+const IMPORT_PREVIEW: &str = "native-import-preview";
+const IMPORT_APPLY: &str = "native-import-apply";
 const EDIT_RESPONSE_BYTES: u64 = 4096;
 const EDIT_BATCH_REVIEW_BYTES: u64 = 32 * 1024;
 const EDIT_TIMEOUT: Duration = Duration::from_secs(32);
@@ -51,8 +54,10 @@ impl Request<'_> {
         let source = &self.source;
         let migration = matches!(self.operation, MIGRATION_REVIEW | MIGRATION_APPLY);
         let sql_write = matches!(self.operation, SQL_WRITE_REVIEW | SQL_WRITE_APPLY);
-        // Only a row edit, SQL write or migration apply writes, and only those connect without the read-only flag.
-        if source.read_only == matches!(self.operation, EDIT_APPLY | SQL_WRITE_APPLY | MIGRATION_APPLY)
+        let import = matches!(self.operation, IMPORT_INSPECT | IMPORT_PREVIEW | IMPORT_APPLY);
+        // Only a row edit, SQL write, migration or import apply writes, and only those connect without the read-only
+        // flag.
+        if source.read_only == matches!(self.operation, EDIT_APPLY | SQL_WRITE_APPLY | MIGRATION_APPLY | IMPORT_APPLY)
             || !direct_source(source)
             || self.sql_cursor.is_some()
             || self.sql_span.is_some()
@@ -62,7 +67,7 @@ impl Request<'_> {
             || self.native_review.is_some()
             || self.write_environment.is_some()
             || self.schema_name.is_some() != (self.operation == SNAPSHOT)
-            || self.native_import.is_some()
+            || self.native_import.is_some() != import
             || self.native_data_transfer.is_some()
             || self.native_data_scan.is_some()
             || self.native_data_probe.is_some()
@@ -119,6 +124,13 @@ impl Request<'_> {
                     && (self.operation == SQL_WRITE_APPLY || self.object.is_none())
                     && self.browse.is_none()
                     && sql
+                    && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
+            }
+            // An import names the table it fills; the driver proves the table and every mapped column itself.
+            IMPORT_INSPECT | IMPORT_PREVIEW | IMPORT_APPLY => {
+                self.object.is_some_and(|object| object.kind == "table" && relation(object))
+                    && self.browse.is_none()
+                    && self.native_import.as_ref().is_some_and(|payload| payload.valid_for_sqlserver(self.operation))
                     && source.ca_certificate_pem.is_none_or(|ca| !ca.trim().is_empty() && ca.len() <= MAX_CA_BYTES)
             }
             "native-export-csv" | "native-export-jsonl" if self.sql.is_some() => self.object.is_none() && self.browse.is_none() && sql,

@@ -3661,6 +3661,7 @@ SQL DEFAULT
 SQL INSERT statements	
 SQL NULL	
 SQL NULL for {}	
+SQL Server cannot import into this table now. Check that the login may insert into it and the table is not locked, and that it has a primary key, no triggers or foreign keys, and a NULL, default or generated value for every column the file does not fill.	
 SQL actions…	
 SQL changed. Run it again to review its parameters.	
 SQL completion is using a partial catalog.	

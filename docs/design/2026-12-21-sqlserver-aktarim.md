@@ -18,6 +18,8 @@ Sürücü tarafındaki karşılığı yaklaşık 5.500 satır, uygulama tarafın
 
    Yazma izni yalnız yönetilen makine politikasının tam kuralıyla veriliyor (`policy::sqlserver_row_write`). Politika bağlanmadan önce, ilk yazmadan önce ve commit'ten önce okunuyor. Uygulama `SET XACT_ABORT ON` ile serializable bir transaction açıyor ve tabloyu `TABLOCKX,HOLDLOCK` ile kilitliyor. Her `INSERT` tam bir satır eklemeli.
 2. **Uygulamada içe aktarma.** Uygulamanın SQL Server istek kapısı (`validate_wire`) içe aktarma isteklerini kabul etmeli. İstek kurucusu, politika (`allows_sql_write`) ve arayüz kapıları SQL Server'ı tanımalı.
+   Sürücüde bitti (`4ed1b31`). Uygulamada da bitti: kapı yalnız `csv`/`jsonl` belgelerini, salt okunur inceleme ve önizlemeyi, yazılabilir uygulamayı ve doğrudan bağlantıyı kabul ediyor. Politika için SQL Server'a özgü kapılar kullanılıyor. Testler gerçek istekleri kapıdan geçiriyor; kapı düzeltmesi geri alınınca testler başarısız oluyor. Uçtan uca arayüz testi sahte sürücüyle çalışıyor; gerçek bir SQL Server'a karşı arayüz akışı denenmedi.
+
 3. **SQL Server veri anlık görüntüsü** (`native-data-snapshot`): hücre özetleri, satır sürümleri ve düzen özeti. Salt okunur. Veri karşılaştırmasının temeli bu.
 4. **Tarama, yoklama ve SQL Server'dan SQL Server'a veri aktarımı.** Bu aşamada uygulamanın aktarım günlüğü de SQL Server'ı tanımalı, çünkü `recovery_engine()` bugün SQL Server için `None` döndürüyor.
 
