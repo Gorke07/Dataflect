@@ -398,7 +398,7 @@ impl PostgresPreview {
     }
 
     pub(super) fn schema_diagram_owner(&self) -> Option<gpui::EntityId> {
-        self.session.as_ref().filter(|session| session.endpoint.engine.supports_full_workspace()).map(workspace::Session::connection_id)
+        self.session.as_ref().filter(|session| driver::supports_schema_snapshot(session.endpoint.engine)).map(workspace::Session::connection_id)
     }
 
     fn diagram_table(&self, schema: &str, name: &str) -> Option<&driver::RemoteRelation> {
@@ -417,7 +417,7 @@ impl PostgresPreview {
         use super::schema_diagram::{DiagramTable, SchemaGraph};
         use super::schema_view::relationships::{Edge, Node};
 
-        let session = self.session.as_ref().filter(|session| session.endpoint.engine.supports_full_workspace())?;
+        let session = self.session.as_ref().filter(|session| driver::supports_schema_snapshot(session.endpoint.engine))?;
         let endpoint = session.endpoint.clone();
         let password = session.password.clone();
         let ca = session.ca.clone();
@@ -427,7 +427,11 @@ impl PostgresPreview {
             .as_ref()
             .map(|relation| relation.schema.clone())
             .or_else(|| session.catalog.relations.first().map(|relation| relation.schema.clone()))
-            .unwrap_or_else(|| if endpoint.engine == Engine::Mysql { endpoint.database.clone() } else { "public".into() });
+            .unwrap_or_else(|| match endpoint.engine {
+                Engine::Mysql => endpoint.database.clone(),
+                Engine::SqlServer => "dbo".into(),
+                Engine::Postgres => "public".into(),
+            });
         Some(cx.background_spawn(async move {
             let snapshot =
                 driver::schema_snapshot(endpoint, password, ca.as_deref(), &schema, &cancellation).map_err(|error| Notice::Failed(error).label().to_owned())?;

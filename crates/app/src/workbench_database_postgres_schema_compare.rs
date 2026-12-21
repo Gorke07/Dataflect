@@ -204,7 +204,7 @@ impl DatabasePage {
                 .postgres
                 .session
                 .as_ref()
-                .is_some_and(|session| session.endpoint.engine.supports_full_workspace() && !session.endpoint.client_identity_required())
+                .is_some_and(|session| driver::supports_schema_snapshot(session.endpoint.engine) && !session.endpoint.client_identity_required())
             && self.postgres.has_diagram_table(schema, table)
     }
 
@@ -251,7 +251,7 @@ impl DatabasePage {
 
     fn compare_session(&self, owner: EntityId, cx: &App) -> Option<&Session> {
         self.postgres.session.as_ref().filter(|session| {
-            session.endpoint.engine.supports_full_workspace()
+            driver::supports_schema_snapshot(session.endpoint.engine)
                 && session.connection_id() == owner
                 && cx.global::<Settings>().database_enabled
                 && !self.choosing_file
@@ -956,7 +956,13 @@ fn render_migration_preview(prepared: Option<&PreparedMigration>, p: &Palette) -
     let database_behavior = match preview.engine {
         Engine::Postgres => t("The PostgreSQL script wraps all planned changes in one transaction."),
         Engine::Mysql => t("Each statement can commit independently in MySQL and MariaDB."),
-        Engine::SqlServer => return panel,
+        Engine::SqlServer => {
+            return panel.child(report_note(
+                "postgres-migration-unavailable",
+                t("Migrations are not available for SQL Server yet. The comparison shows every difference.").into(),
+                p,
+            ));
+        }
     };
     panel
         .child(report_note("postgres-migration-direction", t("Review the changes before running this SQL on the target connection.").into(), p))

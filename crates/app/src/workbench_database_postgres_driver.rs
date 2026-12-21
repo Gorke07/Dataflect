@@ -39,7 +39,7 @@ pub(super) use structure::{RelationStructure, StructureText, Timescale, structur
 
 #[path = "workbench_database_postgres_driver_schema.rs"]
 pub(super) mod schema;
-pub(super) use schema::{SchemaSnapshot, schema_names, schema_snapshot};
+pub(super) use schema::{SchemaSnapshot, schema_names, schema_snapshot, supports_schema_snapshot};
 #[path = "workbench_database_postgres_driver_relationships.rs"]
 mod relationships;
 pub(super) use relationships::relationships;

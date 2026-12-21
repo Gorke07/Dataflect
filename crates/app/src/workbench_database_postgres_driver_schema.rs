@@ -173,6 +173,11 @@ pub(in super::super) fn schema_names(
     }
 }
 
+/// Engines whose driver takes a schema snapshot: every full workspace, and SQL Server, read-only.
+pub(in super::super) fn supports_schema_snapshot(engine: Engine) -> bool {
+    engine.supports_full_workspace() || engine == Engine::SqlServer
+}
+
 pub(in super::super) fn schema_snapshot(
     endpoint: Endpoint,
     password: String,
@@ -180,7 +185,7 @@ pub(in super::super) fn schema_snapshot(
     schema: &str,
     cancellation: &QueryCancellation,
 ) -> Result<SchemaSnapshot, ProbeError> {
-    if !endpoint.engine.supports_full_workspace() || !valid_identifier(schema) {
+    if !supports_schema_snapshot(endpoint.engine) || !valid_identifier(schema) {
         return Err(ProbeError::Rejected);
     }
     let mut request = Request::new("native-schema-snapshot", &endpoint, &password, ca, None);
@@ -202,7 +207,7 @@ impl SchemaSnapshot {
     }
 
     fn valid_for(&self, engine: Engine, schema: &str) -> bool {
-        if !engine.supports_full_workspace()
+        if !supports_schema_snapshot(engine)
             || self.engine != engine
             || self.schema_name != schema
             || !valid_names(&self.namespaces)
@@ -614,6 +619,18 @@ mod tests {
         let mut invalid = value;
         invalid["tables"][0]["foreign_keys"][0]["columns"][0]["from"] = json!("Missing");
         assert!(!parse(invalid).valid_for(Engine::Postgres, "App.Schema"));
+    }
+
+    #[test]
+    fn sql_server_snapshots_are_accepted_for_their_engine_only() {
+        let mut value = snapshot();
+        value["engine"] = json!("sqlserver");
+        value["tables"][0]["columns"][0]["options"] = json!(r#"["IDENTITY(1,1)","","SQL_Latin1_General_CP1_CI_AS"]"#);
+        let snapshot = serde_json::from_value::<SchemaSnapshot>(value).unwrap();
+        assert!(supports_schema_snapshot(Engine::SqlServer));
+        assert!(snapshot.valid_for(Engine::SqlServer, "App.Schema"));
+        assert!(!snapshot.valid_for(Engine::Postgres, "App.Schema"));
+        assert!(!snapshot.valid_for(Engine::Mysql, "App.Schema"));
     }
 
     #[test]

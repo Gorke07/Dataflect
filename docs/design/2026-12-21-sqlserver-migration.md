@@ -35,6 +35,17 @@ SQL Server kataloğu tutarlı bir anlık görüntüyle okunamıyor. Bu yüzden n
 
 Oturumun göremediği bir tanım boş bir facet olarak yazılıyor ve tablosuna sınırlama ekleniyor: tetikleyicide `triggers`, öteki tanımlarda `definitions`. Anlık görüntü yalnız oturumun veritabanında `VIEW DEFINITION` izni ve her ilişkide `SELECT` izni varsa tam sayılıyor (`scope_complete`).
 
+## Uygulamada şema görüntüsü ve karşılaştırma (2. aşama)
+
+Uygulama artık SQL Server bağlantısında şema anlık görüntüsü istiyor (`supports_schema_snapshot`). Böylece iki şey açılıyor:
+
+- Şema diyagramı. Varsayılan şema `dbo`.
+- Diyagramdaki bir tabloyu başka bir bağlantıyla karşılaştırma.
+
+Karşılaştırma bütün farkları gösteriyor. Migration önizlemesi ise SQL Server için "henüz yok" notunu gösteriyor. Önizleme her değişikliği elle yapılacak iş (`OtherChanges`) olarak sınıflandırıyor, hiçbir SQL üretmiyor.
+
+Arayüz akışı, yani diyagramın açılıp karşılaştırmanın çalışması, testle denenmedi. Test edilenler, SQL Server anlık görüntüsünün yalnız kendi motoru için kabul edilmesi ve uygulamanın bütün testleri.
+
 ## TDS okuyucusunda düzeltme
 
 Parametreli her sorgu `sp_executesql` içinde çalışıyor. Bu sorgunun hataları, çağrıyı bitiren DONEPROC'tan önce geliyordu ve okuyucu onları atıyordu, yani hatalı bir sorgu boş sonuç gibi görünüyordu. Bu açık, anlık görüntü sorgusundaki bir collation çakışmasıyla ortaya çıktı.
