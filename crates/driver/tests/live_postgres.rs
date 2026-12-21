@@ -1434,6 +1434,38 @@ fn ssh_jump_chains_reach_the_database() {
     bastion.assert_no_clients(quick, "the end");
 }
 
+/// In-app host key approval (stage 2): unknown and changed keys on any hop are told apart from every other failure,
+/// and a key written to the app's own file lets the same routes reach the database. See
+/// [`common::check_host_key_approval`].
+#[test]
+fn ssh_host_keys_can_be_approved_in_the_app() {
+    common::check_report_mode();
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(bastion) = Bastion::start_without_penalties() else { return };
+    let run = |operation: &str, route: serde_json::Value, fields: serde_json::Value, env: &[(&str, &str)]| {
+        let mut request = serde_json::json!({"operation": operation, "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+            "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        }});
+        for (key, value) in fields.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        for (key, value) in route.as_object().unwrap() {
+            request["source"][key] = value.clone();
+        }
+        common::run_timed(&common::rust_driver(), &["--native-protocol=32", operation], request.to_string().as_bytes(), true, None, env).0
+    };
+    let object = serde_json::json!({"schema": "public", "name": "items", "kind": "table"});
+    let probes = [
+        ("query", serde_json::json!({"sql": "SELECT 1"})),
+        ("native-schema-names", serde_json::json!({})),
+        ("native-query-script", serde_json::json!({"sql": "SELECT 1", "sql_script": [{"start": 0, "end": 8}]})),
+        ("native-data-snapshot", serde_json::json!({"object": object})),
+        ("native-export-csv", serde_json::json!({"sql": "SELECT 1"})),
+    ];
+    common::check_host_key_approval(&bastion, &run, "profile_verified", &probes);
+}
+
 #[test]
 fn sigterm_cancels_a_query_through_a_bastion_as_in_go() {
     let _replies = common::replies();

@@ -1592,6 +1592,33 @@ fn mysql_ssh_jump_chains_reach_the_database() {
     }
 }
 
+/// In-app host key approval (stage 2) through MySQL: see [`common::check_host_key_approval`].
+#[test]
+fn mysql_ssh_host_keys_can_be_approved_in_the_app() {
+    let Some(server) = Server::start(Flavor::MySql) else { return };
+    let Some(bastion) = Bastion::start_without_penalties() else { return };
+    let run = |operation: &str, route: serde_json::Value, fields: serde_json::Value, env: &[(&str, &str)]| {
+        let mut request = serde_json::json!({"operation": operation});
+        request["source"] = server.source();
+        for (key, value) in fields.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        for (key, value) in route.as_object().unwrap() {
+            request["source"][key] = value.clone();
+        }
+        common::run_timed(&common::rust_driver(), &["--native-protocol=32", operation], request.to_string().as_bytes(), true, None, env).0
+    };
+    let object = serde_json::json!({"schema": "app", "name": "items", "kind": "table"});
+    let probes = [
+        ("query", serde_json::json!({"sql": "SELECT 1"})),
+        ("native-schema-names", serde_json::json!({})),
+        ("native-query-script", serde_json::json!({"sql": "SELECT 1", "sql_script": [{"start": 0, "end": 8}]})),
+        ("native-data-snapshot", serde_json::json!({"object": object})),
+        ("native-export-csv", serde_json::json!({"sql": "SELECT 1"})),
+    ];
+    common::check_host_key_approval(&bastion, &run, "profile_verified", &probes);
+}
+
 /// SIGTERM through a bastion: the same reply as Go, about as soon, and no OpenSSH process left behind.
 #[test]
 fn sigterm_cancels_a_mysql_query_through_a_bastion_as_in_go() {

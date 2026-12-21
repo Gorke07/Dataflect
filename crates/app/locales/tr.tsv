@@ -5053,6 +5053,13 @@ Choose an SSH bastion	Bir SSH geçidi seç
 Connect directly	Doğrudan bağlan
 Connection security	Bağlantı güvenliği
 Could not open the SSH connection. Check the bastion address, trusted host key and authentication.	SSH bağlantısı açılamadı. Geçit adresini, güvenilen sunucu anahtarını ve kimlik doğrulamayı kontrol edin.
+Trust and connect	Güven ve bağlan
+Unknown SSH host key	Bilinmeyen SSH sunucu anahtarı
+{} (hop {}) at {} presented a host key that is not on file. {} key fingerprint: {}. Compare it with the fingerprint from the server's administrator, through a channel you trust, before you trust it. Dataflect saves trusted keys in its own file and never changes ~/.ssh/known_hosts.	{} ({}. atlama), {} adresinde kayıtlı olmayan bir sunucu anahtarı sundu. {} anahtar parmak izi: {}. Güvenmeden önce bunu, sunucunun yöneticisinden güvendiğiniz bir kanalla aldığınız parmak iziyle karşılaştırın. Dataflect güvenilen anahtarları kendi dosyasına kaydeder ve ~/.ssh/known_hosts dosyasını asla değiştirmez.
+The SSH host key of {} ({}) is not trusted yet. Connect again to compare its fingerprint and trust it.	{} ({}) SSH sunucu anahtarına henüz güvenilmiyor. Parmak izini karşılaştırıp güvenmek için yeniden bağlanın.
+{} {} in {}	{} {} ({})
+The SSH host key of {} (hop {}) at {} has changed. Presented: {} {}. On file: {}. This can mean someone is intercepting the connection. Dataflect will not replace the key; if the change is expected, remove the old key from that file yourself and connect again.	{} ({}. atlama), {} adresindeki SSH sunucu anahtarı değişti. Sunulan: {} {}. Kayıtlı: {}. Bu, birinin bağlantının arasına girdiği anlamına gelebilir. Dataflect anahtarı değiştirmez; değişiklik bekleniyorsa eski anahtarı o dosyadan kendiniz silin ve yeniden bağlanın.
+Could not save the trusted SSH host key. Nothing was trusted.	Güvenilen SSH sunucu anahtarı kaydedilemedi. Hiçbir anahtara güvenilmedi.
 Database connection security	Veritabanı bağlantı güvenliği
 Direct connection	Doğrudan bağlantı
 Enter an SSH alias beginning with a letter or digit. Use letters, digits, dots, hyphens or underscores.	Harf veya rakamla başlayan bir SSH takma adı girin. Harf, rakam, nokta, kısa çizgi veya alt çizgi kullanın.

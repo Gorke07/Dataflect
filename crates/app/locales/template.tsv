@@ -984,6 +984,13 @@ Could not look for tests: {}
 Could not minify: {}	
 Could not open the Antigravity account: {}	
 Could not open the SSH connection. Check the bastion address, trusted host key and authentication.	
+Trust and connect	
+Unknown SSH host key	
+{} (hop {}) at {} presented a host key that is not on file. {} key fingerprint: {}. Compare it with the fingerprint from the server's administrator, through a channel you trust, before you trust it. Dataflect saves trusted keys in its own file and never changes ~/.ssh/known_hosts.	
+The SSH host key of {} ({}) is not trusted yet. Connect again to compare its fingerprint and trust it.	
+{} {} in {}	
+The SSH host key of {} (hop {}) at {} has changed. Presented: {} {}. On file: {}. This can mean someone is intercepting the connection. Dataflect will not replace the key; if the change is expected, remove the old key from that file yourself and connect again.	
+Could not save the trusted SSH host key. Nothing was trusted.	
 Could not open the debug session: {}	
 Could not open the state database {0}: {1}. Tabs, recent folders and backups will not be remembered this session.	
 Could not open the {0} project: {1}	

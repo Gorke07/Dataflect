@@ -53,6 +53,7 @@ mod sqlserver_schema;
 mod sqlserver_select;
 mod sqlserver_sql_write;
 mod ssh;
+mod ssh_host_key;
 mod structure;
 mod tds;
 mod timescale;
@@ -89,6 +90,10 @@ fn native_protocol_banner() -> String {
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let first = args.first().and_then(|arg| arg.to_str());
+    // OpenSSH runs this mode as `KnownHostsCommand` on every hop: it records the presented key and prints nothing.
+    if first == Some(ssh_host_key::REPORT_ARGUMENT) {
+        return ssh_host_key::report(&args);
+    }
     if first.is_some_and(|first| first.starts_with(CAPABILITIES_ARGUMENT)) {
         return capabilities(&args);
     }

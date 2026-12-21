@@ -405,7 +405,7 @@ impl Conn {
         let state = forward.state();
         Self::login(Box::new(forward), source, settings, timeout)
             .await
-            .map_err(|error| if state.failed_before_database() { Error::Ssh(crate::ssh::SshIssue::ConnectionFailed) } else { error })
+            .map_err(|error| if state.failed_before_database() { Error::Ssh(state.failure()) } else { error })
     }
 
     /// The handshake, TLS, the login and the session settings over a connected stream.

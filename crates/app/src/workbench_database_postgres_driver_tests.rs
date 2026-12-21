@@ -172,6 +172,40 @@ fn ssh_bastion_failures_expose_only_stable_transport_codes() {
     }
 }
 
+/// The two host key issues arrive with their host key and nothing else, consistently: an unknown key with the key
+/// to store, a changed one with the keys on file and never a key to store. Any other shape is an invalid reply.
+#[test]
+fn ssh_host_key_issues_carry_a_checked_host_key() {
+    use super::super::ssh_host_keys::HostKeyIssue;
+    let parse = |response: &str| parse_response::<Verification>(response.as_bytes(), PROBE_RESPONSE_BYTES).map(|receipt| receipt.profile_verified);
+    let key = "AAAAC3NzaC1lZDI1NTE5AAAAIO4OcnAqun4qx3msCUJ1pjByGeslO4ijo9ZnDon13rEm";
+    let fingerprint = "SHA256:OGOam+TDw2mki3BeKFQa1sHrBxCUAbtHOLXfdS6TMts";
+    let base = format!(
+        r#""hop":0,"alias":"edge","known_hosts_name":"[127.0.0.1]:2222","host":"127.0.0.1","port":2222,"key_type":"ssh-ed25519","fingerprint":"{fingerprint}""#
+    );
+    let known = r#""known":[{"key_type":"ssh-ed25519","fingerprint":"SHA256:+ywXa3oBY84WrohjUzAU1JR9QuZ6Jv8hFO8FaKQosuk","file":"/home/me/.ssh/known_hosts"}]"#;
+    let reply =
+        |code: &str, host_key: &str| format!(r#"{{"ssh_issue":{{"code":"{code}","host_key":{{{host_key}}}}},"error":"An SSH host key is not trusted yet."}}"#);
+    let unknown = parse(&reply("host_key_unknown", &format!(r#"{base},"key":"{key}""#)));
+    assert!(matches!(unknown, Err(ProbeError::SshHostKey(HostKeyIssue::Unknown(_)))), "{unknown:?}");
+    let changed = parse(&reply("host_key_changed", &format!("{base},{known}")));
+    assert!(matches!(changed, Err(ProbeError::SshHostKey(HostKeyIssue::Changed(_)))), "{changed:?}");
+    for invalid in [
+        reply("host_key_unknown", &base),
+        reply("host_key_unknown", &format!("{base},{known}")),
+        reply("host_key_unknown", &format!(r#"{base},"key":"{key}",{known}"#)),
+        reply("host_key_changed", &format!(r#"{base},"key":"{key}""#)),
+        reply("host_key_changed", &format!(r#"{base},"key":"{key}",{known}"#)),
+        reply("host_key_unknown", &format!(r#"{base},"key":"{key}","extra":1"#)),
+        reply("connection_failed", &format!(r#"{base},"key":"{key}""#)),
+        reply("host_key_unknown", &format!(r#"{},"key":"{key}""#, base.replace(fingerprint, "SHA256:+ywXa3oBY84WrohjUzAU1JR9QuZ6Jv8hFO8FaKQosuk"))),
+        r#"{"ssh_issue":{"code":"host_key_unknown"}}"#.to_owned(),
+        r#"{"ssh_issue":{"code":"host_key_changed"}}"#.to_owned(),
+    ] {
+        assert_eq!(parse(&invalid), Err(ProbeError::InvalidResponse), "{invalid}");
+    }
+}
+
 #[test]
 fn accepts_only_a_bounded_verification_receipt_and_discards_server_errors() {
     let parse = |bytes: &[u8]| parse_response::<Verification>(bytes, PROBE_RESPONSE_BYTES).map(|value| value.profile_verified);

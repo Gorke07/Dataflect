@@ -244,7 +244,7 @@ async fn connect(source: &Source, budget: Duration) -> Result<Session, Issue> {
             let (client, connection) = connected.map_err(|error| {
                 // A forwarding that ended before the database answered: the bastion refused the host key, the login
                 // or the forwarding (`sshDatabaseConnector.Connect`).
-                if state.failed_before_database() { Issue::Ssh(ssh::SshIssue::ConnectionFailed) } else { issue(&error, Phase::Connect) }
+                if state.failed_before_database() { Issue::Ssh(state.failure()) } else { issue(&error, Phase::Connect) }
             })?;
             (
                 client,

@@ -6,6 +6,7 @@ impl Notice {
     pub(super) fn label(&self) -> &str {
         match self {
             Self::InvalidAddress => t("Enter a database address in the form user@host:port database."),
+            Self::HostKeyTrustFailed => t("Could not save the trusted SSH host key. Nothing was trusted."),
             Self::ConnectionTestPassed => t("Connection test passed."),
             Self::InvalidSessionTimeZone => t("Enter a UTC offset from -13:59 to +14:00, such as +00:00."),
             Self::InvalidCertificate => t("Choose a PEM certificate file no larger than 32 KiB."),
@@ -89,6 +90,7 @@ impl Notice {
                         t("Could not open the SSH connection. Check the bastion address, trusted host key and authentication.")
                     }
                 },
+                driver::ProbeError::SshHostKey(issue) => issue.label(),
                 driver::ProbeError::InvalidResponse | driver::ProbeError::DriverFailed => t("The database driver could not complete the request."),
             },
         }

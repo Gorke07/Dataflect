@@ -46,6 +46,11 @@ pub enum SshIssue {
     TlsRequired,
     ClientUnavailable,
     ConnectionFailed,
+    /// A hop presented a key that no known_hosts file the client reads has for that host, which the app may ask the
+    /// user to approve. Reported only when the app asked for host key approval.
+    HostKeyUnknown(&'static crate::ssh_host_key::HostKey),
+    /// A hop presented a key while the client's files hold other keys for that host. Never approvable in the app.
+    HostKeyChanged(&'static crate::ssh_host_key::HostKey),
 }
 
 impl SshIssue {
@@ -55,6 +60,8 @@ impl SshIssue {
             Self::TlsRequired => "tls_required",
             Self::ClientUnavailable => "client_unavailable",
             Self::ConnectionFailed => "connection_failed",
+            Self::HostKeyUnknown(_) => "host_key_unknown",
+            Self::HostKeyChanged(_) => "host_key_changed",
         }
     }
 
@@ -65,6 +72,15 @@ impl SshIssue {
             Self::TlsRequired => "An SSH bastion requires verified database TLS.",
             Self::ClientUnavailable => "The system OpenSSH client or selected configuration is unavailable.",
             Self::ConnectionFailed => "The SSH bastion could not connect to the database endpoint.",
+            Self::HostKeyUnknown(_) => "An SSH host key is not trusted yet.",
+            Self::HostKeyChanged(_) => "An SSH host key differs from the one on file.",
+        }
+    }
+
+    fn host_key(self) -> Option<&'static crate::ssh_host_key::HostKey> {
+        match self {
+            Self::HostKeyUnknown(key) | Self::HostKeyChanged(key) => Some(key),
+            _ => None,
         }
     }
 }
@@ -72,8 +88,12 @@ impl SshIssue {
 impl Serialize for SshIssue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut issue = serializer.serialize_struct("sshIssue", 1)?;
+        let host_key = self.host_key();
+        let mut issue = serializer.serialize_struct("sshIssue", 1 + usize::from(host_key.is_some()))?;
         issue.serialize_field("code", self.code())?;
+        if let Some(host_key) = host_key {
+            issue.serialize_field("host_key", host_key)?;
+        }
         issue.end()
     }
 }
@@ -100,7 +120,7 @@ const OPTIONS: [&str; 25] = [
     "PreferredAuthentications=publickey",
     "StrictHostKeyChecking=yes",
     "VerifyHostKeyDNS=no",
-    "KnownHostsCommand=none",
+    NO_KNOWN_HOSTS_COMMAND,
     "UpdateHostKeys=no",
     "ControlMaster=no",
     "ControlPath=none",
@@ -122,6 +142,8 @@ const OPTIONS: [&str; 25] = [
     "ChannelTimeout=direct-tcpip=120s",
 ];
 const NO_PROXY_COMMAND: &str = "ProxyCommand=none";
+/// Replaced, on every hop, by the report command when the app asked for host key approval.
+const NO_KNOWN_HOSTS_COMMAND: &str = "KnownHostsCommand=none";
 
 /// The variables that carry a jump chain's inner proxy commands: `DATAFLECT_SSH_PROXY_1` reaches the first jump
 /// host's next hop, and so on.
@@ -141,6 +163,8 @@ pub struct Bastion {
     alias: String,
     jumps: Vec<String>,
     endpoint: String,
+    /// Host key approval, when the app named its own known_hosts file.
+    capture: Option<Arc<crate::ssh_host_key::Capture>>,
 }
 
 impl Bastion {
@@ -180,16 +204,36 @@ impl Bastion {
         }
         // `net.JoinHostPort`: an IPv6 address in brackets.
         let endpoint = if source.host.contains(':') { format!("[{}]:{}", source.host, source.port) } else { format!("{}:{}", source.host, source.port) };
-        Ok(Some(Self { executable, environment, config, alias: alias.to_owned(), jumps: jumps.clone(), endpoint }))
+        let capture = crate::ssh_host_key::Capture::configure(&executable)?;
+        Ok(Some(Self { executable, environment, config, alias: alias.to_owned(), jumps: jumps.clone(), endpoint, capture }))
     }
 
     /// The OpenSSH arguments (`sshBastion.arguments`). Without jump hosts they are the Go driver's exactly.
+    #[cfg(test)]
     fn arguments(&self) -> Vec<String> {
-        let proxy = self.proxy_commands().pop().map_or_else(|| NO_PROXY_COMMAND.to_owned(), |command| format!("ProxyCommand={command}"));
+        self.arguments_with(None)
+    }
+
+    /// The arguments with a host key capture's options for the bastion: its report command in place of
+    /// `KnownHostsCommand=none`, and its known_hosts files right after it. Without a plan, stage 1's exactly.
+    fn arguments_with(&self, plan: Option<&crate::ssh_host_key::Plan>) -> Vec<String> {
+        let proxy = self.proxy_commands_with(plan).pop().map_or_else(|| NO_PROXY_COMMAND.to_owned(), |command| format!("ProxyCommand={command}"));
+        let hop = plan.and_then(|plan| plan.hops.get(self.jumps.len()));
         let mut args = Vec::new();
         for option in OPTIONS {
             args.push("-o".to_owned());
-            args.push(if option == NO_PROXY_COMMAND { proxy.clone() } else { option.to_owned() });
+            args.push(match option {
+                NO_PROXY_COMMAND => proxy.clone(),
+                NO_KNOWN_HOSTS_COMMAND => {
+                    hop.and_then(|hop| hop.known_hosts_command.as_ref()).map_or_else(|| option.to_owned(), |command| format!("KnownHostsCommand={command}"))
+                }
+                _ => option.to_owned(),
+            });
+            if option == NO_KNOWN_HOSTS_COMMAND
+                && let Some(files) = hop.and_then(|hop| hop.user_known_hosts_files.as_ref())
+            {
+                args.extend(["-o".to_owned(), format!("UserKnownHostsFile={files}")]);
+            }
         }
         if let Some(config) = &self.config {
             args.push("-F".to_owned());
@@ -210,17 +254,36 @@ impl Bastion {
     /// quotes"). Instead the configuration path and each deeper command travel in environment variables, which the
     /// shell expands as one word inside double quotes and OpenSSH never expands. The only `%` tokens are each
     /// level's own `%h` and `%p`; everything else is plain words (aliases, fixed options, the client's path).
+    #[cfg(test)]
     fn proxy_commands(&self) -> Vec<String> {
+        self.proxy_commands_with(None)
+    }
+
+    /// The proxy commands with a host key capture's options for each jump host. Their values hold spaces, quotes and
+    /// `%` tokens that the outer client must not expand as its own `ProxyCommand` tokens, so they travel in
+    /// environment variables too, one per hop.
+    fn proxy_commands_with(&self, plan: Option<&crate::ssh_host_key::Plan>) -> Vec<String> {
+        use crate::ssh_host_key::{COMMAND_ENV, FILES_ENV};
         let executable = self.executable.to_string_lossy();
         self.jumps
             .iter()
             .enumerate()
             .map(|(index, jump)| {
                 let proxy = if index == 0 { NO_PROXY_COMMAND.to_owned() } else { format!("\"ProxyCommand=${PROXY_ENV}{index}\"") };
+                let hop = plan.and_then(|plan| plan.hops.get(index));
                 let mut words = vec![executable.to_string()];
                 for option in OPTIONS {
                     words.push("-o".to_owned());
-                    words.push(if option == NO_PROXY_COMMAND { proxy.clone() } else { option.to_owned() });
+                    words.push(match option {
+                        NO_PROXY_COMMAND => proxy.clone(),
+                        NO_KNOWN_HOSTS_COMMAND if hop.is_some_and(|hop| hop.known_hosts_command.is_some()) => {
+                            format!("\"KnownHostsCommand=${COMMAND_ENV}{index}\"")
+                        }
+                        _ => option.to_owned(),
+                    });
+                    if option == NO_KNOWN_HOSTS_COMMAND && hop.is_some_and(|hop| hop.user_known_hosts_files.is_some()) {
+                        words.extend(["-o".to_owned(), format!("\"UserKnownHostsFile=${FILES_ENV}{index}\"")]);
+                    }
                 }
                 if self.config.is_some() {
                     words.extend(["-F".to_owned(), format!("\"${CONFIG_ENV}\"")]);
@@ -235,38 +298,81 @@ impl Bastion {
     /// The variables a jump chain adds to the cleared environment: the shell OpenSSH runs proxy commands with, the
     /// configuration path, and every proxy command but the bastion's, which is on the command line. Each inner
     /// client inherits them.
+    #[cfg(test)]
     fn chain_environment(&self) -> Vec<(String, String)> {
-        if self.jumps.is_empty() {
-            return Vec::new();
+        self.chain_environment_with(None)
+    }
+
+    /// The chain's variables with a host key capture's: the record directory for the report command, and each jump
+    /// host's report command and known_hosts files.
+    fn chain_environment_with(&self, plan: Option<&crate::ssh_host_key::Plan>) -> Vec<(String, String)> {
+        use crate::ssh_host_key::{COMMAND_ENV, FILES_ENV};
+        let mut environment = Vec::new();
+        if !self.jumps.is_empty() {
+            environment.push(("SHELL".to_owned(), "/bin/sh".to_owned()));
+            if let Some(config) = &self.config {
+                environment.push((CONFIG_ENV.to_owned(), config.clone()));
+            }
+            let mut commands = self.proxy_commands_with(plan);
+            commands.pop();
+            environment.extend(commands.into_iter().enumerate().map(|(index, command)| (format!("{PROXY_ENV}{}", index + 1), command)));
         }
-        let mut environment = vec![("SHELL".to_owned(), "/bin/sh".to_owned())];
-        if let Some(config) = &self.config {
-            environment.push((CONFIG_ENV.to_owned(), config.clone()));
+        let Some(plan) = plan else { return environment };
+        environment.extend(plan.environment());
+        for (index, hop) in plan.hops.iter().enumerate().take(self.jumps.len()) {
+            if let Some(command) = &hop.known_hosts_command {
+                environment.push((format!("{COMMAND_ENV}{index}"), command.clone()));
+            }
+            if let Some(files) = &hop.user_known_hosts_files {
+                environment.push((format!("{FILES_ENV}{index}"), files.clone()));
+            }
         }
-        let mut commands = self.proxy_commands();
-        commands.pop();
-        environment.extend(commands.into_iter().enumerate().map(|(index, command)| (format!("{PROXY_ENV}{}", index + 1), command)));
         environment
+    }
+
+    /// The client's environment: cleared but for the locale, the platform's own variables and the agent.
+    fn client_environment(&self, command: &mut std::process::Command) {
+        command.env_clear().env("LC_ALL", "C").envs(self.environment.iter().map(|(name, value)| (*name, value)));
+        if let Some(agent) = std::env::var_os("SSH_AUTH_SOCK").filter(|agent| std::path::Path::new(agent).is_absolute()) {
+            command.env("SSH_AUTH_SOCK", agent);
+        }
+    }
+
+    /// The host key capture of one forwarding: every hop's settings as `ssh -G` resolves them with the same
+    /// configuration and fixed options, read once per bastion.
+    fn plan(&self) -> Option<crate::ssh_host_key::Plan> {
+        let capture = self.capture.as_ref()?;
+        let aliases: Vec<String> = self.jumps.iter().chain([&self.alias]).cloned().collect();
+        Some(capture.plan(&aliases, |alias| {
+            let mut command = std::process::Command::new(&self.executable);
+            self.client_environment(&mut command);
+            command.current_dir(self.executable.parent().unwrap_or(std::path::Path::new("/"))).arg("-G");
+            for option in OPTIONS {
+                command.args(["-o", option]);
+            }
+            if let Some(config) = &self.config {
+                command.args(["-F", config]);
+            }
+            command.args(["--", alias]);
+            command
+        }))
     }
 
     /// Start one forwarding (`sshBastion.dial`). Its stderr is dropped: aliases, host keys and OpenSSH errors never
     /// reach the reply.
     pub fn dial(&self) -> Result<Forward, SshIssue> {
-        let mut command = Command::new(&self.executable);
-        command
-            .args(self.arguments())
+        let plan = self.plan();
+        let mut client = std::process::Command::new(&self.executable);
+        self.client_environment(&mut client);
+        client
+            .args(self.arguments_with(plan.as_ref()))
             .current_dir(self.executable.parent().unwrap_or(std::path::Path::new("/")))
-            .env_clear()
-            .env("LC_ALL", "C")
-            .envs(self.environment.iter().map(|(name, value)| (*name, value)))
-            .envs(self.chain_environment())
+            .envs(self.chain_environment_with(plan.as_ref()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if let Some(agent) = std::env::var_os("SSH_AUTH_SOCK").filter(|agent| std::path::Path::new(agent).is_absolute()) {
-            command.env("SSH_AUTH_SOCK", agent);
-        }
+            .stderr(Stdio::null());
+        let mut command = Command::from(client);
+        command.kill_on_drop(true);
         #[cfg(windows)]
         {
             // `startSSHProcess`: join the kill-on-close job before any child starts, and open no console window.
@@ -290,7 +396,7 @@ impl Bastion {
             stdout,
             #[cfg(unix)]
             group,
-            state: Arc::new(ForwardState::default()),
+            state: Arc::new(ForwardState { run: plan.and_then(|plan| plan.run), ..ForwardState::default() }),
         })
     }
 }
@@ -354,6 +460,8 @@ impl Drop for ChainGroup {
 pub struct ForwardState {
     received: AtomicBool,
     no_forward: AtomicBool,
+    /// The forwarding's host key records, kept until the failure is classified.
+    run: Option<Arc<crate::ssh_host_key::Run>>,
 }
 
 impl ForwardState {
@@ -361,6 +469,13 @@ impl ForwardState {
     /// refused the host key, the login or the forwarding.
     pub fn failed_before_database(&self) -> bool {
         self.no_forward.load(Ordering::SeqCst)
+    }
+
+    /// The issue of a forwarding that failed before the database answered: a host key the app can show when the
+    /// records tell one hop's key was refused, and the generic failure otherwise. This runs `ssh-keygen` and blocks
+    /// briefly, on a path that has already failed.
+    pub fn failure(&self) -> SshIssue {
+        self.run.as_ref().map_or(SshIssue::ConnectionFailed, |run| run.classify())
     }
 
     fn ended(&self) {
@@ -454,6 +569,7 @@ mod tests {
             alias: "edge".into(),
             jumps: jumps.iter().map(|jump| (*jump).to_owned()).collect(),
             endpoint: "[::1]:5432".into(),
+            capture: None,
         }
     }
 
@@ -547,6 +663,63 @@ mod tests {
             // Two words per fixed option, then -F, the path, -W, the target, -- and the alias.
             assert_eq!(words.len(), OPTIONS.len() * 2 + 6);
         }
+    }
+
+    /// With host key approval every hop gets the report command in place of `KnownHostsCommand=none` and, when its
+    /// files could be restated, its known_hosts files right after it: on the bastion's own command line, and through
+    /// variables for each jump host, whose values reach the hop's client as single words, untouched by the shell and
+    /// by the outer client's `%` expansion.
+    #[cfg(unix)]
+    #[test]
+    fn host_key_capture_reaches_every_hop() {
+        use crate::ssh_host_key::{HopOptions, Plan};
+        let command = |hop: usize| format!("\"/Apps/My Data%flect/driver\" --ssh-known-hosts-report {hop} %I %H %t %K %f");
+        let files = |hop: usize| format!("\"/home/me/.ssh/known_hosts\" \"/x/a%%b {hop}\" \"/state dir/ssh_known_hosts\"");
+        let plan = Plan {
+            hops: vec![
+                HopOptions { known_hosts_command: Some(command(0)), user_known_hosts_files: Some(files(0)) },
+                HopOptions { known_hosts_command: Some(command(1)), user_known_hosts_files: None },
+                HopOptions { known_hosts_command: None, user_known_hosts_files: Some(files(2)) },
+            ],
+            run: None,
+        };
+        let chain = bastion(Some("/etc/ssh config"), &["a", "b"]);
+        // The bastion: no report command here, its files after `KnownHostsCommand=none`; nothing else changes.
+        let args = chain.arguments_with(Some(&plan));
+        let at = args.iter().position(|arg| arg == "KnownHostsCommand=none").unwrap();
+        assert_eq!(args[at + 1..at + 3], ["-o".to_owned(), format!("UserKnownHostsFile={}", files(2))]);
+        let mut without = args.clone();
+        without.drain(at + 1..at + 3);
+        let proxy = without.iter().position(|arg| arg.starts_with("ProxyCommand=")).unwrap();
+        let mut plain = chain.arguments();
+        plain[proxy] = without[proxy].clone();
+        assert_eq!(without, plain);
+        let environment = chain.chain_environment_with(Some(&plan));
+        let value = |name: &str| environment.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+        assert_eq!(value("DATAFLECT_SSH_KNOWN_HOSTS_COMMAND_0"), Some(command(0)));
+        assert_eq!(value("DATAFLECT_SSH_KNOWN_HOSTS_FILES_0"), Some(files(0)));
+        assert_eq!(value("DATAFLECT_SSH_KNOWN_HOSTS_COMMAND_1"), Some(command(1)));
+        assert_eq!(value("DATAFLECT_SSH_KNOWN_HOSTS_FILES_1"), None);
+        assert_eq!(value("DATAFLECT_SSH_KNOWN_HOSTS_COMMAND_2"), None, "the bastion's values are on its command line");
+        assert_eq!(value("DATAFLECT_SSH_KNOWN_HOSTS_FILES_2"), None);
+        let commands = chain.proxy_commands_with(Some(&plan));
+        for (index, command_line) in commands.iter().enumerate() {
+            assert!(!command_line.replace("'[%h]:%p'", "").contains('%'), "only the hop's own tokens: {command_line}");
+            let words = shell_words(command_line, &environment);
+            let at = words.iter().position(|word| word.starts_with("KnownHostsCommand=")).unwrap();
+            assert_eq!(words[at], format!("KnownHostsCommand={}", command(index)));
+            if index == 0 {
+                assert_eq!(words[at + 1..at + 3], ["-o".to_owned(), format!("UserKnownHostsFile={}", files(0))]);
+            } else {
+                assert_eq!(words[at + 1], "-o");
+                assert_eq!(words[at + 2], "UpdateHostKeys=no");
+            }
+            assert_eq!(&words[words.len() - 6..], ["-F", "/etc/ssh config", "-W", "[2001:db8::1]:22", "--", ["a", "b"][index]]);
+        }
+        // Without a plan nothing changes, and a chain without jump hosts adds only the plan's own variable.
+        assert_eq!(chain.arguments_with(None), chain.arguments());
+        assert_eq!(chain.chain_environment_with(None), chain.chain_environment());
+        assert!(bastion(None, &[]).chain_environment_with(Some(&plan)).is_empty());
     }
 
     /// Nothing a request controls reaches a shell command except aliases, which cannot hold a shell or `%`

@@ -167,6 +167,8 @@ pub(super) enum ProbeError {
     PolicyDenied,
     ReadIssue(ReadIssue),
     Ssh(SshIssue),
+    /// A hop's SSH host key is unknown or changed (`ssh_issue` with a `host_key`).
+    SshHostKey(super::ssh_host_keys::HostKeyIssue),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -239,6 +241,8 @@ impl fmt::Display for ProbeError {
             Self::Ssh(SshIssue::TlsRequired) => "SSH bastions require verified database TLS.",
             Self::Ssh(SshIssue::ClientUnavailable) => "The OpenSSH client is unavailable.",
             Self::Ssh(SshIssue::ConnectionFailed) => "Could not connect through the SSH bastion. Check the alias, authentication and trusted host key.",
+            Self::SshHostKey(super::ssh_host_keys::HostKeyIssue::Unknown(_)) => "An SSH host key is not trusted yet.",
+            Self::SshHostKey(super::ssh_host_keys::HostKeyIssue::Changed(_)) => "An SSH host key differs from the one on file.",
         })
     }
 }
@@ -807,6 +811,11 @@ fn spawn_driver(path: &Path, operation: &str, event: Option<&recovery_cancel::Ev
         .arg(operation)
         .env_clear()
         .envs(["DATAFLECT_SSH_CONFIG", "SSH_AUTH_SOCK", SUPPLEMENTAL_ENV].into_iter().filter_map(|key| std::env::var_os(key).map(|value| (key, value))));
+    // The app's own known_hosts file: with it the driver reports unknown and changed host keys instead of a generic
+    // SSH failure, and honours the keys the user approved here.
+    if let Some(trust) = super::ssh_host_keys::trust_file() {
+        command.env(super::ssh_host_keys::TRUST_FILE_ENV, trust);
+    }
     if let Some((key, value)) = event.and_then(recovery_cancel::Event::environment) {
         command.env(key, value);
     }
@@ -1092,7 +1101,19 @@ fn parse_response<T: DeserializeOwned>(output: &[u8], limit: u64) -> Result<T, P
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct SshIssueReceipt {
-        code: SshIssue,
+        code: SshCode,
+        host_key: Option<super::ssh_host_keys::HostKeyReceipt>,
+    }
+    /// Every `ssh_issue` code: the plain ones, and the two that carry a host key.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum SshCode {
+        InvalidAlias,
+        TlsRequired,
+        ClientUnavailable,
+        ConnectionFailed,
+        HostKeyUnknown,
+        HostKeyChanged,
     }
 
     if output.len() as u64 > limit {
@@ -1101,7 +1122,15 @@ fn parse_response<T: DeserializeOwned>(output: &[u8], limit: u64) -> Result<T, P
     let result = serde_json::from_slice::<Reply<T>>(output).map_err(|_| ProbeError::InvalidResponse)?;
     match result {
         Reply::ReadFailure(receipt) => Err(receipt.native_read_issue.code.into_probe_error()),
-        Reply::Ssh(rejection) => Err(ProbeError::Ssh(rejection.ssh_issue.code)),
+        Reply::Ssh(SshRejected { ssh_issue: SshIssueReceipt { code, host_key }, .. }) => Err(match (code, host_key) {
+            (SshCode::InvalidAlias, None) => ProbeError::Ssh(SshIssue::InvalidAlias),
+            (SshCode::TlsRequired, None) => ProbeError::Ssh(SshIssue::TlsRequired),
+            (SshCode::ClientUnavailable, None) => ProbeError::Ssh(SshIssue::ClientUnavailable),
+            (SshCode::ConnectionFailed, None) => ProbeError::Ssh(SshIssue::ConnectionFailed),
+            (SshCode::HostKeyUnknown, Some(key)) => key.unknown().map_or(ProbeError::InvalidResponse, ProbeError::SshHostKey),
+            (SshCode::HostKeyChanged, Some(key)) => key.changed().map_or(ProbeError::InvalidResponse, ProbeError::SshHostKey),
+            _ => ProbeError::InvalidResponse,
+        }),
         Reply::Success(reply) => Ok(reply),
         Reply::Rejected(Rejected { error }) if error == "The SQL preview reached its time limit." => Err(ProbeError::TimedOut),
         Reply::Rejected(Rejected { error }) if !error.is_empty() => Err(ProbeError::Rejected),

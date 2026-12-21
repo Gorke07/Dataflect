@@ -517,7 +517,10 @@ pub fn without_script_elapsed(stdout: &str) -> String {
 }
 
 /// A disposable OpenSSH server on loopback that only lets this user in with a test key, and the client
-/// configuration for it: `jump` trusts its host key, `unknown` has no host key on file and `changed` another key.
+/// configuration for it: `jump` trusts its host key, `unknown` has no host key on file and `changed` another key;
+/// `stranger` trusts the host key but logs in with a key the server does not know; `bare` does too, with the host
+/// key filed under the bare address rather than `[address]:port`; `aliased` looks its key up by a `HostKeyAlias` and
+/// has none on file.
 /// `stall` is a listener that sends an SSH banner and then nothing, so a client to it hangs in its key exchange.
 pub struct Bastion {
     dir: tempfile::TempDir,
@@ -560,31 +563,51 @@ impl Drop for Stall {
 }
 
 impl Bastion {
+    /// The server as the Go replies were recorded against: with OpenSSH's own source penalties.
     pub fn start() -> Option<Self> {
+        Self::start_with(true)
+    }
+
+    /// The server without source penalties, for a test that refuses many host keys on purpose and then must still
+    /// connect (where the option exists: OpenSSH 9.8 and later).
+    pub fn start_without_penalties() -> Option<Self> {
+        Self::start_with(false)
+    }
+
+    fn start_with(penalties: bool) -> Option<Self> {
         if !Path::new("/usr/sbin/sshd").exists() || !Path::new("/usr/bin/ssh").exists() {
             return None;
         }
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name).display().to_string();
-        for key in ["host_key", "other_host_key", "client_key"] {
+        for key in ["host_key", "other_host_key", "client_key", "stranger_key"] {
             checked(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", &path(key)]));
         }
         std::fs::copy(path("client_key.pub"), path("authorized_keys")).unwrap();
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        std::fs::write(
-            path("sshd_config"),
-            format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nPidFile {}\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAllowTcpForwarding yes\nPermitTTY no\n",
-                path("host_key"),
-                path("authorized_keys"),
-                path("sshd.pid")
-            ),
-        )
-        .unwrap();
+        let sshd_config = format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nPidFile {}\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAllowTcpForwarding yes\nPermitTTY no\n",
+            path("host_key"),
+            path("authorized_keys"),
+            path("sshd.pid")
+        );
+        // OpenSSH 9.8 and later refuse a source address for a while after failed or unauthenticated connections. The
+        // recorded Go replies include that refusal (failures late in a test answer as the bastion's), so it stays on
+        // unless asked; older servers do not know the option.
+        std::fs::write(path("sshd_config"), &sshd_config).unwrap();
+        if !penalties {
+            std::fs::write(path("sshd_config"), format!("{sshd_config}PerSourcePenalties no\n")).unwrap();
+            let known =
+                Command::new("/usr/sbin/sshd").args(["-t", "-f", &path("sshd_config")]).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
+            if !known {
+                std::fs::write(path("sshd_config"), &sshd_config).unwrap();
+            }
+        }
         let host_key = |name: &str| std::fs::read_to_string(path(&format!("{name}.pub"))).unwrap();
         std::fs::write(path("known_hosts"), format!("[127.0.0.1]:{port} {}", host_key("host_key"))).unwrap();
         std::fs::write(path("changed_hosts"), format!("[127.0.0.1]:{port} {}", host_key("other_host_key"))).unwrap();
         std::fs::write(path("no_hosts"), "").unwrap();
+        std::fs::write(path("bare_hosts"), format!("127.0.0.1 {}", host_key("host_key"))).unwrap();
         let user = std::env::var("USER").unwrap();
         let mut config = String::new();
         for (alias, known) in [("jump", "known_hosts"), ("unknown", "no_hosts"), ("changed", "changed_hosts")] {
@@ -594,6 +617,18 @@ impl Bastion {
                 path(known)
             ));
         }
+        for (alias, key, known) in [("stranger", "stranger_key", "known_hosts"), ("bare", "stranger_key", "bare_hosts")] {
+            config.push_str(&format!(
+                "Host {alias}\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
+                path(key),
+                path(known)
+            ));
+        }
+        config.push_str(&format!(
+            "Host aliased\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  HostKeyAlias fixture-alias\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
+            path("client_key"),
+            path("no_hosts")
+        ));
         let stall = Stall::start();
         config.push_str(&format!(
             "Host stall\n  HostName 127.0.0.1\n  Port {}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
@@ -616,6 +651,35 @@ impl Bastion {
 
     pub fn config(&self) -> String {
         self.dir.path().join("ssh_config").display().to_string()
+    }
+
+    /// A file of the fixture, such as `known_hosts` or `host_key.pub`.
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// The server's port.
+    pub fn port(&self) -> u16 {
+        let config = std::fs::read_to_string(self.path("sshd_config")).unwrap();
+        config.lines().find_map(|line| line.strip_prefix("Port ")).unwrap().parse().unwrap()
+    }
+
+    /// The type and base64 of a public key of the fixture (`host_key`, `other_host_key`).
+    pub fn public_key(&self, name: &str) -> (String, String) {
+        let text = std::fs::read_to_string(self.path(&format!("{name}.pub"))).unwrap();
+        let mut fields = text.split_whitespace();
+        (fields.next().unwrap().to_owned(), fields.next().unwrap().to_owned())
+    }
+
+    /// The SHA256 fingerprint `ssh-keygen -lf` prints for a public key of the fixture.
+    pub fn fingerprint(&self, name: &str) -> String {
+        let output = Command::new("ssh-keygen").args(["-l", "-E", "sha256", "-f"]).arg(self.path(&format!("{name}.pub"))).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().split_whitespace().nth(1).unwrap().to_owned()
+    }
+
+    /// How many logins the server accepted so far.
+    pub fn accepted(&self) -> usize {
+        std::fs::read_to_string(self.path("sshd.log")).unwrap_or_default().matches("Accepted publickey").count()
     }
 
     /// The OpenSSH clients still running with this fixture's configuration: every hop of a chain names it.
@@ -702,4 +766,221 @@ pub fn compare_left_to_go(have: &Outcome, want: &Outcome, operation: &str, answe
     assert_eq!(*have, refusal(operation), "{request}: a shape the app never sends is refused");
     rust_answers_otherwise(have);
     false
+}
+
+/// The SHA-256 of a file's bytes, or `None` when there is no such file.
+fn file_digest(path: &Path) -> Option<String> {
+    use sha2::Digest;
+    std::fs::read(path).ok().map(|bytes| sha2::Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// In-app host key approval through one database engine, with the fixture's server as every hop. `run(operation,
+/// route, fields, env)` runs the Rust driver; `verified` is what a working `verify-profile` reply holds; `probes` are
+/// other operations (with their fields) whose replies to an unknown key are checked too.
+///
+/// With the app's trust file named, an unknown key on the bastion or on any jump host is `host_key_unknown` with the
+/// hop, alias, name, key type, the fingerprint `ssh-keygen -lf` prints and the presented key, and nothing logs in;
+/// once that key is written to the app's file, the same routes connect. A changed key is `host_key_changed` naming
+/// the stored key and its file, wherever the stored key is, and never unknown. Failures after the host key stay
+/// `connection_failed`. The user's files are never written, and no OpenSSH client outlives its run.
+pub fn check_host_key_approval(
+    bastion: &Bastion,
+    run: &dyn Fn(&str, serde_json::Value, serde_json::Value, &[(&str, &str)]) -> Outcome,
+    verified: &str,
+    probes: &[(&str, serde_json::Value)],
+) {
+    let reply = |operation: &str, route: serde_json::Value, env: &[(&str, &str)]| {
+        let outcome = run(operation, route.clone(), serde_json::json!({}), env);
+        assert_eq!(outcome.code, Some(0), "{operation} {route}: {}", outcome.stdout);
+        outcome.stdout
+    };
+    let quick = Duration::from_secs(1);
+    let config = bastion.config();
+    let trust_dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(trust_dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    // A space and a `%` in the app's path, as macOS's "Application Support" has the former.
+    let trust_parent = trust_dir.path().join("Application Support %d");
+    std::fs::create_dir(&trust_parent).unwrap();
+    let trust = trust_parent.join("ssh_known_hosts");
+    let trust_text = trust.to_str().unwrap().to_owned();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str()), ("DATAFLECT_SSH_KNOWN_HOSTS", trust_text.as_str())];
+    let home_known_hosts = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".ssh").join("known_hosts"));
+    let user_files: Vec<PathBuf> = ["known_hosts", "no_hosts", "changed_hosts", "bare_hosts", "ssh_config"]
+        .iter()
+        .map(|name| bastion.path(name))
+        .chain(home_known_hosts.clone())
+        .collect();
+    let digests = || user_files.iter().map(|path| file_digest(path)).collect::<Vec<_>>();
+    let leftovers = || {
+        std::fs::read_dir("/tmp")
+            .map(|entries| entries.filter_map(Result::ok).filter(|entry| entry.file_name().to_string_lossy().starts_with("dataflect-ssh-")).count())
+            .unwrap_or(0)
+    };
+    let leftovers_before = leftovers();
+    let before = digests();
+    let port = bastion.port();
+    let name = format!("[127.0.0.1]:{port}");
+    let (key_type, key) = bastion.public_key("host_key");
+    let fingerprint = bastion.fingerprint("host_key");
+    let unknown_as = |hop: usize, alias: &str, name: &str| {
+        format!(
+            "{BANNER}{{\"ssh_issue\":{{\"code\":\"host_key_unknown\",\"host_key\":{{\"hop\":{hop},\"alias\":\"{alias}\",\"known_hosts_name\":\"{name}\",\
+             \"host\":\"127.0.0.1\",\"port\":{port},\"key_type\":\"{key_type}\",\"fingerprint\":\"{fingerprint}\",\"key\":\"{key}\"}}}},\
+             \"error\":\"An SSH host key is not trusted yet.\"}}\n"
+        )
+    };
+    let unknown = |hop: usize, alias: &str| unknown_as(hop, alias, &name);
+    let changed = |hop: usize, alias: &str, stored: &Path| {
+        let (other_type, _) = bastion.public_key("other_host_key");
+        format!(
+            "{BANNER}{{\"ssh_issue\":{{\"code\":\"host_key_changed\",\"host_key\":{{\"hop\":{hop},\"alias\":\"{alias}\",\"known_hosts_name\":\"{name}\",\
+             \"host\":\"127.0.0.1\",\"port\":{port},\"key_type\":\"{key_type}\",\"fingerprint\":\"{fingerprint}\",\
+             \"known\":[{{\"key_type\":\"{other_type}\",\"fingerprint\":\"{}\",\"file\":\"{}\"}}]}}}},\
+             \"error\":\"An SSH host key differs from the one on file.\"}}\n",
+            bastion.fingerprint("other_host_key"),
+            stored.display()
+        )
+    };
+    let generic = r#""ssh_issue":{"code":"connection_failed"}"#;
+    let route = |alias: &str, jumps: &[&str]| {
+        let mut route = serde_json::json!({"ssh_bastion": alias});
+        if !jumps.is_empty() {
+            route["ssh_jumps"] = jumps.into();
+        }
+        route
+    };
+    let check = |alias: &str, jumps: &[&str], want: &str| {
+        let route = route(alias, jumps);
+        let accepted = bastion.accepted();
+        let have = reply("verify-profile", route.clone(), &env);
+        assert_eq!(have, want, "{route}");
+        if jumps.is_empty() {
+            assert_eq!(bastion.accepted(), accepted, "{route}: nothing logs in past a refused host key");
+        }
+        bastion.assert_no_clients(quick, &route.to_string());
+    };
+
+    // Unknown on the bastion, on the first of one or two jump hosts, on the bastion behind jump hosts.
+    check("unknown", &[], &unknown(0, "unknown"));
+    check("jump", &["unknown"], &unknown(0, "unknown"));
+    check("jump", &["unknown", "jump"], &unknown(0, "unknown"));
+    check("unknown", &["jump", "jump"], &unknown(2, "unknown"));
+    check("jump", &["jump", "unknown"], &unknown(1, "unknown"));
+    // Changed, on the bastion and on the first jump host: never unknown, even with no key in the app's file.
+    let stored = bastion.path("changed_hosts");
+    check("changed", &[], &changed(0, "changed", &stored));
+    check("jump", &["changed", "unknown"], &changed(0, "changed", &stored));
+    check("changed", &["jump"], &changed(1, "changed", &stored));
+    // A HostKeyAlias: the key is looked up, reported and stored under the alias alone.
+    check("aliased", &[], &unknown_as(0, "aliased", "fixture-alias"));
+    // Other operations: the issue and its host key only ever in the top-level `ssh_issue`, never in another reply's
+    // own issue.
+    let top_level = format!("{BANNER}{{\"ssh_issue\":{{\"code\":\"host_key_unknown\",\"host_key\":{{\"hop\":0,");
+    for (operation, fields) in probes {
+        let outcome = run(operation, route("unknown", &[]), fields.clone(), &env);
+        assert!(!outcome.stdout.contains("host_key") || outcome.stdout.starts_with(&top_level), "{operation}: {}", outcome.stdout);
+        bastion.assert_no_clients(quick, operation);
+    }
+    // Failures past the host key: a login the server refuses (also where the key passed only under the bare
+    // address, as OpenSSH accepts off port 22), a forwarding it refuses, a hop that never answers.
+    for (route, operation) in [
+        (route("stranger", &[]), "verify-profile"),
+        (route("jump", &["stranger"]), "verify-profile"),
+        (route("bare", &[]), "verify-profile"),
+        (route("jump", &["bare", "jump"]), "verify-profile"),
+    ] {
+        let have = reply(operation, route.clone(), &env);
+        assert!(have.contains(generic), "{route}: {have}");
+        bastion.assert_no_clients(quick, &route.to_string());
+    }
+    let refused = run("query", serde_json::json!({"ssh_bastion": "jump", "port": 1}), serde_json::json!({"sql": "SELECT 1"}), &env).stdout;
+    assert!(refused.contains(generic), "{refused}");
+    let stalled = reply("verify-profile", route("jump", &["stall"]), &env);
+    assert!(!stalled.contains("host_key"), "{stalled}");
+    bastion.assert_no_clients(quick, "stall");
+    // A trust file others may read or that is a link is refused before any connection.
+    std::fs::write(&trust, "").unwrap();
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(&trust, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        let loose = reply("verify-profile", route("unknown", &[]), &env);
+        assert!(loose.contains(r#""ssh_issue":{"code":"client_unavailable"}"#), "{loose}");
+        std::fs::remove_file(&trust).unwrap();
+        std::os::unix::fs::symlink(bastion.path("known_hosts"), &trust).unwrap();
+        let linked = reply("verify-profile", route("unknown", &[]), &env);
+        assert!(linked.contains(r#""ssh_issue":{"code":"client_unavailable"}"#), "{linked}");
+        std::fs::remove_file(&trust).unwrap();
+    }
+    let relative = reply("verify-profile", route("unknown", &[]), &[("DATAFLECT_SSH_CONFIG", config.as_str()), ("DATAFLECT_SSH_KNOWN_HOSTS", "relative")]);
+    assert!(relative.contains(r#""ssh_issue":{"code":"client_unavailable"}"#), "{relative}");
+    // Without the app's trust file the reply is stage 1's, word for word.
+    let plain = reply("verify-profile", route("unknown", &[]), &[("DATAFLECT_SSH_CONFIG", config.as_str())]);
+    assert!(plain.ends_with(&format!("{{{generic},\"error\":\"The SSH bastion could not connect to the database endpoint.\"}}\n")), "{plain}");
+
+    // Another key for the host in the app's own file: changed, naming that file.
+    let write_trust = |line: &str| {
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        file.open(&trust).unwrap().write_all(line.as_bytes()).unwrap();
+    };
+    let (other_type, other_key) = bastion.public_key("other_host_key");
+    write_trust(&format!("{name} {other_type} {other_key}\n"));
+    check("unknown", &[], &changed(0, "unknown", &trust));
+    // The reported key, written as the app writes it once approved: every route through that host connects.
+    write_trust(&format!("{name} {key_type} {key}\nfixture-alias {key_type} {key}\n"));
+    for (alias, jumps) in [
+        ("unknown", &[][..]),
+        ("jump", &["unknown"][..]),
+        ("jump", &["unknown", "jump"][..]),
+        ("unknown", &["jump", "unknown"][..]),
+        ("aliased", &[][..]),
+        ("jump", &["aliased"][..]),
+    ] {
+        let route = route(alias, jumps);
+        let have = reply("verify-profile", route.clone(), &env);
+        assert!(have.contains(verified), "{route}: {have}");
+        bastion.assert_no_clients(quick, &route.to_string());
+    }
+    // The user's own files are honoured alongside the app's.
+    let have = reply("verify-profile", route("jump", &["jump"]), &env);
+    assert!(have.contains(verified), "{have}");
+    assert_eq!(digests(), before, "the user's files and configuration are never written");
+    assert!(leftovers() <= leftovers_before, "every forwarding removes its record directory");
+    bastion.assert_no_clients(quick, "the end");
+}
+
+/// The report mode run by hand: whatever it gets, it prints nothing and exits 0, and it records only into a private
+/// directory named by its variable.
+pub fn check_report_mode() {
+    let key = "AAAAC3NzaC1lZDI1NTE5AAAAIO4OcnAqun4qx3msCUJ1pjByGeslO4ijo9ZnDon13rEm";
+    let fingerprint = "SHA256:OGOam+TDw2mki3BeKFQa1sHrBxCUAbtHOLXfdS6TMts";
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let long = "A".repeat(1 << 16);
+    for args in [
+        vec!["--ssh-known-hosts-report"],
+        vec!["--ssh-known-hosts-report", "0", "ORDER", "[h]:1", "NONE", "NONE", "NONE"],
+        vec!["--ssh-known-hosts-report", "0", "HOSTNAME", "[h]:1", "ssh-ed25519", key, "SHA256:x"],
+        vec!["--ssh-known-hosts-report", "9", "HOSTNAME", "[h]:1", "ssh-ed25519", key, fingerprint],
+        vec!["--ssh-known-hosts-report", "0", "HOSTNAME", "h;rm", "ssh-ed25519", key, fingerprint],
+        vec!["--ssh-known-hosts-report", "0", "HOSTNAME", "[h]:1", "ssh-ed25519", &long, fingerprint],
+        vec!["--ssh-known-hosts-report", "0", "HOSTNAME", "[h]:1", "ssh-ed25519", key, fingerprint],
+    ] {
+        let output = Command::new(rust_driver()).args(&args).env_clear().env("DATAFLECT_SSH_HOST_KEY_DIR", dir.path()).stdin(Stdio::null()).output().unwrap();
+        assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), &b""[..]), "{:?}", &args[..args.len().min(3)]);
+    }
+    let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, ["hop-0"], "only the valid lookup is recorded");
+    let output = Command::new(rust_driver())
+        .args(["--ssh-known-hosts-report", "1", "HOSTNAME", "[h]:1", "ssh-ed25519", key, fingerprint])
+        .env_clear()
+        .env("DATAFLECT_SSH_HOST_KEY_DIR", "/tmp")
+        .output()
+        .unwrap();
+    assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(0), &b""[..]));
+    assert!(!Path::new("/tmp/hop-1").exists(), "a directory others can write to gets nothing");
 }

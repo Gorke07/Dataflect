@@ -54,7 +54,9 @@ impl Section {
             }
             Notice::InvalidCertificate
             | Notice::InvalidClientIdentity
-            | Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::TlsFailed) | driver::ProbeError::Ssh(_)) => Some(Self::Security),
+            | Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::TlsFailed) | driver::ProbeError::Ssh(_) | driver::ProbeError::SshHostKey(_)) => {
+                Some(Self::Security)
+            }
             _ => None,
         }
     }
@@ -397,7 +399,7 @@ impl DatabasePage {
         );
     }
 
-    fn verify_connection_form(&mut self, saving: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn verify_connection_form(&mut self, saving: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.postgres.connection_form else { return };
         let Some(endpoint) = form.endpoint(cx) else {
             self.show_connection_form_error(Notice::InvalidAddress, window);
@@ -464,12 +466,19 @@ impl DatabasePage {
                     }
                     match result {
                         Ok(Notice::ProfileSaved) => {
+                            page.postgres.approved_host_key = None;
                             page.postgres.connection_form = None;
                             page.postgres.notice = Some(Notice::ProfileSaved);
                             page.refresh_saved_connection_list(cx);
                             window.focus(&page.toolbar_focus[ToolbarAction::NewConnectionForm as usize]);
                         }
-                        Ok(notice) => page.postgres.notice = Some(notice),
+                        Ok(notice) => {
+                            page.postgres.approved_host_key = None;
+                            page.postgres.notice = Some(notice);
+                        }
+                        Err(notice) if page.postgres.offers_host_key(&notice) => {
+                            page.prompt_host_key(notice, ssh_host_keys::Retry::VerifyForm { saving }, window, cx);
+                        }
                         Err(notice) => page.show_connection_form_error(notice, window),
                     }
                     cx.notify();
@@ -682,6 +691,53 @@ fn connection_pem_path_prompt(prompt: &'static str) -> gpui::PathPromptOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The form's Test with an unknown SSH host key, run by `ssh_host_keys::tests` against its scripted driver: the
+    /// prompt opens, Trust writes the key, and the one more check passes with the form still open.
+    #[cfg(unix)]
+    #[gpui::test]
+    #[ignore = "run through the isolated host key prompt fixture"]
+    fn the_form_test_trusts_an_unknown_host_key_once(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::{OpenDatabaseManager, Page};
+        let fixture = PathBuf::from(std::env::var_os(ssh_host_keys::PROMPT_FIXTURE).expect("isolated host key prompt fixture"));
+        assert_eq!(std::env::var_os("DATAFLECT_STATE_DIR").map(PathBuf::from), Some(fixture.join("state")));
+        let _english = crate::i18n::LangGuard::set("en");
+        let (workbench, cx) = crate::qa_workbench_tests::setup(cx);
+        workbench.update_in(cx, |_, window, cx| window.dispatch_action(Box::new(OpenDatabaseManager), cx));
+        cx.run_until_parked();
+        let page = workbench.read_with(cx, |workbench, _| match workbench.tabs.page.clone() {
+            Some(Page::Database(page)) => page,
+            _ => panic!("Database Manager did not open"),
+        });
+        page.update_in(cx, |page, window, cx| page.open_new_database_connection_form(window, cx));
+        page.update_in(cx, |page, _, cx| {
+            let form = page.postgres.connection_form.as_mut().expect("connection form");
+            for (field, value) in [(&form.host, "127.0.0.1"), (&form.port, "15432"), (&form.database, "app"), (&form.user, "reader")] {
+                field.update(cx, |field, cx| field.set_text(value, cx));
+            }
+            form.ssh_bastion = Some("edge".into());
+            form.ca = Some("-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n".into());
+            form.password = Some("fixture-password".into());
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |page, window, cx| page.verify_connection_form(false, window, cx));
+        cx.run_until_parked();
+        let placeholder = page.update_in(cx, |page, window, cx| page.postgres.active_picker().map(|picker| picker.read(cx).a11y_view(4, window).placeholder));
+        assert_eq!(placeholder.as_deref(), Some("Unknown SSH host key"));
+        let picker = page.read_with(cx, |page, _| page.postgres.active_picker().expect("the host key prompt").clone());
+        picker.update(cx, |picker, cx| picker.set_query("Trust and connect".to_owned(), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let trust = ssh_host_keys::trust_file().expect("the app's trust file");
+        assert_eq!(trust, fixture.join("state").join("ssh_known_hosts"));
+        assert_eq!(std::fs::read_to_string(&trust).unwrap(), std::fs::read_to_string(fixture.join("line")).unwrap() + "\n");
+        page.read_with(cx, |page, _| {
+            assert!(matches!(page.postgres.notice, Some(Notice::ConnectionTestPassed)), "the retried check passes");
+            assert!(page.postgres.connection_form.is_some(), "a test leaves the form open");
+            assert!(page.postgres.active_picker().is_none());
+        });
+    }
 
     /// The connection form edits the jump hosts before its bastion through the picker: add from an alias, move,
     /// remove, at most three, and Done carries them into the endpoint; going direct drops them.

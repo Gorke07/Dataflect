@@ -112,6 +112,8 @@ use saved::saved_connection_lease_notice;
 pub(super) use workspace::display_text;
 #[path = "workbench_database_postgres_ssh.rs"]
 mod ssh;
+#[path = "workbench_database_postgres_ssh_host_keys.rs"]
+mod ssh_host_keys;
 
 #[cfg(test)]
 #[path = "workbench_database_postgres_ssh_tests.rs"]
@@ -211,6 +213,8 @@ pub(super) struct PostgresPreview {
     schema_report: Option<schema_compare::Report>,
     data_report: Option<schema_compare::data::Report>,
     import: Option<remote_import::Flow>,
+    /// The host key the user approved last, so the same key coming back unknown is not offered again.
+    approved_host_key: Option<ssh_host_keys::Approved>,
 }
 
 struct CompletionLoad {
@@ -307,6 +311,7 @@ enum WorkKind {
 
 enum Notice {
     InvalidAddress,
+    HostKeyTrustFailed,
     ConnectionTestPassed,
     InvalidSessionTimeZone,
     InvalidCertificate,
@@ -1101,6 +1106,8 @@ impl DatabasePage {
         }
         let ad_hoc_sql_server = matches!(origin, PasswordOrigin::Entered) && endpoint.engine == Engine::SqlServer && profile.is_none() && job.is_none();
         let retry = (!endpoint.client_identity_required() && (profile.is_some() || ad_hoc_sql_server)).then(|| (endpoint.clone(), ca.clone(), profile.clone()));
+        // The same connection once more, after the user trusts an unknown SSH host key.
+        let host_key_retry = (endpoint.clone(), ca.clone(), profile.clone(), password.clone());
         let (id, token) = self.postgres.start_work(WorkKind::Connecting);
         let task = cx.background_spawn(async move {
             let result = (|| {
@@ -1136,6 +1143,7 @@ impl DatabasePage {
                 }
                 match result {
                     Ok((endpoint, ca, profile, password, catalog, lease)) => {
+                        page.postgres.approved_host_key = None;
                         if page.postgres.navigation_blocked() || !cx.global::<Settings>().database_enabled {
                             cx.notify();
                             return;
@@ -1158,6 +1166,13 @@ impl DatabasePage {
                         }
                     }
                     Err(notice) => {
+                        if page.postgres.offers_host_key(&notice) {
+                            let (endpoint, ca, profile, password) = host_key_retry;
+                            let target = ConnectionTarget { endpoint, ca, profile, lease: None };
+                            page.prompt_host_key(notice, ssh_host_keys::Retry::Connect { target, password, origin, job }, window, cx);
+                            cx.notify();
+                            return;
+                        }
                         if matches!(origin, PasswordOrigin::ConnectionForm) {
                             page.show_connection_form_error(notice, window);
                             cx.notify();
