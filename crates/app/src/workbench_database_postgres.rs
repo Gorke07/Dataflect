@@ -289,6 +289,9 @@ use client_identity::{MAX_SSH_JUMPS, valid_endpoint_host, valid_ssh_bastion, val
 #[path = "workbench_database_postgres_ssh_password.rs"]
 mod ssh_password;
 
+#[path = "workbench_database_postgres_ssh_master.rs"]
+pub(super) mod ssh_master;
+
 #[path = "workbench_database_postgres_endpoint.rs"]
 mod endpoint;
 use endpoint::Endpoint;
@@ -356,6 +359,8 @@ struct ConnectionTarget {
 enum WorkKind {
     Profiles,
     TestingConnection,
+    /// Starting a connection's SSH masters, between the server's questions (stage 2 of the SSH password design).
+    SigningInSsh,
     Certificate,
     ClientIdentityFiles,
     SshHosts,
@@ -417,6 +422,8 @@ enum Notice {
     InvalidClientIdentity,
     // An SSH password the driver cannot pass to OpenSSH: empty, longer than 1024 bytes, or more than one line.
     InvalidSshPassword,
+    // The SSH servers kept asking questions, or refusing answers, past the bounded number of tries of one sign-in.
+    SshTooManyQuestions,
     DatabaseAccessDenied,
     // The operating system refused the companion access to the chosen DuckDB file.
     DuckDbFileAccessDenied,
@@ -1242,6 +1249,14 @@ impl DatabasePage {
             self.prompt_ssh_password(target, password, origin, job, hop, None, window, cx);
             return;
         }
+        // A route whose servers ask questions signs in first, answering them, into masters every run then goes
+        // through; the connection goes on once they run. The catalog lease is not kept across the questions.
+        if !target.endpoint.ssh_interactive_hops().is_empty() && target.endpoint.ssh_master().is_none() {
+            let target = ConnectionTarget { lease: None, ..target };
+            let endpoint = target.endpoint.clone();
+            self.begin_ssh_sign_in(endpoint, ssh_master::AfterSignIn::Retry(ssh_host_keys::Retry::Connect { target, password, origin, job }), window, cx);
+            return;
+        }
         let ConnectionTarget { endpoint, ca, profile, lease } = target;
         let ad_hoc_sql_server = matches!(origin, PasswordOrigin::Entered) && endpoint.engine == Engine::SqlServer && profile.is_none() && job.is_none();
         // A local file has no password or TLS trust to ask for again, whatever the failure.
@@ -1310,6 +1325,10 @@ impl DatabasePage {
                         let profile = profile.map(|mut saved| {
                             if let Some(passwords) = endpoint.ssh_passwords() {
                                 saved.endpoint = saved.endpoint.clone().with_ssh_passwords(passwords.clone()).unwrap_or(saved.endpoint);
+                            }
+                            // And its SSH master: compare and transfer runs from this connection go through it.
+                            if let Some(master) = endpoint.ssh_master() {
+                                saved.endpoint = saved.endpoint.clone().with_ssh_master(master.clone()).unwrap_or(saved.endpoint);
                             }
                             saved
                         });

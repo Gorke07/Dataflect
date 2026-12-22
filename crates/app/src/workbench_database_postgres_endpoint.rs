@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Engine, client_identity, ssh_password};
+use super::{Engine, client_identity, ssh_master, ssh_password};
 use client_identity::{deserialize_ssh_bastion, deserialize_ssh_jumps, valid_endpoint_host, valid_ssh_bastion, valid_ssh_jumps};
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -25,6 +25,11 @@ pub(super) struct Endpoint {
     /// themselves are in the credential store and, while connected, in `ssh_passwords`.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "ssh_password::deserialize_ssh_password_hops")]
     pub(super) ssh_password_hops: Vec<u8>,
+    /// The hops whose servers ask questions at sign-in, such as a one-time code (stage 2), answered by the user at
+    /// connect time. Independent of `ssh_password_hops`: a server may ask for the password, then a code. Only with a
+    /// bastion; left out when empty, so other routes keep their bytes. Answers are never saved anywhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "ssh_password::deserialize_ssh_password_hops")]
+    pub(super) ssh_interactive_hops: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "client_identity::deserialize_digest")]
     pub(super) client_identity_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_mysql_session_time_zone")]
@@ -38,6 +43,10 @@ pub(super) struct Endpoint {
     /// The passwords of `ssh_password_hops` for this run: never saved, sent to the driver only inside a request.
     #[serde(skip)]
     pub(super) ssh_passwords: Option<ssh_password::SshPasswords>,
+    /// The signed-in SSH master this connection's runs go through, while it is open: never saved, and named in every
+    /// request built from this endpoint. Required when `ssh_interactive_hops` is not empty.
+    #[serde(skip)]
+    pub(super) ssh_master: Option<ssh_master::Master>,
 }
 
 /// The longest DuckDB file path the companion accepts, in bytes: the common `PATH_MAX`.
@@ -97,11 +106,13 @@ impl Endpoint {
             ssh_bastion: None,
             ssh_jumps: Vec::new(),
             ssh_password_hops: Vec::new(),
+            ssh_interactive_hops: Vec::new(),
             client_identity_digest: None,
             mysql_session_time_zone: None,
             path: None,
             client_identity: None,
             ssh_passwords: None,
+            ssh_master: None,
         };
         endpoint.validated().then_some(endpoint)
     }
@@ -120,11 +131,13 @@ impl Endpoint {
             ssh_bastion: None,
             ssh_jumps: Vec::new(),
             ssh_password_hops: Vec::new(),
+            ssh_interactive_hops: Vec::new(),
             client_identity_digest: None,
             mysql_session_time_zone: None,
             path: Some(path.into()),
             client_identity: None,
             ssh_passwords: None,
+            ssh_master: None,
         };
         endpoint.validated().then_some(endpoint)
     }
@@ -186,6 +199,43 @@ impl Endpoint {
     fn clear_ssh_passwords(&mut self) {
         self.ssh_password_hops.clear();
         self.ssh_passwords = None;
+        self.ssh_interactive_hops.clear();
+        self.ssh_master = None;
+    }
+
+    /// The route with these hops answering the server's questions at sign-in (none: no hop asks). A master already
+    /// attached is dropped: it was started for the hops marked before.
+    pub(crate) fn with_ssh_interactive_hops(mut self, hops: &[u8]) -> Option<Self> {
+        if !hops.is_empty() && (self.ssh_bastion().is_none() || !ssh_password::valid_ssh_password_hops(hops, self.ssh_jumps.len())) {
+            return None;
+        }
+        if hops != self.ssh_interactive_hops.as_slice() {
+            self.ssh_master = None;
+        }
+        self.ssh_interactive_hops = hops.to_vec();
+        Some(self)
+    }
+
+    pub(crate) fn ssh_interactive_hops(&self) -> &[u8] {
+        &self.ssh_interactive_hops
+    }
+
+    /// The route with its signed-in master attached, when the master was started for this very route.
+    pub(crate) fn with_ssh_master(mut self, master: ssh_master::Master) -> Option<Self> {
+        if self.ssh_interactive_hops.is_empty() || !master.fits(&self) {
+            return None;
+        }
+        self.ssh_master = Some(master);
+        Some(self)
+    }
+
+    pub(crate) fn without_ssh_master(mut self) -> Self {
+        self.ssh_master = None;
+        self
+    }
+
+    pub(crate) fn ssh_master(&self) -> Option<&ssh_master::Master> {
+        self.ssh_master.as_ref()
     }
 
     /// The route with these hops signing in with a password (none: keys or the agent everywhere). Passwords already
@@ -266,6 +316,7 @@ impl Endpoint {
                 && self.ssh_bastion().is_none()
                 && self.ssh_jumps.is_empty()
                 && self.ssh_password_hops.is_empty()
+                && self.ssh_interactive_hops.is_empty()
                 && self.client_identity_digest.is_none()
                 && !self.client_identity_required()
                 && self.mysql_session_time_zone().is_none();
@@ -283,6 +334,7 @@ impl Endpoint {
                 && self.ssh_bastion().is_none()
                 && self.ssh_jumps.is_empty()
                 && self.ssh_password_hops.is_empty()
+                && self.ssh_interactive_hops.is_empty()
                 && !self.client_identity_required();
         }
         self.port != 0
@@ -293,6 +345,8 @@ impl Endpoint {
             && (self.ssh_jumps.is_empty() || self.ssh_bastion().is_some() && valid_ssh_jumps(&self.ssh_jumps))
             && (self.ssh_password_hops.is_empty()
                 || self.ssh_bastion().is_some() && ssh_password::valid_ssh_password_hops(&self.ssh_password_hops, self.ssh_jumps.len()))
+            && (self.ssh_interactive_hops.is_empty()
+                || self.ssh_bastion().is_some() && ssh_password::valid_ssh_password_hops(&self.ssh_interactive_hops, self.ssh_jumps.len()))
     }
 
     pub(super) fn valid_user(engine: Engine, value: &str) -> bool {

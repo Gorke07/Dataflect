@@ -552,8 +552,12 @@ impl DatabasePage {
             return;
         }
         let Some(session) = &self.postgres.session else { return };
-        let Ok(profile) = Profile::new(name, session.endpoint.clone().without_client_identity().without_ssh_passwords(), session.ca.clone(), environment)
-        else {
+        let Ok(profile) = Profile::new(
+            name,
+            session.endpoint.clone().without_client_identity().without_ssh_passwords().without_ssh_master(),
+            session.ca.clone(),
+            environment,
+        ) else {
             self.postgres.notice = Some(Notice::InvalidProfile);
             cx.notify();
             return;
@@ -580,6 +584,9 @@ impl DatabasePage {
                     // session's, as a profile connected from the list does.
                     if let Some(passwords) = session.endpoint.ssh_passwords() {
                         profile.endpoint = profile.endpoint.clone().with_ssh_passwords(passwords.clone()).unwrap_or(profile.endpoint);
+                    }
+                    if let Some(master) = session.endpoint.ssh_master() {
+                        profile.endpoint = profile.endpoint.clone().with_ssh_master(master.clone()).unwrap_or(profile.endpoint);
                     }
                     session.profile = Some(profile);
                     session.disarm_edits();

@@ -401,17 +401,25 @@ fn connection_route(form: &ConnectionForm, actions: &Actions, p: &Palette) -> Op
     );
     // How each hop signs in: keys or the agent unless the user chose a password for it.
     let sign_in = alias.is_some().then(|| {
-        let value = if form.ssh_password_hops.is_empty() {
+        let value = if form.ssh_password_hops.is_empty() && form.ssh_interactive_hops.is_empty() {
             t("Key or agent").to_owned()
         } else {
             let hops: Vec<&str> = form.ssh_jumps.iter().map(String::as_str).chain(alias).collect();
-            let named: Vec<String> =
-                form.ssh_password_hops.iter().filter_map(|&hop| hops.get(usize::from(hop))).map(|alias| workspace::display_text(alias)).collect();
-            tf("Password: {}", &[&named.join(", ")])
+            let named = |marked: &[u8]| -> String {
+                marked.iter().filter_map(|&hop| hops.get(usize::from(hop))).map(|alias| workspace::display_text(alias)).collect::<Vec<_>>().join(", ")
+            };
+            let mut parts = Vec::new();
+            if !form.ssh_password_hops.is_empty() {
+                parts.push(tf("Password: {}", &[&named(&form.ssh_password_hops)]));
+            }
+            if !form.ssh_interactive_hops.is_empty() {
+                parts.push(tf("One-time code: {}", &[&named(&form.ssh_interactive_hops)]));
+            }
+            parts.join(" · ")
         };
         setting_row(
             t("SSH sign-in"),
-            Some(t("Keys and the SSH agent are tried first. Choose a password for hosts that need one.")),
+            Some(t("Keys and the SSH agent are tried first. Choose a password or a one-time code for hosts that need one.")),
             Some(actions.button("database-connection-form-ssh-sign-in", value, FormAction::ChooseSshSignIn).description(Some(t("SSH sign-in")))),
             p,
         )

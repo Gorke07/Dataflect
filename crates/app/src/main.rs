@@ -181,6 +181,7 @@ fn main() {
         #[cfg(any(target_os = "macos", windows))]
         workbench::a11y::attach(window, cx);
         workbench::start_database_recovery_jobs(cx);
+        workbench::start_database_ssh_masters(cx);
         workbench::start_database_audit_heartbeat(cx);
     });
 }

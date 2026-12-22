@@ -9,8 +9,8 @@ use database::{ExportFormat, QueryCancellation};
 
 use super::super::profiles::CatalogTransaction;
 use super::{
-    BrowseRequest, Endpoint, Engine, MAX_CA_BYTES, MAX_SQL_BYTES, ProbeError, RemoteRelation, Request, driver_path, protocol, recovery_cancel, send_request,
-    terminate, valid_relation, wait, wire_parameters,
+    BrowseRequest, Endpoint, Engine, MAX_CA_BYTES, MAX_SQL_BYTES, ProbeError, RemoteRelation, Request, SshIssue, driver_path, protocol, recovery_cancel,
+    send_request, terminate, valid_relation, wait, wire_parameters,
 };
 
 use crate::workbench::database_glue::sql_parameters::Values;
@@ -152,6 +152,9 @@ fn run_with_export_driver(
     transaction: Option<CatalogTransaction>,
 ) -> Result<usize, ProbeError> {
     request.validate_wire()?;
+    // The stream has no typed error reply, so a run through a master that is gone fails only generically; the master
+    // is checked afterwards, so the connection is still marked for a new SSH sign-in.
+    let master = request.source.ssh_master.cloned();
     let deadline = Instant::now() + timeout;
     check_running(cancellation, deadline)?;
     let kind = if matches!(request.operation, POSTGRES_BACKUP_OPERATION | MYSQL_BACKUP_OPERATION) { StreamKind::Backup } else { StreamKind::Export };
@@ -222,7 +225,10 @@ fn run_with_export_driver(
     if result.is_err() && child.try_wait().ok().flatten().is_none() {
         terminate(&mut child);
     }
-    result
+    match (result, master) {
+        (Err(error), Some(master)) if !matches!(error, ProbeError::Cancelled) && master.confirm_lost(path) => Err(ProbeError::Ssh(SshIssue::MasterUnavailable)),
+        (result, _) => result,
+    }
 }
 
 fn receive_stream(receiver: Receiver<Frame>, writer: &mut dyn Write, cancellation: &QueryCancellation, deadline: Instant) -> Result<Option<usize>, ProbeError> {

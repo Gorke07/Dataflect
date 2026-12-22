@@ -129,6 +129,7 @@ pub(crate) use postgres::{
     check_database_driver_cli, check_database_write_policy_cli,
     client_check::{CHECK_DATABASE_CLIENT_CONNECTION_ARG, run_database_client_check},
     recovery_runner::start as start_database_recovery_jobs,
+    ssh_master::start as start_database_ssh_masters,
 };
 pub(crate) use recovery_cli::{BACKGROUND_BACKUPS_ARG, run_database_backups_cli};
 
@@ -1378,6 +1379,7 @@ impl Render for DatabasePage {
                     ),
             )
             .child(self.postgres.panel(&p))
+            .when(self.postgres.ssh_reauth_needed(), |element| element.child(self.ssh_reauth_row(&p, cx)))
             .when_some(self.saved_query_notice, |element, message| {
                 element.child(
                     div()

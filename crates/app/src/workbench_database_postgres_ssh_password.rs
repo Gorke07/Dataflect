@@ -33,8 +33,19 @@ pub(super) fn deserialize_ssh_password_hops<'de, D: serde::Deserializer<'de>>(de
     Ok(hops)
 }
 
-/// A password held in memory, wiped when the last copy goes. A best effort: the allocator or the OS may have copies.
-struct Secret(String);
+/// A password (or an answer to a server question) held in memory, wiped when the last copy goes. A best effort: the
+/// allocator or the OS may have copies.
+pub(super) struct Secret(String);
+
+impl Secret {
+    pub(super) fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    pub(super) fn expose(&self) -> &str {
+        &self.0
+    }
+}
 
 impl Drop for Secret {
     fn drop(&mut self) {
@@ -116,7 +127,12 @@ impl SshPasswords {
 
 /// How a hop signs in, as the connection form and its picker show it.
 pub(super) fn method_label(endpoint: &super::Endpoint, hop: u8) -> &'static str {
-    if endpoint.ssh_password_hops().contains(&hop) { super::t("Password") } else { super::t("Key or agent") }
+    match (endpoint.ssh_password_hops().contains(&hop), endpoint.ssh_interactive_hops().contains(&hop)) {
+        (true, true) => super::t("Password and one-time code"),
+        (false, true) => super::t("One-time code"),
+        (true, false) => super::t("Password"),
+        (false, false) => super::t("Key or agent"),
+    }
 }
 
 impl super::DatabasePage {

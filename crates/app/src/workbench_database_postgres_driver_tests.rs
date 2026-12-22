@@ -684,3 +684,82 @@ fn catalog_marks_timescale_relations_it_lists() {
     assert!(parse(r#"[{"schema":"public","name":"metrics","role":"hypertable"}]"#, Engine::Mysql).is_err());
     assert!(parse("[]", Engine::Mysql).is_ok());
 }
+
+fn interactive_route() -> Endpoint {
+    let chain = endpoint().with_ssh_bastion(Some("edge")).unwrap().with_ssh_jumps(&jumps(&["outer", "inner"])).unwrap();
+    let marked = chain.with_ssh_password_hops(&[0]).unwrap().with_ssh_interactive_hops(&[0, 2]).unwrap();
+    marked.with_ssh_passwords(ssh_passwords(&[(0, "outer-pw")])).unwrap()
+}
+
+const MASTER_DIR: &str = "/tmp/dfm-0123456789ab";
+const MASTER_ID: &str = "0123456789abcdef0123456789abcdef";
+
+/// A route with question hops runs only through its master: every request built from the endpoint names it right
+/// after the route's passwords, and without one nothing is sent at all.
+#[test]
+fn normal_runs_carry_the_ssh_master() {
+    let route = interactive_route();
+    let request = Request::new("query", &route, "secret", Some("CA"), None);
+    assert_eq!(request.validate_wire(), Err(ProbeError::Ssh(SshIssue::MasterUnavailable)), "never without the master");
+    assert!(serde_json::to_vec(&request).is_err());
+    let master = super::super::ssh_master::Master::for_test(MASTER_DIR, MASTER_ID, &route);
+    let bound = route.clone().with_ssh_master(master.clone()).unwrap();
+    assert_eq!(bound, route, "the master takes no part in equality");
+    assert!(!format!("{bound:?}").contains(MASTER_ID), "the id stays out of debug output");
+    let request = Request::new("query", &bound, "secret", Some("CA"), None);
+    assert_eq!(request.validate_wire(), Ok(()));
+    assert_eq!(
+        serde_json::to_string(&request).unwrap(),
+        format!(
+            r#"{{"operation":"query","source":{{"engine":"postgres","host":"database.example","port":5432,"database":"inventory","user":"db_reader","password":"secret","read_only":true,"ca_certificate_pem":"CA","ssh_bastion":"edge","ssh_jumps":["outer","inner"],"ssh_auth":[{{"hop":0,"alias":"outer","password":"outer-pw"}}],"ssh_master":{{"dir":"{MASTER_DIR}","id":"{MASTER_ID}"}}}}}}"#
+        )
+    );
+    // A master started for another route is never attached, and a key-only route keeps its bytes.
+    let other = endpoint().with_ssh_bastion(Some("edge")).unwrap().with_ssh_interactive_hops(&[0]).unwrap();
+    assert!(other.clone().with_ssh_master(master.clone()).is_none());
+    assert!(endpoint().with_ssh_bastion(Some("edge")).unwrap().with_ssh_master(master).is_none(), "no question hops, no master");
+    let keys = serde_json::to_string(&Request::new("query", &endpoint().with_ssh_bastion(Some("edge")).unwrap(), "secret", None, None)).unwrap();
+    assert!(!keys.contains("ssh_master"), "{keys}");
+}
+
+/// Question hops are saved with the route (which hops, never an answer), need a bastion and hops of the route, and
+/// go when the route changes; a master goes with them.
+#[test]
+fn ssh_interactive_hops_persist_with_the_route() {
+    let route = interactive_route();
+    let saved = serde_json::to_value(&route).unwrap();
+    assert_eq!(saved["ssh_interactive_hops"], serde_json::json!([0, 2]));
+    assert_eq!(saved["ssh_password_hops"], serde_json::json!([0]));
+    let loaded: Endpoint = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(loaded, route);
+    assert!(loaded.validated() && loaded.ssh_master().is_none());
+    assert!(serde_json::to_value(endpoint()).unwrap().get("ssh_interactive_hops").is_none());
+    for invalid in [serde_json::json!([]), serde_json::json!([2, 0]), serde_json::json!([4])] {
+        let mut broken = saved.clone();
+        broken["ssh_interactive_hops"] = invalid.clone();
+        assert!(serde_json::from_value::<Endpoint>(broken).is_err(), "{invalid}");
+    }
+    assert!(endpoint().with_ssh_interactive_hops(&[0]).is_none(), "question hops need a bastion");
+    assert!(endpoint().with_ssh_bastion(Some("edge")).unwrap().with_ssh_interactive_hops(&[1]).is_none());
+    assert_ne!(route.clone().with_ssh_interactive_hops(&[2]).unwrap(), route, "the hops are part of the saved route");
+    let master = super::super::ssh_master::Master::for_test(MASTER_DIR, MASTER_ID, &route);
+    let bound = route.clone().with_ssh_master(master).unwrap();
+    assert!(bound.clone().with_ssh_bastion(Some("other")).unwrap().ssh_interactive_hops().is_empty());
+    assert!(bound.clone().with_ssh_bastion(Some("other")).unwrap().ssh_master().is_none());
+    assert!(bound.clone().with_ssh_jumps(&jumps(&["outer"])).unwrap().ssh_master().is_none());
+    assert!(bound.clone().with_ssh_interactive_hops(&[2]).unwrap().ssh_master().is_none(), "other hops, another sign-in");
+    assert!(bound.clone().with_ssh_interactive_hops(&[0, 2]).unwrap().ssh_master().is_some());
+    let sqlserver = Endpoint::parse_for(Engine::SqlServer, "reader@db.example Fixture").unwrap();
+    assert!(sqlserver.with_ssh_interactive_hops(&[0]).is_none());
+}
+
+#[test]
+fn ssh_master_unavailable_is_a_stable_code() {
+    let parse = |response: &[u8]| parse_response::<Verification>(response, PROBE_RESPONSE_BYTES).map(|receipt| receipt.profile_verified);
+    let reply = br#"{"ssh_issue":{"code":"ssh_master_unavailable"},"error":"The SSH connection that answered the server's questions is closed."}"#;
+    assert_eq!(parse(reply), Err(ProbeError::Ssh(SshIssue::MasterUnavailable)));
+    assert!(ssh_master::master_unavailable(reply));
+    assert!(!ssh_master::master_unavailable(br#"{"ssh_issue":{"code":"connection_failed"}}"#));
+    assert!(!ssh_master::master_unavailable(br#"{"profile_verified":true}"#));
+    assert_eq!(parse(br#"{"ssh_issue":{"code":"ssh_master_unavailable","hop":0}}"#), Err(ProbeError::InvalidResponse));
+}

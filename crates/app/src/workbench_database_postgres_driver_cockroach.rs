@@ -60,6 +60,7 @@ impl Request<'_> {
             || source.ssh_bastion.is_some()
             || !source.ssh_jumps.is_empty()
             || !source.ssh_auth.is_empty()
+            || source.ssh_master.is_some()
             || source.client_identity_required
             || source.client_certificate_pem.is_some()
             || source.client_private_key_pem.is_some()

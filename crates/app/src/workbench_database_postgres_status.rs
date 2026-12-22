@@ -11,6 +11,7 @@ impl Notice {
             Self::InvalidSessionTimeZone => t("Enter a UTC offset from -13:59 to +14:00, such as +00:00."),
             Self::InvalidCertificate => t("Choose a PEM certificate file no larger than 32 KiB."),
             Self::InvalidSshPassword => t("Enter an SSH password of up to 1024 bytes on a single line."),
+            Self::SshTooManyQuestions => t("The SSH sign-in did not finish after several questions. Check the answers and connect again."),
             Self::InvalidClientIdentity => t("Choose a PEM client certificate and an unencrypted PEM private key."),
             Self::DatabaseAccessDenied => t("The database account does not have permission to open this database."),
             Self::DuckDbFileAccessDenied => t("Dataflect is not allowed to read this DuckDB file. Check its permissions, or choose another file."),
@@ -95,8 +96,9 @@ impl Notice {
                     }
                     driver::SshIssue::AuthRejected { .. } => t("The SSH server did not accept the password. Check the SSH password and try again."),
                     driver::SshIssue::InteractiveRequired { .. } => {
-                        t("The SSH server asked for more than a password, such as a one-time code. Dataflect cannot answer that yet.")
+                        t("The SSH server asked a question, such as a one-time code. Choose One-time code for that host in the connection's SSH sign-in.")
                     }
+                    driver::SshIssue::MasterUnavailable => t("The SSH sign-in that answered the server's questions has ended. Sign in again to continue."),
                 },
                 driver::ProbeError::SshHostKey(issue) => issue.label(),
                 driver::ProbeError::InvalidResponse | driver::ProbeError::DriverFailed => t("The database driver could not complete the request."),
@@ -142,6 +144,7 @@ impl PostgresPreview {
                     match work.kind {
                         WorkKind::Profiles => t("Reading saved connections…"),
                         WorkKind::TestingConnection => t("Testing database connection…"),
+                        WorkKind::SigningInSsh => t("Signing in to SSH…"),
                         WorkKind::Certificate => t("Choosing a CA certificate…"),
                         WorkKind::ClientIdentityFiles => t("Reading TLS client identity…"),
                         WorkKind::SshHosts => t("Reading SSH hosts…"),

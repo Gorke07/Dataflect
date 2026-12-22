@@ -72,6 +72,7 @@ impl Request<'_> {
             || source.ssh_bastion.is_some()
             || !source.ssh_jumps.is_empty()
             || !source.ssh_auth.is_empty()
+            || source.ssh_master.is_some()
             || source.mysql_session_time_zone.is_some()
         {
             return Err(ProbeError::Rejected);

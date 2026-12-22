@@ -6134,7 +6134,23 @@ Password: {}
 The SSH password is kept in memory while connected.	
 Saved in the system credential store only when the connection is saved with its password.	
 Choose how each SSH host signs in. Keys and the SSH agent are always tried first.	
-Keys and the SSH agent are tried first. Choose a password for hosts that need one.	
 The SSH server did not accept the password. Check the SSH password and try again.	
-The SSH server asked for more than a password, such as a one-time code. Dataflect cannot answer that yet.	
 Enter an SSH password of up to 1024 bytes on a single line.	
+Password and one-time code	
+One-time code	
+Password and one-time code…	
+The server's question is shown at connect time.	
+One-time code: {}	
+Keys and the SSH agent are tried first. Choose a password or a one-time code for hosts that need one.	
+The SSH sign-in did not finish after several questions. Check the answers and connect again.	
+Signing in to SSH…	
+The SSH server asked a question, such as a one-time code. Choose One-time code for that host in the connection's SSH sign-in.	
+The SSH sign-in that answered the server's questions has ended. Sign in again to continue.	
+The SSH server did not accept the answer. Check it and try again.	
+SSH sign-in for {}	
+{} (hop {} of {}) asks, as {}:	
+This text comes from the server. Dataflect sends your answer once and never stores it. Press Escape to cancel.	
+Send answer	
+Enter an answer of up to 1024 bytes on a single line.	
+Sign in to SSH again	
+This connection's SSH sign-in has ended. Nothing runs until you sign in again.	

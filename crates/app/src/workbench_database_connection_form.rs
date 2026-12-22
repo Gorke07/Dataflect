@@ -25,6 +25,11 @@ pub(super) struct ConnectionForm {
     /// The hops that sign in with a password (jump hosts from 0, the bastion last), and the passwords typed for them.
     ssh_password_hops: Vec<u8>,
     ssh_passwords: Option<ssh_password::SshPasswords>,
+    /// The hops whose servers ask questions such as a one-time code, and the master a Test signed in to: kept while
+    /// the form is open, so another Test or Connect does not ask for a new code; dropped (stopped) with the form or
+    /// when the route changes.
+    ssh_interactive_hops: Vec<u8>,
+    ssh_master: Option<ssh_master::Master>,
     focus: FocusHandle,
     name: Entity<TextField>,
     host: Entity<TextField>,
@@ -143,6 +148,8 @@ impl ConnectionForm {
             ssh_jumps: Vec::new(),
             ssh_password_hops: Vec::new(),
             ssh_passwords: None,
+            ssh_interactive_hops: Vec::new(),
+            ssh_master: None,
             focus: cx.focus_handle(),
             name,
             host,
@@ -248,17 +255,38 @@ impl ConnectionForm {
         .with_mysql_session_time_zone(self.mysql_session_time_zone.as_deref())?
         .with_ssh_bastion(self.ssh_bastion.as_deref())?
         .with_ssh_jumps(&self.ssh_jumps)?
-        .with_ssh_password_hops(&self.ssh_password_hops)?;
+        .with_ssh_password_hops(&self.ssh_password_hops)?
+        .with_ssh_interactive_hops(&self.ssh_interactive_hops)?;
         let endpoint = match &self.ssh_passwords {
             Some(passwords) => endpoint.with_ssh_passwords(passwords.clone())?,
+            None => endpoint,
+        };
+        // The master signed in for this very route, if any; a route edited since then signs in anew.
+        let endpoint = match &self.ssh_master {
+            Some(master) => endpoint.clone().with_ssh_master(master.clone()).unwrap_or(endpoint),
             None => endpoint,
         };
         if let Some(identity) = &self.client_identity { endpoint.with_client_identity(identity.clone()) } else { Some(endpoint) }
     }
 
+    /// Keep the master a sign-in just started for this form's route, for its Test and Connect; `false` when the
+    /// route changed meanwhile.
+    pub(super) fn keep_ssh_master(&mut self, master: ssh_master::Master) -> bool {
+        let fits = self.ssh_bastion.is_some() && {
+            let hops: Vec<&str> = self.ssh_jumps.iter().map(String::as_str).chain(self.ssh_bastion.as_deref()).collect();
+            master.fits_hops(&hops)
+        };
+        if fits {
+            self.ssh_master = Some(master);
+        }
+        fits
+    }
+
     fn clear_ssh_sign_in(&mut self) {
         self.ssh_password_hops.clear();
         self.ssh_passwords = None;
+        self.ssh_interactive_hops.clear();
+        self.ssh_master = None;
     }
 
     /// Take the route a picker returned: its bastion, jump hosts and password hops, keeping typed passwords only for
@@ -267,6 +295,10 @@ impl ConnectionForm {
         self.ssh_bastion = endpoint.ssh_bastion().map(str::to_owned);
         self.ssh_jumps = endpoint.ssh_jumps().to_vec();
         self.ssh_password_hops = endpoint.ssh_password_hops().to_vec();
+        self.ssh_interactive_hops = endpoint.ssh_interactive_hops().to_vec();
+        if self.ssh_master.as_ref().is_some_and(|master| !master.fits(endpoint)) {
+            self.ssh_master = None;
+        }
         let hops = &self.ssh_password_hops;
         self.ssh_passwords = self.ssh_passwords.take().and_then(|passwords| {
             let kept = passwords.hops().filter(|hop| hops.contains(hop)).filter_map(|hop| Some((hop, passwords.get(hop)?.to_owned()))).collect();
@@ -481,6 +513,12 @@ impl DatabasePage {
             self.pick_connection_form_ssh_password(hop, Some(if saving { FormAction::Save } else { FormAction::Test }), window, cx);
             return;
         }
+        // A route whose servers ask questions is tested through a master the user signs in to first; the form keeps
+        // it until it closes.
+        if !endpoint.ssh_interactive_hops().is_empty() && endpoint.ssh_master().is_none() {
+            self.begin_ssh_sign_in(endpoint, ssh_master::AfterSignIn::Retry(ssh_host_keys::Retry::VerifyForm { saving }), window, cx);
+            return;
+        }
         let ca = form.ca.clone();
         let remember = form.remember;
         let identity = endpoint.client_identity().cloned();
@@ -489,7 +527,12 @@ impl DatabasePage {
             return;
         }
         let profile = if saving {
-            match Profile::new(form.name.read(cx).text(), endpoint.clone().without_client_identity().without_ssh_passwords(), ca.clone(), form.environment) {
+            match Profile::new(
+                form.name.read(cx).text(),
+                endpoint.clone().without_client_identity().without_ssh_passwords().without_ssh_master(),
+                ca.clone(),
+                form.environment,
+            ) {
                 Ok(profile) => Some(profile),
                 Err(_) => {
                     self.show_connection_form_error(Notice::InvalidProfile, window);
@@ -767,22 +810,51 @@ impl DatabasePage {
         let Some(form) = self.postgres.connection_form.as_ref() else { return };
         let Some(endpoint) = form.endpoint(cx) else { return };
         let Some(alias) = endpoint.ssh_hops().get(usize::from(hop)).map(|alias| workspace::display_text(alias)) else { return };
-        let items = vec![pick_item(t("Key or agent"), None), pick_item(t("Password…"), None)];
-        let current = usize::from(endpoint.ssh_password_hops().contains(&hop));
+        // A server that asks a one-time code may ask for the password first; the driver answers that from the hop's
+        // password and the code from the user, so the code choice comes with and without a password.
+        let items = vec![
+            pick_item(t("Key or agent"), None),
+            pick_item(t("Password…"), None),
+            pick_item(t("One-time code"), Some(t("The server's question is shown at connect time.").to_owned())),
+            pick_item(t("Password and one-time code…"), None),
+        ];
+        let current = match (endpoint.ssh_password_hops().contains(&hop), endpoint.ssh_interactive_hops().contains(&hop)) {
+            (false, false) => 0,
+            (true, false) => 1,
+            (false, true) => 2,
+            (true, true) => 3,
+        };
         let picker = cx.new(|cx| {
             Picker::new(vec![Source::List { prefix: "", items }], &tf("Sign-in for {}", &[&alias]), "", Some(Pick::Item { source: 0, index: current }), cx)
         });
         self.set_postgres_picker(
             picker,
             move |page, _, pick, window, cx| match pick {
-                Pick::Item { source: 0, index: 0 } => {
+                Pick::Item { source: 0, index: index @ 0..=3 } => {
+                    let (password, interactive) = (index % 2 == 1, index >= 2);
                     if let Some(form) = page.postgres.connection_form.as_mut() {
-                        form.ssh_password_hops.retain(|&entry| entry != hop);
-                        form.ssh_passwords = form.ssh_passwords.take().and_then(|passwords| passwords.without(hop));
+                        if !password {
+                            form.ssh_password_hops.retain(|&entry| entry != hop);
+                            form.ssh_passwords = form.ssh_passwords.take().and_then(|passwords| passwords.without(hop));
+                        }
+                        let marked = form.ssh_interactive_hops.contains(&hop);
+                        if interactive && !marked {
+                            form.ssh_interactive_hops.push(hop);
+                            form.ssh_interactive_hops.sort_unstable();
+                        } else if !interactive {
+                            form.ssh_interactive_hops.retain(|&entry| entry != hop);
+                        }
+                        // The master was signed in with the hops marked before.
+                        if interactive != marked {
+                            form.ssh_master = None;
+                        }
                     }
-                    page.dismiss_postgres_picker(window, cx);
+                    if password {
+                        page.pick_connection_form_ssh_password(hop, None, window, cx);
+                    } else {
+                        page.dismiss_postgres_picker(window, cx);
+                    }
                 }
-                Pick::Item { source: 0, index: 1 } => page.pick_connection_form_ssh_password(hop, None, window, cx),
                 _ => {}
             },
             window,

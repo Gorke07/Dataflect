@@ -6325,7 +6325,23 @@ Password: {}	Parola: {}
 The SSH password is kept in memory while connected.	SSH parolası bağlı kalındığı sürece yalnızca bellekte tutulur.
 Saved in the system credential store only when the connection is saved with its password.	Yalnızca bağlantı parolasıyla birlikte kaydedildiğinde sistem kimlik bilgisi deposuna kaydedilir.
 Choose how each SSH host signs in. Keys and the SSH agent are always tried first.	Her SSH sunucusunda nasıl oturum açılacağını seçin. Önce her zaman anahtarlar ve SSH ajanı denenir.
-Keys and the SSH agent are tried first. Choose a password for hosts that need one.	Önce anahtarlar ve SSH ajanı denenir. Parola isteyen sunucular için parola seçin.
 The SSH server did not accept the password. Check the SSH password and try again.	SSH sunucusu parolayı kabul etmedi. SSH parolasını kontrol edip yeniden deneyin.
-The SSH server asked for more than a password, such as a one-time code. Dataflect cannot answer that yet.	SSH sunucusu parolanın ötesinde, örneğin tek kullanımlık bir kod istedi. Dataflect bunu henüz yanıtlayamıyor.
 Enter an SSH password of up to 1024 bytes on a single line.	En fazla 1024 bayt uzunluğunda, tek satırlık bir SSH parolası girin.
+Password and one-time code	Parola ve tek kullanımlık kod
+One-time code	Tek kullanımlık kod
+Password and one-time code…	Parola ve tek kullanımlık kod…
+The server's question is shown at connect time.	Sunucunun sorusu bağlanırken gösterilir.
+One-time code: {}	Tek kullanımlık kod: {}
+Keys and the SSH agent are tried first. Choose a password or a one-time code for hosts that need one.	Önce anahtarlar ve SSH ajanı denenir. Parola ya da tek kullanımlık kod isteyen sunucular için bunu seçin.
+The SSH sign-in did not finish after several questions. Check the answers and connect again.	SSH oturum açma birkaç sorudan sonra da tamamlanmadı. Yanıtları kontrol edip yeniden bağlanın.
+Signing in to SSH…	SSH oturumu açılıyor…
+The SSH server asked a question, such as a one-time code. Choose One-time code for that host in the connection's SSH sign-in.	SSH sunucusu tek kullanımlık kod gibi bir soru sordu. Bağlantının SSH oturum açma ayarında o sunucu için Tek kullanımlık kod'u seçin.
+The SSH sign-in that answered the server's questions has ended. Sign in again to continue.	Sunucunun sorularını yanıtlayan SSH oturumu sona erdi. Devam etmek için yeniden oturum açın.
+The SSH server did not accept the answer. Check it and try again.	SSH sunucusu yanıtı kabul etmedi. Yanıtı kontrol edip yeniden deneyin.
+SSH sign-in for {}	{} için SSH oturum açma
+{} (hop {} of {}) asks, as {}:	{0} ({2} sunucudan {1}.), {3} olarak soruyor:
+This text comes from the server. Dataflect sends your answer once and never stores it. Press Escape to cancel.	Bu metin sunucudan geliyor. Dataflect yanıtınızı bir kez gönderir ve hiçbir yerde saklamaz. İptal etmek için Escape'e basın.
+Send answer	Yanıtı gönder
+Enter an answer of up to 1024 bytes on a single line.	En fazla 1024 bayt uzunluğunda, tek satırlık bir yanıt girin.
+Sign in to SSH again	SSH'de yeniden oturum aç
+This connection's SSH sign-in has ended. Nothing runs until you sign in again.	Bu bağlantının SSH oturumu sona erdi. Yeniden oturum açana kadar hiçbir işlem çalışmaz.

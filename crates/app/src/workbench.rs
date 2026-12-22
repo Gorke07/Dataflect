@@ -17,7 +17,7 @@ pub(crate) use database_glue::{
     BACKGROUND_BACKUPS_ARG, CHECK_DATABASE_AUDIT_ENROLLMENT_ARG, CHECK_DATABASE_CLIENT_CONNECTION_ARG, CHECK_DATABASE_DRIVER_ARG,
     CHECK_DATABASE_WRITE_POLICY_ARG, SEND_DATABASE_AUDIT_HEARTBEAT_ARG, check_database_audit_enrollment, check_database_driver_cli,
     check_database_write_policy_cli, keys as database_keys, run_database_backups_cli, run_database_client_check, send_database_audit_heartbeat,
-    start_database_audit_heartbeat, start_database_recovery_jobs,
+    start_database_audit_heartbeat, start_database_recovery_jobs, start_database_ssh_masters,
 };
 
 actions!(

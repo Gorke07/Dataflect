@@ -18,6 +18,8 @@ use crate::database_sql_completion::PostgresCompletionRelation;
 
 #[path = "workbench_database_postgres_driver_protocol.rs"]
 mod protocol;
+#[path = "workbench_database_postgres_driver_ssh_master.rs"]
+pub(super) mod ssh_master;
 use protocol::NATIVE_PROTOCOL_ARG;
 pub(super) use protocol::check_compatibility;
 
@@ -343,10 +345,13 @@ pub(super) enum SshIssue {
     AuthRejected {
         hop: u8,
     },
-    /// A password hop's server asked for more than the password, such as a one-time code.
+    /// A hop's server asked a question no answer was sent for, such as a one-time code.
     InteractiveRequired {
         hop: u8,
     },
+    /// The SSH master that answered the server's questions for this connection is gone: the run did not connect
+    /// (stage 2 of the SSH password design). Signing in again starts it anew.
+    MasterUnavailable,
 }
 
 impl fmt::Display for ProbeError {
@@ -375,6 +380,7 @@ impl fmt::Display for ProbeError {
             Self::Ssh(SshIssue::ConnectionFailed) => "Could not connect through the SSH bastion. Check the alias, authentication and trusted host key.",
             Self::Ssh(SshIssue::AuthRejected { .. }) => "The SSH server did not accept the password.",
             Self::Ssh(SshIssue::InteractiveRequired { .. }) => "The SSH server asked for more than a password.",
+            Self::Ssh(SshIssue::MasterUnavailable) => "The SSH connection that answered the server's questions is closed.",
             Self::SshHostKey(super::ssh_host_keys::HostKeyIssue::Unknown(_)) => "An SSH host key is not trusted yet.",
             Self::SshHostKey(super::ssh_host_keys::HostKeyIssue::Changed(_)) => "An SSH host key differs from the one on file.",
         })
@@ -873,6 +879,7 @@ fn run_with_driver_reporting(
     script_started: Option<oneshot::Sender<()>>,
 ) -> Result<Vec<u8>, DriverRunError> {
     request.validate_wire().map_err(DriverRunError::BeforeRequest)?;
+    let master = request.source.ssh_master.cloned();
     let deadline = Instant::now() + timeout;
     let event = if cfg!(windows) && matches!(request.operation, "query" | "explain") && request.source.engine == "sqlserver" && request.source.read_only {
         Some(recovery_cancel::Event::new().map_err(DriverRunError::BeforeRequest)?)
@@ -921,6 +928,13 @@ fn run_with_driver_reporting(
         Ok(response) if is_policy_denied(&response) => Err(ProbeError::PolicyDenied),
         other => other,
     };
+    // Whatever the operation, a reply that the connection's master is gone marks the connection as needing to sign
+    // in again; the reply itself still reaches the caller as its error.
+    if let (Ok(response), Some(master)) = (&result, &master)
+        && ssh_master::master_unavailable(response)
+    {
+        master.mark_lost();
+    }
     result.map_err(|error| match error {
         // Serialization rejected the request before the companion could
         // decode it, even when the unusable identity was a nested source.
@@ -1064,6 +1078,11 @@ struct Source<'a> {
     ssh_auth: Vec<SshAuth<'a>>,
     /// A password hop whose password is not attached: such a request is never sent.
     ssh_password_missing: bool,
+    /// The SSH master the run goes through (stage 2): present exactly when the route has hops that ask the server's
+    /// questions, so such a route never connects on its own, where it could not answer them.
+    ssh_master: Option<&'a super::ssh_master::Master>,
+    /// A route with question hops but no master: such a request is never sent.
+    ssh_master_missing: bool,
     mysql_session_time_zone: Option<&'a str>,
     client_identity_required: bool,
 }
@@ -1080,6 +1099,13 @@ impl std::fmt::Debug for SshAuth<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("SshAuth").field("hop", &self.hop).field("alias", &self.alias).finish_non_exhaustive()
     }
+}
+
+/// `source.ssh_master` of a normal run: the master's directory and id, as its start named them.
+#[derive(Serialize)]
+struct SshMasterBinding<'a> {
+    dir: &'a str,
+    id: &'a str,
 }
 
 /// The `ssh_auth` entries of a route, and whether any password hop has no password attached.
@@ -1115,6 +1141,14 @@ impl Source<'_> {
         if self.ssh_password_missing || !self.ssh_auth.is_empty() && self.ssh_bastion.is_none() {
             return Err(ProbeError::Rejected);
         }
+        // A route whose hops ask the server's questions runs only through the master that answered them: without one
+        // OpenSSH would try to sign in on its own, which a one-time code cannot survive.
+        if self.ssh_master_missing {
+            return Err(ProbeError::Ssh(SshIssue::MasterUnavailable));
+        }
+        if self.ssh_master.is_some() && self.ssh_bastion.is_none() {
+            return Err(ProbeError::Rejected);
+        }
         match (self.client_certificate_pem, self.client_private_key_pem) {
             (None, None) if !self.client_identity_required => Ok(()),
             (Some(_), Some(_)) if self.read_only && self.ssh_bastion.is_none() => Ok(()),
@@ -1143,7 +1177,7 @@ impl Serialize for Source<'_> {
             ("ssh_bastion", self.ssh_bastion),
             ("mysql_session_time_zone", self.mysql_session_time_zone),
         ];
-        let jumps = usize::from(!self.ssh_jumps.is_empty()) + usize::from(!self.ssh_auth.is_empty());
+        let jumps = usize::from(!self.ssh_jumps.is_empty()) + usize::from(!self.ssh_auth.is_empty()) + usize::from(self.ssh_master.is_some());
         let mut source = serializer.serialize_struct("Source", 7 + jumps + optional.iter().filter(|(_, field)| field.is_some()).count())?;
         source.serialize_field("engine", self.engine)?;
         source.serialize_field("host", self.host)?;
@@ -1161,6 +1195,11 @@ impl Serialize for Source<'_> {
             }
             if name == "ssh_bastion" && !self.ssh_auth.is_empty() {
                 source.serialize_field("ssh_auth", &self.ssh_auth)?;
+            }
+            if name == "ssh_bastion"
+                && let Some(master) = self.ssh_master
+            {
+                source.serialize_field("ssh_master", &SshMasterBinding { dir: master.dir(), id: master.id() })?;
             }
         }
         source.end()
@@ -1199,6 +1238,8 @@ impl<'a> Request<'a> {
             ssh_jumps: endpoint.ssh_jumps(),
             ssh_auth,
             ssh_password_missing,
+            ssh_master: endpoint.ssh_master(),
+            ssh_master_missing: !endpoint.ssh_interactive_hops().is_empty() && endpoint.ssh_master().is_none(),
             mysql_session_time_zone: endpoint.mysql_session_time_zone(),
             client_identity_required: endpoint.client_identity_required(),
         };
@@ -1331,39 +1372,55 @@ fn parse_response<T: DeserializeOwned>(output: &[u8], limit: u64) -> Result<T, P
         #[serde(rename = "error")]
         _legacy_error: Option<String>,
     }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct SshIssueReceipt {
-        code: SshCode,
-        host_key: Option<super::ssh_host_keys::HostKeyReceipt>,
-        /// The hop of a password sign-in failure.
-        hop: Option<u8>,
-    }
-    /// Every `ssh_issue` code: the plain ones, and the two that carry a host key.
-    #[derive(Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    enum SshCode {
-        InvalidAlias,
-        TlsRequired,
-        ClientUnavailable,
-        ConnectionFailed,
-        HostKeyUnknown,
-        HostKeyChanged,
-        SshAuthRejected,
-        SshInteractiveRequired,
-    }
-
     if output.len() as u64 > limit {
         return Err(ProbeError::InvalidResponse);
     }
     let result = serde_json::from_slice::<Reply<T>>(output).map_err(|_| ProbeError::InvalidResponse)?;
     match result {
         Reply::ReadFailure(receipt) => Err(receipt.native_read_issue.code.into_probe_error()),
-        Reply::Ssh(SshRejected { ssh_issue: SshIssueReceipt { code, host_key, hop }, .. }) => Err(match (code, host_key, hop) {
+        Reply::Ssh(SshRejected { ssh_issue, .. }) => Err(ssh_issue.into_probe_error()),
+        Reply::Success(reply) => Ok(reply),
+        Reply::Rejected(Rejected { error }) if error == "The SQL preview reached its time limit." => Err(ProbeError::TimedOut),
+        Reply::Rejected(Rejected { error }) if !error.is_empty() => Err(ProbeError::Rejected),
+        _ => Err(ProbeError::InvalidResponse),
+    }
+}
+
+/// A reply's `ssh_issue`: its code, and the host key or hop the codes that need one carry.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SshIssueReceipt {
+    code: SshCode,
+    host_key: Option<super::ssh_host_keys::HostKeyReceipt>,
+    /// The hop of a password or question sign-in failure.
+    hop: Option<u8>,
+}
+
+/// Every `ssh_issue` code: the plain ones, the two that carry a host key and the two that carry a hop.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SshCode {
+    InvalidAlias,
+    TlsRequired,
+    ClientUnavailable,
+    ConnectionFailed,
+    HostKeyUnknown,
+    HostKeyChanged,
+    SshAuthRejected,
+    SshInteractiveRequired,
+    SshMasterUnavailable,
+}
+
+impl SshIssueReceipt {
+    /// The error a reply's `ssh_issue` stands for; a code with a field it does not carry, or without one it needs, is
+    /// an invalid response.
+    fn into_probe_error(self) -> ProbeError {
+        match (self.code, self.host_key, self.hop) {
             (SshCode::InvalidAlias, None, None) => ProbeError::Ssh(SshIssue::InvalidAlias),
             (SshCode::TlsRequired, None, None) => ProbeError::Ssh(SshIssue::TlsRequired),
             (SshCode::ClientUnavailable, None, None) => ProbeError::Ssh(SshIssue::ClientUnavailable),
             (SshCode::ConnectionFailed, None, None) => ProbeError::Ssh(SshIssue::ConnectionFailed),
+            (SshCode::SshMasterUnavailable, None, None) => ProbeError::Ssh(SshIssue::MasterUnavailable),
             (SshCode::HostKeyUnknown, Some(key), None) => key.unknown().map_or(ProbeError::InvalidResponse, ProbeError::SshHostKey),
             (SshCode::HostKeyChanged, Some(key), None) => key.changed().map_or(ProbeError::InvalidResponse, ProbeError::SshHostKey),
             (SshCode::SshAuthRejected, None, Some(hop)) if usize::from(hop) <= client_identity::MAX_SSH_JUMPS => {
@@ -1373,11 +1430,7 @@ fn parse_response<T: DeserializeOwned>(output: &[u8], limit: u64) -> Result<T, P
                 ProbeError::Ssh(SshIssue::InteractiveRequired { hop })
             }
             _ => ProbeError::InvalidResponse,
-        }),
-        Reply::Success(reply) => Ok(reply),
-        Reply::Rejected(Rejected { error }) if error == "The SQL preview reached its time limit." => Err(ProbeError::TimedOut),
-        Reply::Rejected(Rejected { error }) if !error.is_empty() => Err(ProbeError::Rejected),
-        _ => Err(ProbeError::InvalidResponse),
+        }
     }
 }
 
