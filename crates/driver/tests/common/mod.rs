@@ -725,26 +725,33 @@ impl Drop for Bastion {
     }
 }
 
-/// The image of [`PasswordServer`]: Alpine with OpenSSH (built with PAM), `socat` and the Google Authenticator PAM
-/// module. Never pulled or built by a test; build it once with
-/// `printf 'FROM alpine:3.22.8\nRUN apk add --no-cache openssh-server-pam linux-pam socat google-authenticator\n' |
-/// docker build -t dataflect-test-sshd:1 -` (`DATAFLECT_TEST_SSHD_IMAGE` names another).
-pub const SSHD_IMAGE: &str = "dataflect-test-sshd:1";
+/// The image of [`PasswordServer`]: Alpine with OpenSSH (built with PAM), `socat`, the Google Authenticator PAM
+/// module and a fixed-code PAM module (`tests/sshd/pam_dataflect_code.c`). Never pulled or built by a test; build it
+/// once with `docker build -t dataflect-test-sshd:2 crates/driver/tests/sshd` (`DATAFLECT_TEST_SSHD_IMAGE` names
+/// another). Version 2 adds the fixed-code module; version 1 lacks it, so the tag changed with it.
+pub const SSHD_IMAGE: &str = "dataflect-test-sshd:2";
 
 /// The users of [`PasswordServer`] and their passwords: one per server, so a chain proves each hop got its own.
 pub const SSH_PASSWORD_USER: (&str, &str) = ("dfpass", "Pass-Hop-1");
 pub const SSH_KBD_USER: (&str, &str) = ("dfkbd", "Kbd-Hop-2");
 pub const SSH_OTP_USER: (&str, &str) = ("dfotp", "Otp-Hop-3");
+pub const SSH_CODE_USER: (&str, &str) = ("dfcode", "Code-Hop-4");
+/// The one code the `code` server accepts, and its question as the client hands it to askpass after its own
+/// `(user@host) ` prefix.
+pub const SSH_CODE: &str = "246810";
+pub const SSH_CODE_QUESTION: &str = "One-time code:";
 
 /// OpenSSH servers that accept passwords, in a disposable Linux container (an unprivileged macOS `sshd` asks for a
 /// password but can never accept one). Three servers share the container's users:
 /// - `pw`: the password method only (`UsePAM no`), for [`SSH_PASSWORD_USER`];
 /// - `kbd`: keyboard-interactive only, through PAM's `pam_unix`, whose question is `Password:`, for [`SSH_KBD_USER`];
-/// - `otp`: keyboard-interactive with a password and then a one-time code (`Verification code:`), for [`SSH_OTP_USER`].
+/// - `otp`: keyboard-interactive with a password and then a one-time code (`Verification code:`), for [`SSH_OTP_USER`];
+/// - `code`: keyboard-interactive with only a fixed one-time code ([`SSH_CODE`], asked as `One-time code: `), for
+///   [`SSH_CODE_USER`].
 ///
 /// Each port in `forward` is forwarded from the container's loopback to the host's, so a hop inside the container
 /// reaches the host's database and the local [`Bastion`] at the same `127.0.0.1` address (and the database's
-/// certificate still matches). The client configuration is the local fixture's with these three aliases added.
+/// certificate still matches). The client configuration is the local fixture's with these four aliases added.
 pub struct PasswordServer {
     name: String,
     dir: tempfile::TempDir,
@@ -771,20 +778,22 @@ impl PasswordServer {
         checked(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", &path("host_key")]));
         // The container's own loopback reaches each forwarded host port, then sshd starts its three servers.
         let mut script = String::from("#!/bin/sh\nset -e\n");
-        for (user, password) in [SSH_PASSWORD_USER, SSH_KBD_USER, SSH_OTP_USER] {
+        for (user, password) in [SSH_PASSWORD_USER, SSH_KBD_USER, SSH_OTP_USER, SSH_CODE_USER] {
             script.push_str(&format!("adduser -D -s /bin/sh {user}\necho '{user}:{password}' | chpasswd\n"));
         }
-        script.push_str(
+        script.push_str(&format!(
             "install -m 600 /fixture/host_key /etc/ssh/fixture_host_key\n\
              su dfotp -c 'google-authenticator -t -d -f -r 3 -R 30 -w 3 -q -s /home/dfotp/.google_authenticator'\n\
              printf 'auth required pam_unix.so\\naccount required pam_unix.so\\nsession required pam_permit.so\\n' > /etc/pam.d/sshd\n\
-             printf 'auth required pam_unix.so\\nauth required pam_google_authenticator.so\\naccount required pam_unix.so\\nsession required pam_permit.so\\n' > /etc/pam.d/sshd-otp\n",
-        );
+             printf 'auth required pam_unix.so\\nauth required pam_google_authenticator.so\\naccount required pam_unix.so\\nsession required pam_permit.so\\n' > /etc/pam.d/sshd-otp\n\
+             printf 'auth required pam_dataflect_code.so code={SSH_CODE}\\naccount required pam_permit.so\\nsession required pam_permit.so\\n' > /etc/pam.d/sshd-code\n",
+        ));
         let common = "HostKey /etc/ssh/fixture_host_key\nPubkeyAuthentication yes\nAllowTcpForwarding yes\nPermitTTY no\nPerSourcePenalties no\nMaxAuthTries 10\nLogLevel VERBOSE\n";
         for (name, port, settings, user) in [
             ("pw", 2222, "UsePAM no\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\n", SSH_PASSWORD_USER.0),
             ("kbd", 2223, "UsePAM yes\nPasswordAuthentication no\nKbdInteractiveAuthentication yes\n", SSH_KBD_USER.0),
             ("otp", 2224, "UsePAM yes\nPAMServiceName sshd-otp\nPasswordAuthentication no\nKbdInteractiveAuthentication yes\n", SSH_OTP_USER.0),
+            ("code", 2225, "UsePAM yes\nPAMServiceName sshd-code\nPasswordAuthentication no\nKbdInteractiveAuthentication yes\n", SSH_CODE_USER.0),
         ] {
             let config = format!("Port {port}\nPidFile /run/{name}.pid\nAllowUsers {user}\n{settings}{common}");
             script.push_str(&format!("printf '%s' '{config}' > /etc/ssh/{name}_config\n/usr/sbin/sshd.pam -f /etc/ssh/{name}_config -E /fixture/{name}.log\n"));
@@ -801,10 +810,10 @@ impl PasswordServer {
             // The container writes its logs and the ready marker here as root.
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
         }
-        let ports: Vec<u16> = (0..3).map(|_| TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()).collect();
+        let ports: Vec<u16> = (0..4).map(|_| TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()).collect();
         let name = format!("dataflect-sshd-test-{}-{}", std::process::id(), ports[0]);
         let mount = format!("{}:/fixture", dir.path().display());
-        let publish: Vec<String> = ports.iter().zip([2222, 2223, 2224]).map(|(host, inner)| format!("127.0.0.1:{host}:{inner}")).collect();
+        let publish: Vec<String> = ports.iter().zip([2222, 2223, 2224, 2225]).map(|(host, inner)| format!("127.0.0.1:{host}:{inner}")).collect();
         let mut args = vec!["run", "-d", "--rm", "--name", &name, "-v", &mount];
         for publish in &publish {
             args.extend(["-p", publish]);
@@ -823,7 +832,9 @@ impl PasswordServer {
         let known: String = ports.iter().map(|port| format!("[127.0.0.1]:{port} {key}")).collect();
         std::fs::write(server.path("known_hosts"), known).unwrap();
         let mut config = std::fs::read_to_string(local.config()).unwrap();
-        for ((alias, user), port) in [("pw", SSH_PASSWORD_USER.0), ("kbd", SSH_KBD_USER.0), ("otp", SSH_OTP_USER.0)].into_iter().zip(&ports) {
+        for ((alias, user), port) in
+            [("pw", SSH_PASSWORD_USER.0), ("kbd", SSH_KBD_USER.0), ("otp", SSH_OTP_USER.0), ("code", SSH_CODE_USER.0)].into_iter().zip(&ports)
+        {
             // A key the servers do not know: public keys are tried first and refused, then the password methods.
             config.push_str(&format!(
                 "Host {alias}\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
@@ -835,7 +846,7 @@ impl PasswordServer {
         Some(server)
     }
 
-    /// The client configuration: the local fixture's aliases and `pw`, `kbd` and `otp`.
+    /// The client configuration: the local fixture's aliases and `pw`, `kbd`, `otp` and `code`.
     pub fn config(&self) -> String {
         self.path("ssh_config").display().to_string()
     }
@@ -844,7 +855,7 @@ impl PasswordServer {
         self.dir.path().join(name)
     }
 
-    /// How many password checks server `name` (`pw`, `kbd` or `otp`) failed so far: the password method logs
+    /// How many password checks server `name` (`pw`, `kbd`, `otp` or `code`) failed so far: the password method logs
     /// `Failed password`, PAM `PAM: Authentication failure`.
     pub fn failures(&self, name: &str) -> usize {
         let log = std::fs::read_to_string(self.path(&format!("{name}.log"))).unwrap_or_default();

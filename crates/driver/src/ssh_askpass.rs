@@ -14,6 +14,11 @@
 //! passphrase or PIN prompt is refused and OpenSSH moves on to the next method. Every other prompt (a one-time code,
 //! a password change, a yes/no question) is refused and the chain is killed at once: OpenSSH goes on with an empty
 //! answer when askpass fails (checked), so refusing alone would still send something to the server.
+//!
+//! Stage 2 (`ssh_master.rs`): while an SSH master starts, a hop the request marks interactive may also be asked a
+//! server question (a one-time code). Such a question is answered only with an answer the app sent for exactly that
+//! hop and that question's digest, at most once; otherwise the chain is killed and the question is reported back,
+//! sanitized and marked as the server's text, so the app can ask the user and start again.
 // Without a Unix socket path (Windows) every password hop is refused before a broker exists, so the protocol types
 // below are compiled but unused there; they stay shared so the request is checked the same way on every platform.
 #![cfg_attr(not(unix), allow(dead_code))]
@@ -105,11 +110,33 @@ pub struct HopSecret {
     password: SharedSecret,
 }
 
-/// The password hops of one bastion, checked against its route.
+/// One entry of a master start's `interactive`: a hop that may be asked server questions, bound to its alias.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractiveHop {
+    hop: usize,
+    alias: String,
+}
+
+/// One entry of a master start's `answers`: the answer to one server question of one hop, named by the digest the
+/// driver reported for it ([`Question::digest`]).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HopAnswer {
+    hop: usize,
+    prompt_digest: String,
+    answer: SharedSecret,
+}
+
+/// The password and interactive hops of one bastion, checked against its route.
 #[derive(Debug)]
 pub(crate) struct Auth {
     /// The password of each hop, by hop number; `None` for a hop that keeps public keys only.
     passwords: Vec<Option<Arc<Secret>>>,
+    /// Whether each hop may be asked server questions: only while a master starts (stage 2).
+    interactive: Vec<bool>,
+    /// The answers the app sent for this master start, each usable once.
+    answers: Vec<HopAnswer>,
     /// This driver, as OpenSSH runs it for `SSH_ASKPASS`.
     askpass: std::path::PathBuf,
 }
@@ -117,28 +144,69 @@ pub(crate) struct Auth {
 /// The oldest OpenSSH that honours `SSH_ASKPASS_REQUIRE` (8.4, from its release notes): without it OpenSSH would
 /// want a `DISPLAY`, or read the terminal the app was started from.
 const OLDEST_OPENSSH: (u32, u32) = (8, 4);
+/// The most answers one master start takes: one hop rarely asks more than one question.
+const ANSWER_LIMIT: usize = 8;
 
 impl Auth {
     /// The password hops `entries` name for the route `aliases` (jump hosts, then the bastion), or none without any.
-    /// A hop outside the route, a hop named twice or an alias that is not the route's is an invalid route.
+    /// A hop outside the route, a hop named twice or an alias that is not the route's is an invalid route. The
+    /// bastion always goes through [`Auth::configure_interactive`]; this is its stage 1 form, for tests.
+    #[cfg(test)]
     pub(crate) fn configure(entries: &[HopSecret], aliases: &[String], ssh: &std::path::Path) -> Result<Option<Arc<Self>>, crate::ssh::SshIssue> {
-        if entries.is_empty() {
-            return Ok(None);
+        Self::configure_interactive(entries, &[], &[], aliases, ssh)
+    }
+
+    /// As [`Auth::configure`], with a master start's interactive hops and answers. Each interactive hop must name
+    /// its alias as the route does, once; each answer must be for an interactive hop, with a well-formed digest, and
+    /// no two answers may name the same question.
+    pub(crate) fn configure_interactive(
+        entries: &[HopSecret],
+        interactive: &[InteractiveHop],
+        answers: &[HopAnswer],
+        aliases: &[String],
+        ssh: &std::path::Path,
+    ) -> Result<Option<Arc<Self>>, crate::ssh::SshIssue> {
+        let invalid = crate::ssh::SshIssue::InvalidAlias;
+        if entries.is_empty() && interactive.is_empty() {
+            return if answers.is_empty() { Ok(None) } else { Err(invalid) };
         }
         let mut passwords: Vec<Option<Arc<Secret>>> = aliases.iter().map(|_| None).collect();
         for entry in entries {
-            let slot = passwords.get_mut(entry.hop).filter(|slot| slot.is_none()).ok_or(crate::ssh::SshIssue::InvalidAlias)?;
+            let slot = passwords.get_mut(entry.hop).filter(|slot| slot.is_none()).ok_or(invalid)?;
             if aliases[entry.hop] != entry.alias {
-                return Err(crate::ssh::SshIssue::InvalidAlias);
+                return Err(invalid);
             }
             *slot = Some(entry.password.0.clone());
         }
-        Self::platform(passwords, ssh)
+        let mut prompts = vec![false; aliases.len()];
+        for hop in interactive {
+            let slot = prompts.get_mut(hop.hop).filter(|slot| !**slot).ok_or(invalid)?;
+            if aliases[hop.hop] != hop.alias {
+                return Err(invalid);
+            }
+            *slot = true;
+        }
+        let well_formed = |answer: &HopAnswer| prompts.get(answer.hop).copied().unwrap_or(false) && valid_digest(&answer.prompt_digest);
+        if answers.len() > ANSWER_LIMIT
+            || !answers.iter().all(well_formed)
+            || answers
+                .iter()
+                .enumerate()
+                .any(|(index, answer)| answers[..index].iter().any(|earlier| earlier.hop == answer.hop && earlier.prompt_digest == answer.prompt_digest))
+        {
+            return Err(invalid);
+        }
+        Self::platform(passwords, prompts, answers.to_vec(), ssh)
     }
 
     /// Unix: this driver must be a file OpenSSH can run, and the client new enough to use it without a display.
     #[cfg(unix)]
-    fn platform(passwords: Vec<Option<Arc<Secret>>>, ssh: &std::path::Path) -> Result<Option<Arc<Self>>, crate::ssh::SshIssue> {
+    fn platform(
+        passwords: Vec<Option<Arc<Secret>>>,
+        interactive: Vec<bool>,
+        answers: Vec<HopAnswer>,
+        ssh: &std::path::Path,
+    ) -> Result<Option<Arc<Self>>, crate::ssh::SshIssue> {
         let unavailable = crate::ssh::SshIssue::ClientUnavailable;
         if !cfg!(any(target_os = "macos", target_os = "linux")) {
             return Err(unavailable);
@@ -148,24 +216,32 @@ impl Auth {
             .ok()
             .filter(|path| path.is_absolute() && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()))
             .ok_or(unavailable)?;
-        let mut version = std::process::Command::new(ssh);
-        version.arg("-V").env_clear().env("LC_ALL", "C").current_dir("/");
-        let (0, output) = crate::ssh_host_key::bounded_stderr(&mut version).ok_or(unavailable)? else { return Err(unavailable) };
-        if openssh_version(&String::from_utf8_lossy(&output)).is_none_or(|version| version < OLDEST_OPENSSH) {
+        if client_version(ssh).is_none_or(|version| version < OLDEST_OPENSSH) {
             return Err(unavailable);
         }
-        Ok(Some(Arc::new(Self { passwords, askpass })))
+        Ok(Some(Arc::new(Self { passwords, interactive, answers, askpass })))
     }
 
-    /// Windows has no Unix socket askpass path yet, and nobody has run one there: a password hop is refused honestly.
+    /// Windows has no Unix socket askpass path yet, and nobody has run one there: a password or interactive hop is
+    /// refused honestly.
     #[cfg(not(unix))]
-    fn platform(_: Vec<Option<Arc<Secret>>>, _: &std::path::Path) -> Result<Option<Arc<Self>>, crate::ssh::SshIssue> {
+    fn platform(_: Vec<Option<Arc<Secret>>>, _: Vec<bool>, _: Vec<HopAnswer>, _: &std::path::Path) -> Result<Option<Arc<Self>>, crate::ssh::SshIssue> {
         Err(crate::ssh::SshIssue::ClientUnavailable)
     }
 
     /// Whether hop `index` signs in with a password.
     pub(crate) fn password_hop(&self, index: usize) -> bool {
         self.passwords.get(index).is_some_and(Option::is_some)
+    }
+
+    /// Whether hop `index` may be asked a server question (a master start's interactive hop).
+    fn interactive_hop(&self, index: usize) -> bool {
+        self.interactive.get(index).copied().unwrap_or(false)
+    }
+
+    /// Whether hop `index` leaves batch mode for askpass: a password hop or an interactive one.
+    pub(crate) fn prompts(&self, index: usize) -> bool {
+        self.password_hop(index) || self.interactive_hop(index)
     }
 
     pub(crate) fn askpass(&self) -> &std::path::Path {
@@ -175,8 +251,76 @@ impl Auth {
     /// Password hops for tests of the command line, without a password check or an OpenSSH client.
     #[cfg(test)]
     pub(crate) fn for_test(hops: &[Option<&str>]) -> Arc<Self> {
-        Arc::new(Self { passwords: hops.iter().map(|hop| hop.map(|password| Arc::new(Secret(password.as_bytes().to_vec())))).collect(), askpass: "/x".into() })
+        Arc::new(Self {
+            passwords: hops.iter().map(|hop| hop.map(|password| Arc::new(Secret(password.as_bytes().to_vec())))).collect(),
+            interactive: vec![false; hops.len()],
+            answers: Vec::new(),
+            askpass: "/x".into(),
+        })
     }
+
+    /// Interactive hops for tests of the command line.
+    #[cfg(test)]
+    pub(crate) fn interactive_for_test(hops: &[bool]) -> Arc<Self> {
+        Arc::new(Self { passwords: hops.iter().map(|_| None).collect(), interactive: hops.to_vec(), answers: Vec::new(), askpass: "/x".into() })
+    }
+}
+
+/// The OpenSSH version `ssh -V` reports, if the client runs and says.
+pub(crate) fn client_version(ssh: &std::path::Path) -> Option<(u32, u32)> {
+    let mut version = std::process::Command::new(ssh);
+    version.arg("-V").env_clear().env("LC_ALL", "C").current_dir("/");
+    let (0, output) = crate::ssh_host_key::bounded_stderr(&mut version)? else { return None };
+    openssh_version(&String::from_utf8_lossy(&output))
+}
+
+/// A question digest as [`Question::digest`] writes it: 64 lowercase hexadecimal digits.
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The most characters of a server question reported to the app, as the design's prompt window shows.
+const QUESTION_LIMIT: usize = 160;
+
+/// A server question as the app gets it: the hop the driver assigned, the client-written `user@host` (the local
+/// client's configuration, not the server's words), the server's text (untrusted: sanitized and cut, never to be
+/// shown as anything but the server's words), and the digest an answer must name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Question {
+    hop: usize,
+    client: String,
+    server_text: String,
+    digest: String,
+}
+
+impl Question {
+    /// The question of a classified server prompt `(user@host) text` asked on `hop`.
+    fn from_prompt(hop: usize, prompt: &str) -> Option<Self> {
+        let (client, server) = prompt.strip_prefix('(')?.split_once(") ")?;
+        let client = sanitize(client);
+        let server_text = sanitize(server);
+        let digest = question_digest(hop, &client, &server_text);
+        Some(Self { hop, client, server_text, digest })
+    }
+}
+
+/// One line of at most [`QUESTION_LIMIT`] characters: control characters (ANSI sequences included, whose printable
+/// rest stays as plain text) and invisible or direction-changing characters become spaces, runs of white space become one, and the ends are trimmed. `classify`
+/// already refuses any prompt with a control character; this holds even if that changes.
+pub(crate) fn sanitize(text: &str) -> String {
+    // Direction overrides and invisible characters are not control characters, yet they could make the server's
+    // words look like, or reorder, the labels shown beside them: they go too.
+    let invisible = |char: char| matches!(char, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let cleaned: String = text.chars().map(|char| if char.is_control() || char.is_whitespace() || invisible(char) { ' ' } else { char }).collect();
+    cleaned.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ").chars().take(QUESTION_LIMIT).collect()
+}
+
+/// The digest an answer names: SHA-256 over a fixed label, the hop and both sanitized parts, so an answer fits only
+/// the question it was typed for, on the hop it was asked by.
+fn question_digest(hop: usize, client: &str, server_text: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(format!("dataflect-ssh-question-v1\n{hop}\n{client}\n{server_text}").as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The major and minor version of `ssh -V` output (`OpenSSH_10.3p1, LibreSSL 3.3.6`).
@@ -299,6 +443,10 @@ struct Calls {
     per_hop: [usize; HOPS],
     total: usize,
     verdict: Option<Verdict>,
+    /// Which of the app's answers were sent: each goes out at most once.
+    used: [bool; ANSWER_LIMIT],
+    /// The server question that ended the chain unanswered, for the app to ask.
+    question: Option<Question>,
 }
 
 /// The decision for one askpass call.
@@ -306,6 +454,8 @@ struct Calls {
 enum Decision {
     /// Answer with hop `n`'s password.
     Answer(usize),
+    /// Answer with the app's answer number `n`.
+    Reply(usize),
     /// Refuse, and let OpenSSH try its next method.
     Refuse,
     /// Refuse and kill the chain, with this verdict.
@@ -329,9 +479,27 @@ impl Calls {
                 self.answered[hop] = true;
                 Decision::Answer(hop)
             }
-            Prompt::ServerQuestion => Decision::End(Verdict::Interactive(hop)),
+            Prompt::ServerQuestion if !auth.interactive_hop(hop) => Decision::End(Verdict::Interactive(hop)),
+            Prompt::ServerQuestion => self.server_question(auth, hop, prompt.unwrap_or_default()),
             Prompt::Other => Decision::End(Verdict::Refused),
         }
+    }
+
+    /// A server question on an interactive hop: answered once with the app's answer for exactly this hop and
+    /// question. The same question again after its answer went out means the server refused it; any question
+    /// without an unused answer ends the chain and is reported, so the app can ask it.
+    fn server_question(&mut self, auth: &Auth, hop: usize, prompt: &str) -> Decision {
+        let Some(question) = Question::from_prompt(hop, prompt) else { return Decision::End(Verdict::Refused) };
+        let matching = |answer: &HopAnswer| answer.hop == hop && answer.prompt_digest == question.digest;
+        if let Some(index) = auth.answers.iter().enumerate().position(|(index, answer)| matching(answer) && !self.used[index]) {
+            self.used[index] = true;
+            return Decision::Reply(index);
+        }
+        if auth.answers.iter().enumerate().any(|(index, answer)| matching(answer) && self.used[index]) {
+            return Decision::End(Verdict::Rejected(hop));
+        }
+        self.question.get_or_insert(question);
+        Decision::End(Verdict::Interactive(hop))
     }
 }
 
@@ -356,6 +524,12 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn verdict(&self) -> Option<Verdict> {
         self.calls.lock().ok()?.verdict
+    }
+
+    /// The server question that ended the chain, when one did on an interactive hop.
+    pub(crate) fn question(&self) -> Option<Question> {
+        let calls = self.calls.lock().ok()?;
+        matches!(calls.verdict, Some(Verdict::Interactive(_))).then(|| calls.question.clone()).flatten()
     }
 }
 
@@ -444,6 +618,16 @@ fn answer(mut stream: std::os::unix::net::UnixStream, auth: &Auth, shared: &Shar
                 end(&mut calls, Verdict::Refused);
             }
         }
+        Decision::Reply(index) => {
+            let Some(answer) = auth.answers.get(index) else { return };
+            let mut reply = Vec::with_capacity(answer.answer.0.bytes().len() + 1);
+            reply.push(b'y');
+            reply.extend_from_slice(answer.answer.0.bytes());
+            let reply = Secret(reply);
+            if stream.write_all(reply.bytes()).is_err() {
+                end(&mut calls, Verdict::Refused);
+            }
+        }
         Decision::Refuse => {
             let _ = stream.write_all(b"n");
         }
@@ -514,7 +698,12 @@ mod tests {
     use super::*;
 
     fn auth(hops: &[Option<&str>]) -> Auth {
-        Auth { passwords: hops.iter().map(|hop| hop.map(|password| Arc::new(Secret(password.as_bytes().to_vec())))).collect(), askpass: "/x".into() }
+        Auth {
+            passwords: hops.iter().map(|hop| hop.map(|password| Arc::new(Secret(password.as_bytes().to_vec())))).collect(),
+            interactive: vec![false; hops.len()],
+            answers: Vec::new(),
+            askpass: "/x".into(),
+        }
     }
 
     /// Real prompts, as OpenSSH 10.0 and 10.3 sent them to an askpass program, and what each one is.
@@ -580,6 +769,135 @@ mod tests {
         assert_eq!(calls.decide(&auth, Some(0), false, Some("Enter passphrase for key '/k': ")), Decision::End(Verdict::Refused));
         let mut calls = Calls { total: RUN_CALL_LIMIT, ..Calls::default() };
         assert_eq!(calls.decide(&auth, Some(2), false, Some("me@x's password: ")), Decision::End(Verdict::Refused));
+    }
+
+    fn interactive_auth(passwords: &[Option<&str>], interactive: &[bool], answers: &[(usize, &str, &str)]) -> Auth {
+        Auth {
+            interactive: interactive.to_vec(),
+            answers: answers
+                .iter()
+                .map(|(hop, digest, answer)| HopAnswer {
+                    hop: *hop,
+                    prompt_digest: (*digest).to_owned(),
+                    answer: SharedSecret(Arc::new(Secret(answer.as_bytes().to_vec()))),
+                })
+                .collect(),
+            ..auth(passwords)
+        }
+    }
+
+    /// Server text is reduced to one plain line of at most 160 characters; the client's own prefix is kept apart.
+    #[test]
+    fn questions_are_sanitized_and_bound_to_their_hop() {
+        assert_eq!(sanitize("  One-time\tcode:\u{1b}[31m  now \r\n"), "One-time code: [31m now");
+        assert_eq!(sanitize(&"é".repeat(400)).chars().count(), QUESTION_LIMIT);
+        assert_eq!(sanitize("\u{0}\u{7f}\u{85}"), "");
+        assert_eq!(sanitize("Code\u{202e}:edoc\u{200b}\u{2066}x\u{feff}"), "Code :edoc x");
+        let question = Question::from_prompt(1, "(dfcode@127.0.0.1) One-time code: ").unwrap();
+        assert_eq!((question.hop, question.client.as_str(), question.server_text.as_str()), (1, "dfcode@127.0.0.1", "One-time code:"));
+        assert!(valid_digest(&question.digest), "{}", question.digest);
+        // The digest names exactly this hop, client and text.
+        assert_eq!(Question::from_prompt(1, "(dfcode@127.0.0.1) One-time code:   ").unwrap().digest, question.digest);
+        assert_ne!(Question::from_prompt(0, "(dfcode@127.0.0.1) One-time code: ").unwrap().digest, question.digest);
+        assert_ne!(Question::from_prompt(1, "(other@127.0.0.1) One-time code: ").unwrap().digest, question.digest);
+        assert_ne!(Question::from_prompt(1, "(dfcode@127.0.0.1) One-time code 2: ").unwrap().digest, question.digest);
+        assert_eq!(question_digest(1, "dfcode@127.0.0.1", "One-time code:"), question.digest);
+        let json = serde_json::to_value(&question).unwrap();
+        assert_eq!(json, serde_json::json!({"hop": 1, "client": "dfcode@127.0.0.1", "server_text": "One-time code:", "digest": question.digest}));
+        assert!(Question::from_prompt(0, "no prefix").is_none());
+        for digest in ["", "A".repeat(64).as_str(), "g".repeat(64).as_str(), "a".repeat(63).as_str(), "a".repeat(65).as_str()] {
+            assert!(!valid_digest(digest), "{digest}");
+        }
+    }
+
+    /// On an interactive hop a server question is answered once, only with the answer for its hop and digest; the
+    /// same question again is a refused answer, and any question without an unused answer ends the chain and is
+    /// kept for the app. A hop that is not interactive ends as in stage 1, without a question.
+    #[test]
+    fn server_questions_are_answered_at_most_once() {
+        let code = "(dfcode@h) One-time code: ";
+        let digest = |hop: usize| Question::from_prompt(hop, code).unwrap().digest;
+        let (zero, two) = (digest(0), digest(2));
+        // No answer: the question is reported.
+        let auth = interactive_auth(&[None, None, None], &[true, false, true], &[]);
+        let mut calls = Calls::default();
+        assert_eq!(calls.decide(&auth, Some(2), false, Some(code)), Decision::End(Verdict::Interactive(2)));
+        assert_eq!(calls.question, Question::from_prompt(2, code));
+        // A hop that is not interactive never records a question.
+        let mut calls = Calls::default();
+        assert_eq!(calls.decide(&auth, Some(1), false, Some(code)), Decision::End(Verdict::Interactive(1)));
+        assert_eq!(calls.question, None);
+        // The answer goes out once; the same question again means the server refused it.
+        let auth = interactive_auth(&[None, None, None], &[true, false, true], &[(0, &zero, "111111"), (2, &two, "222222")]);
+        let mut calls = Calls::default();
+        assert_eq!(calls.decide(&auth, Some(2), false, Some(code)), Decision::Reply(1));
+        assert_eq!(calls.decide(&auth, Some(2), false, Some(code)), Decision::End(Verdict::Rejected(2)));
+        // Another question after the answer: reported, not answered with anything else.
+        let mut calls = Calls::default();
+        assert_eq!(calls.decide(&auth, Some(0), false, Some(code)), Decision::Reply(0));
+        assert_eq!(calls.decide(&auth, Some(0), false, Some("(dfcode@h) Second code: ")), Decision::End(Verdict::Interactive(0)));
+        assert_eq!(calls.question.as_ref().map(|question| question.server_text.as_str()), Some("Second code:"));
+        // An answer typed for one hop never answers the same text on another hop.
+        let auth = interactive_auth(&[None, None, None], &[true, false, true], &[(0, &zero, "111111")]);
+        let mut calls = Calls::default();
+        assert_eq!(calls.decide(&auth, Some(2), false, Some(code)), Decision::End(Verdict::Interactive(2)));
+        // Passwords keep their stage 1 rules beside the questions: `Password:` on an interactive hop with a password.
+        let auth = interactive_auth(&[Some("pw"), None, None], &[true, false, false], &[(0, &zero, "111111")]);
+        let mut calls = Calls::default();
+        assert_eq!(calls.decide(&auth, Some(0), false, Some("(dfcode@h) Password:")), Decision::Answer(0));
+        assert_eq!(calls.decide(&auth, Some(0), false, Some(code)), Decision::Reply(0));
+        // A confirmation or control characters never reach the question path.
+        let mut calls = Calls::default();
+        assert_eq!(calls.decide(&auth, Some(0), true, Some(code)), Decision::End(Verdict::Refused));
+        assert_eq!(calls.decide(&auth, Some(0), false, Some("(dfcode@h) Code:\u{1b}[2J")), Decision::End(Verdict::Refused));
+    }
+
+    /// Interactive hops bind to the route like password hops; answers must name an interactive hop and a
+    /// well-formed digest, each question once, at most eight in all; answers are never printed.
+    #[test]
+    fn interactive_hops_and_answers_bind_to_the_route() {
+        let aliases = ["jump".to_owned(), "edge".to_owned()];
+        let ssh = std::path::Path::new("/usr/bin/ssh");
+        let digest = "a".repeat(64);
+        let configure = |interactive: serde_json::Value, answers: serde_json::Value| {
+            let interactive: Vec<InteractiveHop> = serde_json::from_value(interactive).unwrap();
+            let answers: Vec<HopAnswer> = serde_json::from_value(answers).unwrap();
+            Auth::configure_interactive(&[], &interactive, &answers, &aliases, ssh)
+                .map(|auth| auth.map(|auth| (0..2).map(|hop| auth.prompts(hop)).collect::<Vec<_>>()))
+        };
+        let answer = |hop: usize, digest: &str| serde_json::json!({"hop": hop, "prompt_digest": digest, "answer": "246810"});
+        assert_eq!(configure(serde_json::json!([]), serde_json::json!([])).unwrap(), None);
+        for (interactive, answers) in [
+            (serde_json::json!([]), serde_json::json!([answer(1, &digest)])),
+            (serde_json::json!([{"hop": 2, "alias": "edge"}]), serde_json::json!([])),
+            (serde_json::json!([{"hop": 1, "alias": "jump"}]), serde_json::json!([])),
+            (serde_json::json!([{"hop": 1, "alias": "edge"}, {"hop": 1, "alias": "edge"}]), serde_json::json!([])),
+            (serde_json::json!([{"hop": 1, "alias": "edge"}]), serde_json::json!([answer(0, &digest)])),
+            (serde_json::json!([{"hop": 1, "alias": "edge"}]), serde_json::json!([answer(1, "abc")])),
+            (serde_json::json!([{"hop": 1, "alias": "edge"}]), serde_json::json!([answer(1, &digest), answer(1, &digest)])),
+            (
+                serde_json::json!([{"hop": 1, "alias": "edge"}]),
+                serde_json::json!((0..=ANSWER_LIMIT).map(|n| answer(1, &format!("{n:064x}"))).collect::<Vec<_>>()),
+            ),
+        ] {
+            assert_eq!(configure(interactive.clone(), answers.clone()).unwrap_err(), crate::ssh::SshIssue::InvalidAlias, "{interactive} {answers}");
+        }
+        if cfg!(any(target_os = "macos", target_os = "linux")) && ssh.is_file() {
+            let two = serde_json::json!([answer(1, &digest), answer(1, &"b".repeat(64))]);
+            assert_eq!(configure(serde_json::json!([{"hop": 1, "alias": "edge"}]), two).unwrap(), Some(vec![false, true]));
+        }
+        if cfg!(windows) {
+            assert_eq!(
+                configure(serde_json::json!([{"hop": 1, "alias": "edge"}]), serde_json::json!([])).unwrap_err(),
+                crate::ssh::SshIssue::ClientUnavailable
+            );
+        }
+        for bad in ["", "a\nb", "a\0b", &"x".repeat(PASSWORD_LIMIT + 1)] {
+            assert!(serde_json::from_value::<HopAnswer>(serde_json::json!({"hop": 0, "prompt_digest": digest, "answer": bad})).is_err(), "{bad:?}");
+        }
+        assert!(serde_json::from_value::<HopAnswer>(serde_json::json!({"hop": 0, "prompt_digest": digest, "answer": "1", "x": 1})).is_err());
+        let parsed: HopAnswer = serde_json::from_value(serde_json::json!({"hop": 0, "prompt_digest": digest, "answer": "246810"})).unwrap();
+        assert!(!format!("{parsed:?}").contains("246810"));
     }
 
     #[test]
@@ -705,5 +1023,28 @@ mod tests {
         let socket = broker.socket().to_owned();
         drop(broker);
         assert!(!socket.exists() && !socket.parent().unwrap().exists(), "the private directory goes with the broker");
+        // A master start's interactive hop: the answer for this question goes out once; the question again kills
+        // the chain as refused.
+        let code = "(me@edge) One-time code: ";
+        let digest = Question::from_prompt(1, code).unwrap().digest;
+        let leader = std::process::Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
+        let mut leader = leader;
+        let group = leader.id() as libc::pid_t;
+        let broker = Broker::start(Arc::new(interactive_auth(&[None, None], &[false, true], &[(1, &digest, "246810")])), group).unwrap();
+        assert_eq!(run(&broker, Some(group), "1", code).as_deref(), Some("246810"));
+        assert!(leader.try_wait().unwrap().is_none(), "the chain lives on");
+        assert_eq!(run(&broker, Some(group), "1", code), None);
+        assert_eq!(broker.shared().verdict(), Some(Verdict::Rejected(1)));
+        assert_eq!(broker.shared().question(), None);
+        assert!(killed(&mut leader));
+        drop(broker);
+        // An unanswered question: the chain goes and the question is kept for the reply.
+        let mut leader = std::process::Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
+        let group = leader.id() as libc::pid_t;
+        let broker = Broker::start(Arc::new(interactive_auth(&[None, None], &[false, true], &[])), group).unwrap();
+        assert_eq!(run(&broker, Some(group), "1", code), None);
+        assert_eq!(broker.shared().verdict(), Some(Verdict::Interactive(1)));
+        assert_eq!(broker.shared().question(), Question::from_prompt(1, code));
+        assert!(killed(&mut leader));
     }
 }

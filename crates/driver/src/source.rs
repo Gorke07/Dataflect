@@ -33,6 +33,9 @@ pub struct Source {
     /// The hops that sign in with a password, and their passwords; absent when every hop uses public keys.
     #[serde(default)]
     pub ssh_auth: Vec<crate::ssh_askpass::HopSecret>,
+    /// The SSH master the run goes through (stage 2), as the app's master start named it; absent without one.
+    #[serde(default)]
+    pub ssh_master: Option<crate::ssh_master::Binding>,
     /// The value as sent, when present at all, even as `null`: Go rejects a `null` here, and any value outside MySQL.
     #[serde(default, deserialize_with = "present")]
     mysql_session_time_zone: Option<serde_json::Value>,
@@ -116,10 +119,10 @@ impl Source {
         self.ca_certificate_pem.as_deref().filter(|pem| !pem.is_empty())
     }
 
-    /// Whether the connection goes through SSH: a bastion, or jump hosts or SSH passwords, which are refused without
-    /// one. Engines and operations without SSH refuse all three alike.
+    /// Whether the connection goes through SSH: a bastion, or jump hosts, SSH passwords or an SSH master, which are
+    /// refused without one. Engines and operations without SSH refuse them all alike.
     pub fn uses_ssh(&self) -> bool {
-        set(&self.ssh_bastion) || !self.ssh_jumps.is_empty() || !self.ssh_auth.is_empty()
+        set(&self.ssh_bastion) || !self.ssh_jumps.is_empty() || !self.ssh_auth.is_empty() || self.ssh_master.is_some()
     }
 
     /// Whether the connection names CockroachDB. CockroachDB speaks the PostgreSQL wire protocol, so it shares the

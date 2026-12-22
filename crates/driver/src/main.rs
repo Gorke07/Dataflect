@@ -68,6 +68,7 @@ mod sqlserver_sql_write;
 mod ssh;
 mod ssh_askpass;
 mod ssh_host_key;
+mod ssh_master;
 mod structure;
 mod tds;
 mod timescale;
@@ -144,6 +145,10 @@ fn main() -> ExitCode {
     // A SQL Server edit request is always answered here: every request it cannot use is `invalid_request`.
     if operation == sqlserver_edit::REVIEW || operation == sqlserver_edit::APPLY {
         return sqlserver_edit(operation);
+    }
+    // An SSH master's start, check, stop or sweep (stage 2 of the SSH password design): its own request and reply.
+    if ssh_master::operation(operation) {
+        return ssh_master_command(operation);
     }
     if !request::answered_here(operation) {
         // Go reads the request after the banner and refuses an operation it does not know.
@@ -234,6 +239,21 @@ fn sqlserver_edit(operation: &str) -> ExitCode {
     }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
     let reply = runtime.block_on(sqlserver_edit::answer(operation, &input));
+    let Ok(mut line) = json::go_encode(&reply) else { return ExitCode::FAILURE };
+    line.push('\n');
+    write_stdout(line.as_bytes())
+}
+
+/// An SSH master operation after the banner.
+fn ssh_master_command(operation: &str) -> ExitCode {
+    if write_stdout(native_protocol_banner().as_bytes()) != ExitCode::SUCCESS {
+        return ExitCode::FAILURE;
+    }
+    let mut input = Vec::new();
+    if std::io::stdin().lock().take(ssh_master::REQUEST_LIMIT as u64 + 1).read_to_end(&mut input).is_err() || input.len() > ssh_master::REQUEST_LIMIT {
+        input.clear();
+    }
+    let reply = ssh_master::answer(operation, &input);
     let Ok(mut line) = json::go_encode(&reply) else { return ExitCode::FAILURE };
     line.push('\n');
     write_stdout(line.as_bytes())

@@ -414,8 +414,14 @@ impl Run {
     /// order: a hop whose presented key is on file passed, so the first one whose key is not is the hop OpenSSH
     /// refused. A hop without a record never got as far as its key; then the failure is something else.
     pub(crate) fn classify(&self) -> crate::ssh::SshIssue {
+        self.classify_from(0)
+    }
+
+    /// As [`Run::classify`], from hop `first` on: an SSH master for hop `first` reaches it through the masters of
+    /// the hops before it, which exchange no keys in that run and so leave no records.
+    pub(crate) fn classify_from(&self, first: usize) -> crate::ssh::SshIssue {
         let generic = crate::ssh::SshIssue::ConnectionFailed;
-        for (index, hop) in self.hops.iter().enumerate() {
+        for (index, hop) in self.hops.iter().enumerate().skip(first) {
             let (Some(record), Some(hop)) = (self.dir.read(index), hop) else { return generic };
             if record.name != hop.name || hop.unmodelled {
                 return generic;

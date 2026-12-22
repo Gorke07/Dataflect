@@ -1575,6 +1575,184 @@ fn ssh_password_hops_sign_in() {
     server.assert_no_clients(quick, "the end");
 }
 
+/// SSH masters and server questions (stage 2 of `docs/design/2026-12-21-ssh-parola-2fa.md`) against the container's
+/// `code` server, which asks only for a fixed one-time code. A master start reports the question, sanitized and with
+/// its digest, and leaves nothing running; started again with the answer it signs in once, and runs after that go
+/// through the master without the server being asked again; a wrong code is refused after one attempt; a code on a
+/// jump and on the target are asked one at a time, the jump never again; stop closes the masters and a sweep
+/// removes what a killed app left.
+#[cfg(unix)]
+#[test]
+fn ssh_masters_answer_server_questions() {
+    use common::{SSH_CODE, SSH_CODE_QUESTION, SSH_CODE_USER};
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(local) = Bastion::start_without_penalties() else { return };
+    let Some(server) = common::PasswordServer::start(&local, &[cluster.port, local.port()]) else { return };
+    let config = server.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    // The app's directory: short, as the sockets must fit `sun_path`, and owner-only.
+    let dir = tempfile::Builder::new().prefix("dfm").tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let dir_text = dir.path().to_str().unwrap().to_owned();
+    let line = |operation: &str, request: serde_json::Value| {
+        let (outcome, elapsed) =
+            common::run_timed(&common::rust_driver(), &["--native-protocol=32", operation], request.to_string().as_bytes(), true, None, &env);
+        assert_eq!(outcome.code, Some(0), "{request}: {}", outcome.stdout);
+        let reply = outcome.stdout.strip_prefix(common::BANNER).unwrap_or_else(|| panic!("{}", outcome.stdout));
+        (serde_json::from_str::<serde_json::Value>(reply).unwrap_or_else(|_| panic!("{reply}")), elapsed)
+    };
+    let source = |route: &serde_json::Value| {
+        let mut source = serde_json::json!({
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+            "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        });
+        for (key, value) in route.as_object().unwrap() {
+            source[key] = value.clone();
+        }
+        source
+    };
+    let master = |operation: &str, route: &serde_json::Value, input: serde_json::Value| {
+        let mut input = input;
+        input["dir"] = serde_json::json!(dir_text);
+        line(operation, serde_json::json!({"operation": operation, "source": source(route), "ssh_master": input})).0
+    };
+    // Whatever a failed assertion leaves running goes with the directory's sweep.
+    struct Sweep<'a>(&'a dyn Fn());
+    impl Drop for Sweep<'_> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let sweep = || line("ssh-master-sweep", serde_json::json!({"operation": "ssh-master-sweep", "ssh_master": {"dir": dir_text}})).0;
+    let _guard = Sweep(&|| {
+        sweep();
+    });
+    let query = |route: &serde_json::Value, id: &str| {
+        let mut route = route.clone();
+        route["ssh_master"] = serde_json::json!({"dir": dir_text, "id": id});
+        line("query", serde_json::json!({"operation": "query", "sql": "SELECT 7 AS seven", "source": source(&route)})).0
+    };
+    let quick = std::time::Duration::from_secs(1);
+    let id_of = |reply: &serde_json::Value| reply["ssh_master"]["id"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned();
+    // The question as the app gets it: the hop, the client's own `user@host`, the server's text and its digest.
+    let asked = |reply: &serde_json::Value, hop: usize| {
+        assert_eq!(reply["ssh_issue"], serde_json::json!({"code": "ssh_interactive_required", "hop": hop}), "{reply}");
+        let question = &reply["ssh_question"];
+        assert_eq!(question["hop"], hop, "{reply}");
+        assert_eq!(question["client"], format!("{}@127.0.0.1", SSH_CODE_USER.0), "{reply}");
+        assert_eq!(question["server_text"], SSH_CODE_QUESTION, "{reply}");
+        assert_eq!(reply["ssh_master"]["live"], false, "{reply}");
+        question["digest"].as_str().unwrap().to_owned()
+    };
+    let answer = |hop: usize, digest: &str, code: &str| serde_json::json!([{"hop": hop, "prompt_digest": digest, "answer": code}]);
+
+    // A code on the target: asked, nothing left running and nothing signed in.
+    let target = serde_json::json!({"ssh_bastion": "code"});
+    let interactive = serde_json::json!([{"hop": 0, "alias": "code"}]);
+    let (first, elapsed) = {
+        let started = std::time::Instant::now();
+        (master("ssh-master-start", &target, serde_json::json!({"interactive": interactive})), started.elapsed())
+    };
+    let digest = asked(&first, 0);
+    let id = id_of(&first);
+    assert!(elapsed < std::time::Duration::from_secs(8), "{elapsed:?}");
+    server.assert_no_clients(quick, "after the question");
+    assert_eq!(server.accepted("code"), 0);
+    // Answered: one sign-in, then queries through the master without the server asking again.
+    let started = master("ssh-master-start", &target, serde_json::json!({"id": id, "interactive": interactive, "answers": answer(0, &digest, SSH_CODE)}));
+    assert_eq!(started, serde_json::json!({"ssh_master": {"id": id, "live": true}}));
+    assert_eq!(server.accepted("code"), 1);
+    let failures = server.failures("code");
+    for _ in 0..2 {
+        let grid = query(&target, &id);
+        assert!(grid["grid"].to_string().contains("seven"), "{grid}");
+    }
+    assert_eq!((server.accepted("code"), server.failures("code")), (1, failures), "the master was reused, the server never asked again");
+    assert_eq!(master("ssh-master-check", &target, serde_json::json!({"id": id})), serde_json::json!({"ssh_master": {"id": id, "live": true}}));
+    // A start again finds the master running and asks nothing.
+    assert_eq!(master("ssh-master-start", &target, serde_json::json!({"id": id, "interactive": interactive})), started);
+    assert_eq!(server.accepted("code"), 1);
+    // Another route never finds this route's master.
+    let other = query(&serde_json::json!({"ssh_bastion": "jump"}), &id);
+    assert_eq!(other["ssh_issue"], serde_json::json!({"code": "ssh_master_unavailable"}), "{other}");
+    // Stop closes it: no client left, and runs through it are told it is gone.
+    assert_eq!(master("ssh-master-stop", &target, serde_json::json!({"id": id})), serde_json::json!({"ssh_master": {"id": id, "live": false}}));
+    server.assert_no_clients(quick, "after stop");
+    assert_eq!(master("ssh-master-check", &target, serde_json::json!({"id": id})), serde_json::json!({"ssh_master": {"id": id, "live": false}}));
+    let gone = query(&target, &id);
+    assert_eq!(gone["ssh_issue"], serde_json::json!({"code": "ssh_master_unavailable"}), "{gone}");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "the sockets go with their masters");
+
+    // A wrong code: refused after one attempt on the server, nothing left running.
+    let first = master("ssh-master-start", &target, serde_json::json!({"interactive": interactive}));
+    let (digest, id) = (asked(&first, 0), id_of(&first));
+    let failures = server.failures("code");
+    let wrong = master("ssh-master-start", &target, serde_json::json!({"id": id, "interactive": interactive, "answers": answer(0, &digest, "135791")}));
+    assert_eq!(wrong["ssh_issue"], serde_json::json!({"code": "ssh_auth_rejected", "hop": 0}), "{wrong}");
+    assert!(wrong.get("ssh_question").is_none(), "{wrong}");
+    server.assert_no_clients(quick, "after a wrong code");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while server.failures("code") == failures && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(server.failures("code"), failures + 1, "exactly one failed attempt");
+    // An answer for another question is never sent: the question is asked again.
+    let stale = master("ssh-master-start", &target, serde_json::json!({"id": id, "interactive": interactive, "answers": answer(0, &"0".repeat(64), SSH_CODE)}));
+    assert_eq!(asked(&stale, 0), digest);
+    server.assert_no_clients(quick, "after an answer for another question");
+
+    // A password and then a code on one hop (`otp`): the password goes out from `ssh_auth` as in stage 1, the code
+    // question comes back to the app.
+    let otp = serde_json::json!({"ssh_bastion": "otp", "ssh_auth": [{"hop": 0, "alias": "otp", "password": common::SSH_OTP_USER.1}]});
+    let asked_otp = master("ssh-master-start", &otp, serde_json::json!({"interactive": [{"hop": 0, "alias": "otp"}]}));
+    assert_eq!(asked_otp["ssh_issue"], serde_json::json!({"code": "ssh_interactive_required", "hop": 0}), "{asked_otp}");
+    assert_eq!(asked_otp["ssh_question"]["client"], format!("{}@127.0.0.1", common::SSH_OTP_USER.0), "{asked_otp}");
+    assert_eq!(asked_otp["ssh_question"]["server_text"], "Verification code:", "{asked_otp}");
+    server.assert_no_clients(quick, "after the code question of a password hop");
+    assert_eq!(server.failures("otp"), 0, "the password was right; the code was never answered");
+
+    // A code on a jump before a key-only target, and on both a jump and the target: asked one hop at a time, and the
+    // jump's master is kept while the target's question is answered.
+    let jump = serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": ["code"]});
+    let first = master("ssh-master-start", &jump, serde_json::json!({"interactive": interactive}));
+    let (digest, id) = (asked(&first, 0), id_of(&first));
+    let started = master("ssh-master-start", &jump, serde_json::json!({"id": id, "interactive": interactive, "answers": answer(0, &digest, SSH_CODE)}));
+    assert_eq!(started["ssh_master"]["live"], true, "{started}");
+    let accepted = server.accepted("code");
+    for _ in 0..2 {
+        let grid = query(&jump, &id);
+        assert!(grid["grid"].to_string().contains("seven"), "{grid}");
+    }
+    assert_eq!(server.accepted("code"), accepted);
+    assert_eq!(master("ssh-master-stop", &jump, serde_json::json!({"id": id}))["ssh_master"]["live"], false);
+    server.assert_no_clients(quick, "after stopping the jump's masters");
+    // The container reaches the host only through its forwarded ports, so the target `code` after the jump `code`
+    // goes by way of the local `jump`.
+    let both = serde_json::json!({"ssh_bastion": "code", "ssh_jumps": ["code", "jump"]});
+    let interactive = serde_json::json!([{"hop": 0, "alias": "code"}, {"hop": 2, "alias": "code"}]);
+    let first = master("ssh-master-start", &both, serde_json::json!({"interactive": interactive}));
+    let (jump_digest, id) = (asked(&first, 0), id_of(&first));
+    let second = master("ssh-master-start", &both, serde_json::json!({"id": id, "interactive": interactive, "answers": answer(0, &jump_digest, SSH_CODE)}));
+    let target_digest = asked(&second, 2);
+    assert_ne!(target_digest, jump_digest, "the digest names the hop");
+    let accepted = server.accepted("code");
+    let started = master("ssh-master-start", &both, serde_json::json!({"id": id, "interactive": interactive, "answers": answer(2, &target_digest, SSH_CODE)}));
+    assert_eq!(started, serde_json::json!({"ssh_master": {"id": id, "live": true}}));
+    assert_eq!(server.accepted("code"), accepted + 1, "only the target signed in again; the jump's master was kept");
+    let grid = query(&both, &id);
+    assert!(grid["grid"].to_string().contains("seven"), "{grid}");
+
+    // A sweep at app start: it closes masters a killed app left running and removes a stale socket.
+    let stale_socket = dir.path().join(format!("{}-3", "f".repeat(24)));
+    drop(std::os::unix::net::UnixListener::bind(&stale_socket).unwrap());
+    let swept = sweep();
+    assert_eq!(swept, serde_json::json!({"ssh_master": {"swept": 4}}), "three masters and the stale socket");
+    server.assert_no_clients(quick, "after the sweep");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    assert_eq!(query(&both, &id)["ssh_issue"], serde_json::json!({"code": "ssh_master_unavailable"}));
+}
+
 /// [`common::check_host_key_approval`].
 #[test]
 fn ssh_host_keys_can_be_approved_in_the_app() {
