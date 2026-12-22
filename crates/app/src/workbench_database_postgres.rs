@@ -286,6 +286,9 @@ impl Engine {
 mod client_identity;
 use client_identity::{MAX_SSH_JUMPS, valid_endpoint_host, valid_ssh_bastion, valid_ssh_jumps};
 
+#[path = "workbench_database_postgres_ssh_password.rs"]
+mod ssh_password;
+
 #[path = "workbench_database_postgres_endpoint.rs"]
 mod endpoint;
 use endpoint::Endpoint;
@@ -412,6 +415,8 @@ enum Notice {
     InvalidSessionTimeZone,
     InvalidCertificate,
     InvalidClientIdentity,
+    // An SSH password the driver cannot pass to OpenSSH: empty, longer than 1024 bytes, or more than one line.
+    InvalidSshPassword,
     DatabaseAccessDenied,
     // The operating system refused the companion access to the chosen DuckDB file.
     DuckDbFileAccessDenied,
@@ -1223,7 +1228,6 @@ impl DatabasePage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ConnectionTarget { endpoint, ca, profile, lease } = target;
         if self.postgres.navigation_blocked()
             || self.sqlite_edit_navigation_blocked()
             || self.sqlite_import_blocks_navigation()
@@ -1231,6 +1235,14 @@ impl DatabasePage {
         {
             return;
         }
+        // Every password hop needs its password before the request is built; ask for the first missing one. The
+        // catalog lease is a held transaction and is never kept across a prompt; connecting takes it again.
+        if let Some(&hop) = target.endpoint.missing_ssh_passwords().first() {
+            let target = ConnectionTarget { lease: None, ..target };
+            self.prompt_ssh_password(target, password, origin, job, hop, None, window, cx);
+            return;
+        }
+        let ConnectionTarget { endpoint, ca, profile, lease } = target;
         let ad_hoc_sql_server = matches!(origin, PasswordOrigin::Entered) && endpoint.engine == Engine::SqlServer && profile.is_none() && job.is_none();
         // A local file has no password or TLS trust to ask for again, whatever the failure.
         let local_file = matches!(origin, PasswordOrigin::LocalFile) || endpoint.engine.is_local_file();
@@ -1283,6 +1295,24 @@ impl DatabasePage {
                         page.saved_query_notice = None;
                         let entered_saved_password =
                             matches!(origin, PasswordOrigin::Entered) && profile.is_some() && job.is_none() && !endpoint.client_identity_required();
+                        // A saved SSH password the server refused, replaced by one it just accepted, is saved again.
+                        if let Some(saved) = profile.as_ref().filter(|_| endpoint.ssh_passwords().is_some()) {
+                            let (saved, accepted) = (saved.clone(), endpoint.clone());
+                            cx.spawn(async move |_, cx| {
+                                if let Ok(store) = cx.background_spawn(async { profiles::Store::open_default() }).await {
+                                    saved::update_saved_ssh_passwords(&store.credential_key(&saved), &accepted, cx).await;
+                                }
+                            })
+                            .detach();
+                        }
+                        // Operations that address the saved profile (reviewed writes, password updates) reach the same
+                        // hops, so its endpoint carries this connection's SSH passwords too; they are never saved.
+                        let profile = profile.map(|mut saved| {
+                            if let Some(passwords) = endpoint.ssh_passwords() {
+                                saved.endpoint = saved.endpoint.clone().with_ssh_passwords(passwords.clone()).unwrap_or(saved.endpoint);
+                            }
+                            saved
+                        });
                         let mut session = workspace::Session::new(endpoint, ca, password, catalog, profile, window, cx);
                         session.entered_saved_password = entered_saved_password;
                         page.postgres.replace_sql_drafts(&mut session, window, cx);
@@ -1307,6 +1337,23 @@ impl DatabasePage {
                             page.show_connection_form_error(notice, window);
                             cx.notify();
                             return;
+                        }
+                        // A refused SSH password is asked for again, for that hop only; the others keep theirs.
+                        if let Notice::Failed(driver::ProbeError::Ssh(driver::SshIssue::AuthRejected { hop })) = notice
+                            && !local_file
+                        {
+                            let (endpoint, ca, profile, password) = host_key_retry;
+                            let endpoint = match endpoint.ssh_passwords().map(|passwords| passwords.without(hop)) {
+                                Some(Some(rest)) => endpoint.without_ssh_passwords().with_ssh_passwords(rest),
+                                _ => Some(endpoint.without_ssh_passwords()),
+                            };
+                            if let Some(endpoint) = endpoint {
+                                let target = ConnectionTarget { endpoint, ca, profile, lease: None };
+                                let refused = t("The SSH server did not accept the password. Check the SSH password and try again.");
+                                page.prompt_ssh_password(target, password, origin, job, hop, Some(refused), window, cx);
+                                cx.notify();
+                                return;
+                            }
                         }
                         if let Some((endpoint, ca, profile)) = retry
                             && (profile.is_some()

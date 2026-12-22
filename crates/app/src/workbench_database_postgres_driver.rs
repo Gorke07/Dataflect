@@ -339,6 +339,14 @@ pub(super) enum SshIssue {
     TlsRequired,
     ClientUnavailable,
     ConnectionFailed,
+    /// A password hop's server did not accept the password (jump hosts from 0, the bastion last).
+    AuthRejected {
+        hop: u8,
+    },
+    /// A password hop's server asked for more than the password, such as a one-time code.
+    InteractiveRequired {
+        hop: u8,
+    },
 }
 
 impl fmt::Display for ProbeError {
@@ -365,6 +373,8 @@ impl fmt::Display for ProbeError {
             Self::Ssh(SshIssue::TlsRequired) => "SSH bastions require verified database TLS.",
             Self::Ssh(SshIssue::ClientUnavailable) => "The OpenSSH client is unavailable.",
             Self::Ssh(SshIssue::ConnectionFailed) => "Could not connect through the SSH bastion. Check the alias, authentication and trusted host key.",
+            Self::Ssh(SshIssue::AuthRejected { .. }) => "The SSH server did not accept the password.",
+            Self::Ssh(SshIssue::InteractiveRequired { .. }) => "The SSH server asked for more than a password.",
             Self::SshHostKey(super::ssh_host_keys::HostKeyIssue::Unknown(_)) => "An SSH host key is not trusted yet.",
             Self::SshHostKey(super::ssh_host_keys::HostKeyIssue::Changed(_)) => "An SSH host key differs from the one on file.",
         })
@@ -1049,8 +1059,43 @@ struct Source<'a> {
     ssh_bastion: Option<&'a str>,
     /// Sent only when there are any, so a request without jump hosts keeps its bytes.
     ssh_jumps: &'a [String],
+    /// The password hops and their passwords. Sent only when there are any, so a route that signs in with keys
+    /// alone keeps its bytes.
+    ssh_auth: Vec<SshAuth<'a>>,
+    /// A password hop whose password is not attached: such a request is never sent.
+    ssh_password_missing: bool,
     mysql_session_time_zone: Option<&'a str>,
     client_identity_required: bool,
+}
+
+/// One password hop of a request: its number, its alias as the route names it, and its password.
+#[derive(Serialize)]
+struct SshAuth<'a> {
+    hop: u8,
+    alias: &'a str,
+    password: &'a str,
+}
+
+impl std::fmt::Debug for SshAuth<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("SshAuth").field("hop", &self.hop).field("alias", &self.alias).finish_non_exhaustive()
+    }
+}
+
+/// The `ssh_auth` entries of a route, and whether any password hop has no password attached.
+fn ssh_auth(endpoint: &Endpoint) -> (Vec<SshAuth<'_>>, bool) {
+    let hops = endpoint.ssh_hops();
+    let mut missing = false;
+    let entries = endpoint
+        .ssh_password_hops()
+        .iter()
+        .filter_map(|&hop| {
+            let entry = hops.get(usize::from(hop)).zip(endpoint.ssh_passwords().and_then(|passwords| passwords.get(hop)));
+            missing |= entry.is_none();
+            entry.map(|(alias, password)| SshAuth { hop, alias, password })
+        })
+        .collect();
+    (entries, missing)
 }
 
 impl Source<'_> {
@@ -1063,6 +1108,11 @@ impl Source<'_> {
             return Err(ProbeError::Rejected);
         }
         if !self.ssh_jumps.is_empty() && (self.ssh_bastion.is_none() || !client_identity::valid_ssh_jumps(self.ssh_jumps)) {
+            return Err(ProbeError::Rejected);
+        }
+        // Password hops only on a route through a bastion, each with its password: the driver would otherwise run
+        // the hop with keys alone and fail without saying why.
+        if self.ssh_password_missing || !self.ssh_auth.is_empty() && self.ssh_bastion.is_none() {
             return Err(ProbeError::Rejected);
         }
         match (self.client_certificate_pem, self.client_private_key_pem) {
@@ -1093,7 +1143,7 @@ impl Serialize for Source<'_> {
             ("ssh_bastion", self.ssh_bastion),
             ("mysql_session_time_zone", self.mysql_session_time_zone),
         ];
-        let jumps = usize::from(!self.ssh_jumps.is_empty());
+        let jumps = usize::from(!self.ssh_jumps.is_empty()) + usize::from(!self.ssh_auth.is_empty());
         let mut source = serializer.serialize_struct("Source", 7 + jumps + optional.iter().filter(|(_, field)| field.is_some()).count())?;
         source.serialize_field("engine", self.engine)?;
         source.serialize_field("host", self.host)?;
@@ -1109,6 +1159,9 @@ impl Serialize for Source<'_> {
             if name == "ssh_bastion" && !self.ssh_jumps.is_empty() {
                 source.serialize_field("ssh_jumps", self.ssh_jumps)?;
             }
+            if name == "ssh_bastion" && !self.ssh_auth.is_empty() {
+                source.serialize_field("ssh_auth", &self.ssh_auth)?;
+            }
         }
         source.end()
     }
@@ -1120,6 +1173,7 @@ pub(super) mod restore;
 impl<'a> Request<'a> {
     fn new(operation: &'static str, endpoint: &'a Endpoint, password: &'a str, ca: Option<&'a str>, object: Option<&'a RemoteRelation>) -> Self {
         let identity = endpoint.client_identity();
+        let (ssh_auth, ssh_password_missing) = ssh_auth(endpoint);
         let source = Source {
             engine: match endpoint.engine {
                 Engine::Postgres => "postgres",
@@ -1143,6 +1197,8 @@ impl<'a> Request<'a> {
             client_private_key_pem: identity.map(client_identity::Identity::private_key),
             ssh_bastion: endpoint.ssh_bastion(),
             ssh_jumps: endpoint.ssh_jumps(),
+            ssh_auth,
+            ssh_password_missing,
             mysql_session_time_zone: endpoint.mysql_session_time_zone(),
             client_identity_required: endpoint.client_identity_required(),
         };
@@ -1280,6 +1336,8 @@ fn parse_response<T: DeserializeOwned>(output: &[u8], limit: u64) -> Result<T, P
     struct SshIssueReceipt {
         code: SshCode,
         host_key: Option<super::ssh_host_keys::HostKeyReceipt>,
+        /// The hop of a password sign-in failure.
+        hop: Option<u8>,
     }
     /// Every `ssh_issue` code: the plain ones, and the two that carry a host key.
     #[derive(Deserialize)]
@@ -1291,6 +1349,8 @@ fn parse_response<T: DeserializeOwned>(output: &[u8], limit: u64) -> Result<T, P
         ConnectionFailed,
         HostKeyUnknown,
         HostKeyChanged,
+        SshAuthRejected,
+        SshInteractiveRequired,
     }
 
     if output.len() as u64 > limit {
@@ -1299,13 +1359,19 @@ fn parse_response<T: DeserializeOwned>(output: &[u8], limit: u64) -> Result<T, P
     let result = serde_json::from_slice::<Reply<T>>(output).map_err(|_| ProbeError::InvalidResponse)?;
     match result {
         Reply::ReadFailure(receipt) => Err(receipt.native_read_issue.code.into_probe_error()),
-        Reply::Ssh(SshRejected { ssh_issue: SshIssueReceipt { code, host_key }, .. }) => Err(match (code, host_key) {
-            (SshCode::InvalidAlias, None) => ProbeError::Ssh(SshIssue::InvalidAlias),
-            (SshCode::TlsRequired, None) => ProbeError::Ssh(SshIssue::TlsRequired),
-            (SshCode::ClientUnavailable, None) => ProbeError::Ssh(SshIssue::ClientUnavailable),
-            (SshCode::ConnectionFailed, None) => ProbeError::Ssh(SshIssue::ConnectionFailed),
-            (SshCode::HostKeyUnknown, Some(key)) => key.unknown().map_or(ProbeError::InvalidResponse, ProbeError::SshHostKey),
-            (SshCode::HostKeyChanged, Some(key)) => key.changed().map_or(ProbeError::InvalidResponse, ProbeError::SshHostKey),
+        Reply::Ssh(SshRejected { ssh_issue: SshIssueReceipt { code, host_key, hop }, .. }) => Err(match (code, host_key, hop) {
+            (SshCode::InvalidAlias, None, None) => ProbeError::Ssh(SshIssue::InvalidAlias),
+            (SshCode::TlsRequired, None, None) => ProbeError::Ssh(SshIssue::TlsRequired),
+            (SshCode::ClientUnavailable, None, None) => ProbeError::Ssh(SshIssue::ClientUnavailable),
+            (SshCode::ConnectionFailed, None, None) => ProbeError::Ssh(SshIssue::ConnectionFailed),
+            (SshCode::HostKeyUnknown, Some(key), None) => key.unknown().map_or(ProbeError::InvalidResponse, ProbeError::SshHostKey),
+            (SshCode::HostKeyChanged, Some(key), None) => key.changed().map_or(ProbeError::InvalidResponse, ProbeError::SshHostKey),
+            (SshCode::SshAuthRejected, None, Some(hop)) if usize::from(hop) <= client_identity::MAX_SSH_JUMPS => {
+                ProbeError::Ssh(SshIssue::AuthRejected { hop })
+            }
+            (SshCode::SshInteractiveRequired, None, Some(hop)) if usize::from(hop) <= client_identity::MAX_SSH_JUMPS => {
+                ProbeError::Ssh(SshIssue::InteractiveRequired { hop })
+            }
             _ => ProbeError::InvalidResponse,
         }),
         Reply::Success(reply) => Ok(reply),

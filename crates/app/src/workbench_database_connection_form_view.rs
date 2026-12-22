@@ -399,9 +399,27 @@ fn connection_route(form: &ConnectionForm, actions: &Actions, p: &Palette) -> Op
                 },
             ),
     );
-    match (bastion, jumps) {
-        (Some(bastion), Some(jumps)) => Some(div().flex().flex_col().gap(px(10.)).child(bastion).child(jumps)),
-        (bastion, _) => bastion,
+    // How each hop signs in: keys or the agent unless the user chose a password for it.
+    let sign_in = alias.is_some().then(|| {
+        let value = if form.ssh_password_hops.is_empty() {
+            t("Key or agent").to_owned()
+        } else {
+            let hops: Vec<&str> = form.ssh_jumps.iter().map(String::as_str).chain(alias).collect();
+            let named: Vec<String> =
+                form.ssh_password_hops.iter().filter_map(|&hop| hops.get(usize::from(hop))).map(|alias| workspace::display_text(alias)).collect();
+            tf("Password: {}", &[&named.join(", ")])
+        };
+        setting_row(
+            t("SSH sign-in"),
+            Some(t("Keys and the SSH agent are tried first. Choose a password for hosts that need one.")),
+            Some(actions.button("database-connection-form-ssh-sign-in", value, FormAction::ChooseSshSignIn).description(Some(t("SSH sign-in")))),
+            p,
+        )
+    });
+    match (bastion, jumps, sign_in) {
+        (Some(bastion), Some(jumps), Some(sign_in)) => Some(div().flex().flex_col().gap(px(10.)).child(bastion).child(jumps).child(sign_in)),
+        (Some(bastion), Some(jumps), None) => Some(div().flex().flex_col().gap(px(10.)).child(bastion).child(jumps)),
+        (bastion, _, _) => bastion,
     }
 }
 

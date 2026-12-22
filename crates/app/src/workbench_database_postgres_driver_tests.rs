@@ -155,6 +155,116 @@ fn jump_hosts_reach_the_driver_after_the_bastion() {
     assert!(Request::client_identity_verification(&chain, "secret", None, "cert", "key").is_err());
 }
 
+fn ssh_passwords(entries: &[(u8, &str)]) -> super::super::ssh_password::SshPasswords {
+    super::super::ssh_password::SshPasswords::new(entries.iter().map(|(hop, password)| (*hop, (*password).to_owned())).collect()).unwrap()
+}
+
+/// Password hops are part of the saved route (which hops, never a password), only with a bastion and within its
+/// hops; a changed route starts again with keys only; the passwords are runtime material that is never serialized,
+/// compared or printed.
+#[test]
+fn ssh_password_hops_persist_without_passwords() {
+    let routed = endpoint().with_ssh_bastion(Some("edge")).unwrap();
+    let chain = routed.clone().with_ssh_jumps(&jumps(&["outer", "inner"])).unwrap();
+    assert!(endpoint().with_ssh_password_hops(&[0]).is_none(), "password hops need a bastion");
+    assert!(routed.clone().with_ssh_password_hops(&[1]).is_none(), "hop 1 is beyond a bastion alone");
+    assert!(chain.clone().with_ssh_password_hops(&[2, 0]).is_none() && chain.clone().with_ssh_password_hops(&[3]).is_none());
+    let marked = chain.clone().with_ssh_password_hops(&[0, 2]).unwrap();
+    assert!(marked.validated());
+    assert_ne!(marked, chain, "the sign-in method is part of the saved route");
+    assert_eq!(marked.clone().with_ssh_password_hops(&[]), Some(chain.clone()));
+    // Saved bytes: the hop numbers only, and nothing at all for a route without them.
+    let with_passwords = marked.clone().with_ssh_passwords(ssh_passwords(&[(0, "outer-secret"), (2, "edge-secret")])).unwrap();
+    let saved = serde_json::to_value(&with_passwords).unwrap();
+    assert_eq!(saved["ssh_password_hops"], serde_json::json!([0, 2]));
+    assert!(!saved.to_string().contains("secret\""), "{saved}");
+    assert!(!serde_json::to_string(&with_passwords).unwrap().contains("outer-secret"));
+    assert!(serde_json::to_value(&chain).unwrap().get("ssh_password_hops").is_none());
+    let loaded: Endpoint = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(loaded, with_passwords, "runtime passwords take no part in equality");
+    assert!(loaded.ssh_passwords().is_none());
+    assert_eq!(loaded.missing_ssh_passwords(), [0, 2]);
+    assert!(!format!("{with_passwords:?}").contains("outer-secret"));
+    for invalid in [serde_json::json!([]), serde_json::json!([1, 1]), serde_json::json!([2, 1]), serde_json::json!([4]), serde_json::json!(null)] {
+        let mut broken = saved.clone();
+        broken["ssh_password_hops"] = invalid.clone();
+        assert!(serde_json::from_value::<Endpoint>(broken).is_err(), "{invalid}");
+    }
+    // A file edited to name a hop past the route loads but is no valid profile.
+    let mut beyond = saved.clone();
+    beyond["ssh_password_hops"] = serde_json::json!([3]);
+    assert!(!serde_json::from_value::<Endpoint>(beyond).unwrap().validated());
+    // Another bastion or other jump hosts start again with keys only; the same route keeps its hops.
+    assert!(with_passwords.clone().with_ssh_bastion(Some("other")).unwrap().ssh_password_hops().is_empty());
+    assert!(with_passwords.clone().with_ssh_jumps(&jumps(&["outer"])).unwrap().ssh_password_hops().is_empty());
+    let same = with_passwords.clone().with_ssh_bastion(Some("edge")).unwrap().with_ssh_jumps(&jumps(&["outer", "inner"])).unwrap();
+    assert_eq!(same.ssh_password_hops(), [0, 2]);
+    assert!(same.ssh_passwords().is_some());
+    assert!(with_passwords.clone().with_ssh_bastion(None).unwrap().ssh_passwords().is_none());
+    // Passwords only for password hops; a hop that goes back to keys drops its password.
+    assert!(marked.clone().with_ssh_passwords(ssh_passwords(&[(1, "x")])).is_none());
+    let partial = marked.clone().with_ssh_passwords(ssh_passwords(&[(2, "edge-secret")])).unwrap();
+    assert_eq!(partial.missing_ssh_passwords(), [0]);
+    let narrowed = with_passwords.clone().with_ssh_password_hops(&[2]).unwrap();
+    assert_eq!((narrowed.ssh_passwords().unwrap().get(0), narrowed.ssh_passwords().unwrap().get(2)), (None, Some("edge-secret")));
+    // Never for engines without SSH, and URL parsing never marks a hop.
+    let sqlserver = Endpoint::parse_for(Engine::SqlServer, "reader@db.example Fixture").unwrap();
+    assert!(sqlserver.with_ssh_password_hops(&[0]).is_none());
+    assert!(Endpoint::parse("db_reader@database.example:5432 inventory").unwrap().ssh_password_hops().is_empty());
+}
+
+/// The driver gets each password hop's number, alias and password right after the route, only when there are
+/// any; a route with a password hop but no password attached never reaches the driver.
+#[test]
+fn ssh_passwords_reach_the_driver_only_inside_the_request() {
+    let chain = endpoint().with_ssh_bastion(Some("edge")).unwrap().with_ssh_jumps(&jumps(&["outer", "inner"])).unwrap();
+    let keys = serde_json::to_string(&Request::new("query", &chain, "secret", Some("CA"), None)).unwrap();
+    assert!(!keys.contains("ssh_auth"), "a key-only route keeps its bytes: {keys}");
+    let marked = chain.clone().with_ssh_password_hops(&[0, 2]).unwrap();
+    let with_passwords = marked.clone().with_ssh_passwords(ssh_passwords(&[(0, "outer \"pw\""), (2, "edge-pw")])).unwrap();
+    let request = Request::new("query", &with_passwords, "secret", Some("CA"), None);
+    assert_eq!(request.validate_wire(), Ok(()));
+    assert_eq!(
+        serde_json::to_string(&request).unwrap(),
+        r#"{"operation":"query","source":{"engine":"postgres","host":"database.example","port":5432,"database":"inventory","user":"db_reader","password":"secret","read_only":true,"ca_certificate_pem":"CA","ssh_bastion":"edge","ssh_jumps":["outer","inner"],"ssh_auth":[{"hop":0,"alias":"outer","password":"outer \"pw\""},{"hop":2,"alias":"edge","password":"edge-pw"}]}}"#
+    );
+    assert!(!format!("{:?}", request.source.ssh_auth).contains("edge-pw"));
+    // A bastion alone, hop 0.
+    let alone = endpoint().with_ssh_bastion(Some("edge")).unwrap().with_ssh_password_hops(&[0]).unwrap();
+    let alone = alone.with_ssh_passwords(ssh_passwords(&[(0, "p")])).unwrap();
+    let wire = serde_json::to_string(&Request::new("verify-profile", &alone, "secret", None, None)).unwrap();
+    assert!(wire.ends_with(r#""ssh_bastion":"edge","ssh_auth":[{"hop":0,"alias":"edge","password":"p"}]}}"#), "{wire}");
+    // Missing passwords: never sent.
+    for endpoint in [marked.clone(), marked.clone().with_ssh_passwords(ssh_passwords(&[(2, "edge-pw")])).unwrap()] {
+        let request = Request::new("query", &endpoint, "secret", None, None);
+        assert_eq!(request.validate_wire(), Err(ProbeError::Rejected));
+        assert!(serde_json::to_vec(&request).is_err());
+    }
+    // Forged: passwords without a bastion.
+    let direct = endpoint();
+    let mut forged = Request::new("query", &direct, "secret", None, None);
+    forged.source.ssh_auth = vec![SshAuth { hop: 0, alias: "edge", password: "p" }];
+    assert!(serde_json::to_vec(&forged).is_err());
+}
+
+#[test]
+fn ssh_password_failures_name_their_hop() {
+    let parse = |response: &[u8]| parse_response::<Verification>(response, PROBE_RESPONSE_BYTES).map(|receipt| receipt.profile_verified);
+    assert_eq!(
+        parse(br#"{"ssh_issue":{"code":"ssh_auth_rejected","hop":2},"error":"The SSH server did not accept the password."}"#),
+        Err(ProbeError::Ssh(SshIssue::AuthRejected { hop: 2 }))
+    );
+    assert_eq!(parse(br#"{"ssh_issue":{"code":"ssh_interactive_required","hop":0}}"#), Err(ProbeError::Ssh(SshIssue::InteractiveRequired { hop: 0 })));
+    for invalid in [
+        br#"{"ssh_issue":{"code":"ssh_auth_rejected"}}"#.as_slice(),
+        br#"{"ssh_issue":{"code":"ssh_auth_rejected","hop":4}}"#,
+        br#"{"ssh_issue":{"code":"connection_failed","hop":0}}"#,
+        br#"{"ssh_issue":{"code":"ssh_interactive_required","hop":-1}}"#,
+    ] {
+        assert_eq!(parse(invalid), Err(ProbeError::InvalidResponse), "{}", String::from_utf8_lossy(invalid));
+    }
+}
+
 #[test]
 fn ssh_bastion_failures_expose_only_stable_transport_codes() {
     let parse = |response: &[u8]| parse_response::<Verification>(response, PROBE_RESPONSE_BYTES).map(|receipt| receipt.profile_verified);

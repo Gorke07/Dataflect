@@ -6125,3 +6125,16 @@ your words
 ★ Added to favorites: {}	
 ★ Favorites	
 ✗ {} failed	
+Key or agent	
+Password…	
+SSH sign-in	
+Sign-in for {}	
+SSH password for {}	
+Password: {}	
+The SSH password is kept in memory while connected.	
+Saved in the system credential store only when the connection is saved with its password.	
+Choose how each SSH host signs in. Keys and the SSH agent are always tried first.	
+Keys and the SSH agent are tried first. Choose a password for hosts that need one.	
+The SSH server did not accept the password. Check the SSH password and try again.	
+The SSH server asked for more than a password, such as a one-time code. Dataflect cannot answer that yet.	
+Enter an SSH password of up to 1024 bytes on a single line.	

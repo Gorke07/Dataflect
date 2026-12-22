@@ -6316,3 +6316,16 @@ Documents expire after	Belgelerin süresi dolma zamanı
 Validation	Doğrulama
 Validator	Doğrulayıcı
 View of	Kaynağı
+Key or agent	Anahtar veya ajan
+Password…	Parola…
+SSH sign-in	SSH oturum açma
+Sign-in for {}	{} için oturum açma
+SSH password for {}	{} için SSH parolası
+Password: {}	Parola: {}
+The SSH password is kept in memory while connected.	SSH parolası bağlı kalındığı sürece yalnızca bellekte tutulur.
+Saved in the system credential store only when the connection is saved with its password.	Yalnızca bağlantı parolasıyla birlikte kaydedildiğinde sistem kimlik bilgisi deposuna kaydedilir.
+Choose how each SSH host signs in. Keys and the SSH agent are always tried first.	Her SSH sunucusunda nasıl oturum açılacağını seçin. Önce her zaman anahtarlar ve SSH ajanı denenir.
+Keys and the SSH agent are tried first. Choose a password for hosts that need one.	Önce anahtarlar ve SSH ajanı denenir. Parola isteyen sunucular için parola seçin.
+The SSH server did not accept the password. Check the SSH password and try again.	SSH sunucusu parolayı kabul etmedi. SSH parolasını kontrol edip yeniden deneyin.
+The SSH server asked for more than a password, such as a one-time code. Dataflect cannot answer that yet.	SSH sunucusu parolanın ötesinde, örneğin tek kullanımlık bir kod istedi. Dataflect bunu henüz yanıtlayamıyor.
+Enter an SSH password of up to 1024 bytes on a single line.	En fazla 1024 bayt uzunluğunda, tek satırlık bir SSH parolası girin.

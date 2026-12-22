@@ -51,6 +51,10 @@ pub enum SshIssue {
     HostKeyUnknown(&'static crate::ssh_host_key::HostKey),
     /// A hop presented a key while the client's files hold other keys for that host. Never approvable in the app.
     HostKeyChanged(&'static crate::ssh_host_key::HostKey),
+    /// A password hop asked for its password again: the server refused the one sent. Only for password hops.
+    AuthRejected(usize),
+    /// A password hop asked a question other than its password, such as a one-time code. Only for password hops.
+    InteractiveRequired(usize),
 }
 
 impl SshIssue {
@@ -62,6 +66,8 @@ impl SshIssue {
             Self::ConnectionFailed => "connection_failed",
             Self::HostKeyUnknown(_) => "host_key_unknown",
             Self::HostKeyChanged(_) => "host_key_changed",
+            Self::AuthRejected(_) => "ssh_auth_rejected",
+            Self::InteractiveRequired(_) => "ssh_interactive_required",
         }
     }
 
@@ -74,6 +80,8 @@ impl SshIssue {
             Self::ConnectionFailed => "The SSH bastion could not connect to the database endpoint.",
             Self::HostKeyUnknown(_) => "An SSH host key is not trusted yet.",
             Self::HostKeyChanged(_) => "An SSH host key differs from the one on file.",
+            Self::AuthRejected(_) => "The SSH server did not accept the password.",
+            Self::InteractiveRequired(_) => "The SSH server asked for more than a password.",
         }
     }
 
@@ -83,16 +91,28 @@ impl SshIssue {
             _ => None,
         }
     }
+
+    /// The hop a password sign-in failed at: jump hosts from 0, the bastion last.
+    fn hop(self) -> Option<usize> {
+        match self {
+            Self::AuthRejected(hop) | Self::InteractiveRequired(hop) => Some(hop),
+            _ => None,
+        }
+    }
 }
 
 impl Serialize for SshIssue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let host_key = self.host_key();
-        let mut issue = serializer.serialize_struct("sshIssue", 1 + usize::from(host_key.is_some()))?;
+        let hop = self.hop();
+        let mut issue = serializer.serialize_struct("sshIssue", 1 + usize::from(host_key.is_some()) + usize::from(hop.is_some()))?;
         issue.serialize_field("code", self.code())?;
         if let Some(host_key) = host_key {
             issue.serialize_field("host_key", host_key)?;
+        }
+        if let Some(hop) = hop {
+            issue.serialize_field("hop", &hop)?;
         }
         issue.end()
     }
@@ -142,6 +162,19 @@ const OPTIONS: [&str; 25] = [
     "ChannelTimeout=direct-tcpip=120s",
 ];
 const NO_PROXY_COMMAND: &str = "ProxyCommand=none";
+/// The two fixed options a password hop changes, and what it adds after the second one. Only a hop the request
+/// names in `ssh_auth` gets these; every other hop's options stay as above, byte for byte.
+const BATCH_MODE: &str = "BatchMode=yes";
+const PUBLIC_KEY_ONLY: &str = "PreferredAuthentications=publickey";
+const PASSWORD_BATCH_MODE: &str = "BatchMode=no";
+/// Public keys stay first, so a key the server takes still wins without a prompt.
+const PASSWORD_METHODS: &str = "PreferredAuthentications=publickey,keyboard-interactive,password";
+/// Two prompts per method: a refused password shows as the hop asking again, which the driver never answers. With
+/// one, a refused password on a password-only server looks like any other failure (checked with OpenSSH 10.3).
+const PASSWORD_OPTIONS: [&str; 4] = ["PasswordAuthentication=yes", "KbdInteractiveAuthentication=yes", "NumberOfPasswordPrompts=2", "AddKeysToAgent=no"];
+/// How an inner password chain's hops learn their number: OpenSSH puts `exec` before a proxy command, so a variable
+/// assignment in front of it would be a command name, while `env` sets it (checked).
+const ENV: &str = "/usr/bin/env";
 /// Replaced, on every hop, by the report command when the app asked for host key approval.
 const NO_KNOWN_HOSTS_COMMAND: &str = "KnownHostsCommand=none";
 
@@ -152,6 +185,15 @@ const PROXY_ENV: &str = "DATAFLECT_SSH_PROXY_";
 /// Whether `word` reads as itself in a POSIX shell command, without quoting.
 fn shell_plain(word: &str) -> bool {
     !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'=' | b',' | b':'))
+}
+
+/// A fixed option as a hop gets it: a password hop leaves batch mode and adds the password methods.
+fn password_option(option: &'static str, password: bool) -> &'static str {
+    match option {
+        BATCH_MODE if password => PASSWORD_BATCH_MODE,
+        PUBLIC_KEY_ONLY if password => PASSWORD_METHODS,
+        _ => option,
+    }
 }
 
 /// A checked bastion for one database endpoint (`sshBastion`), with the jump hosts before it.
@@ -165,6 +207,8 @@ pub struct Bastion {
     endpoint: String,
     /// Host key approval, when the app named its own known_hosts file.
     capture: Option<Arc<crate::ssh_host_key::Capture>>,
+    /// The hops that sign in with a password, when the request names any.
+    auth: Option<Arc<crate::ssh_askpass::Auth>>,
 }
 
 impl Bastion {
@@ -172,7 +216,7 @@ impl Bastion {
     pub fn configure(source: &Source) -> Result<Option<Self>, SshIssue> {
         let jumps = &source.ssh_jumps;
         let Some(alias) = source.ssh_bastion.as_deref().filter(|alias| !alias.is_empty()) else {
-            return if jumps.is_empty() { Ok(None) } else { Err(SshIssue::InvalidAlias) };
+            return if jumps.is_empty() && source.ssh_auth.is_empty() { Ok(None) } else { Err(SshIssue::InvalidAlias) };
         };
         if !valid_alias(alias)
             || jumps.len() > MAX_JUMPS
@@ -205,7 +249,13 @@ impl Bastion {
         // `net.JoinHostPort`: an IPv6 address in brackets.
         let endpoint = if source.host.contains(':') { format!("[{}]:{}", source.host, source.port) } else { format!("{}:{}", source.host, source.port) };
         let capture = crate::ssh_host_key::Capture::configure(&executable)?;
-        Ok(Some(Self { executable, environment, config, alias: alias.to_owned(), jumps: jumps.clone(), endpoint, capture }))
+        let aliases: Vec<String> = jumps.iter().chain([&alias.to_owned()]).cloned().collect();
+        let auth = crate::ssh_askpass::Auth::configure(&source.ssh_auth, &aliases, &executable)?;
+        // Inner hops of a password chain are started through `env`, by its absolute path.
+        if auth.is_some() && !jumps.is_empty() && !regular_file(ENV) {
+            return Err(SshIssue::ClientUnavailable);
+        }
+        Ok(Some(Self { executable, environment, config, alias: alias.to_owned(), jumps: jumps.clone(), endpoint, capture, auth }))
     }
 
     /// The OpenSSH arguments (`sshBastion.arguments`). Without jump hosts they are the Go driver's exactly.
@@ -219,6 +269,7 @@ impl Bastion {
     fn arguments_with(&self, plan: Option<&crate::ssh_host_key::Plan>) -> Vec<String> {
         let proxy = self.proxy_commands_with(plan).pop().map_or_else(|| NO_PROXY_COMMAND.to_owned(), |command| format!("ProxyCommand={command}"));
         let hop = plan.and_then(|plan| plan.hops.get(self.jumps.len()));
+        let password = self.password_hop(self.jumps.len());
         let mut args = Vec::new();
         for option in OPTIONS {
             args.push("-o".to_owned());
@@ -227,8 +278,11 @@ impl Bastion {
                 NO_KNOWN_HOSTS_COMMAND => {
                     hop.and_then(|hop| hop.known_hosts_command.as_ref()).map_or_else(|| option.to_owned(), |command| format!("KnownHostsCommand={command}"))
                 }
-                _ => option.to_owned(),
+                _ => password_option(option, password).to_owned(),
             });
+            if password && option == PUBLIC_KEY_ONLY {
+                args.extend(PASSWORD_OPTIONS.iter().flat_map(|option| ["-o".to_owned(), (*option).to_owned()]));
+            }
             if option == NO_KNOWN_HOSTS_COMMAND
                 && let Some(files) = hop.and_then(|hop| hop.user_known_hosts_files.as_ref())
             {
@@ -271,7 +325,13 @@ impl Bastion {
             .map(|(index, jump)| {
                 let proxy = if index == 0 { NO_PROXY_COMMAND.to_owned() } else { format!("\"ProxyCommand=${PROXY_ENV}{index}\"") };
                 let hop = plan.and_then(|plan| plan.hops.get(index));
-                let mut words = vec![executable.to_string()];
+                let password = self.password_hop(index);
+                // In a password chain every hop states its own number: each inner client inherits the outer one's.
+                let mut words = if self.auth.is_some() {
+                    vec![ENV.to_owned(), format!("{}={index}", crate::ssh_askpass::HOP_ENV), executable.to_string()]
+                } else {
+                    vec![executable.to_string()]
+                };
                 for option in OPTIONS {
                     words.push("-o".to_owned());
                     words.push(match option {
@@ -279,8 +339,11 @@ impl Bastion {
                         NO_KNOWN_HOSTS_COMMAND if hop.is_some_and(|hop| hop.known_hosts_command.is_some()) => {
                             format!("\"KnownHostsCommand=${COMMAND_ENV}{index}\"")
                         }
-                        _ => option.to_owned(),
+                        _ => password_option(option, password).to_owned(),
                     });
+                    if password && option == PUBLIC_KEY_ONLY {
+                        words.extend(PASSWORD_OPTIONS.iter().flat_map(|option| ["-o".to_owned(), (*option).to_owned()]));
+                    }
                     if option == NO_KNOWN_HOSTS_COMMAND && hop.is_some_and(|hop| hop.user_known_hosts_files.is_some()) {
                         words.extend(["-o".to_owned(), format!("\"UserKnownHostsFile=${FILES_ENV}{index}\"")]);
                     }
@@ -330,6 +393,11 @@ impl Bastion {
         environment
     }
 
+    /// Whether hop `index` (jump hosts from 0, the bastion last) signs in with a password.
+    fn password_hop(&self, index: usize) -> bool {
+        self.auth.as_ref().is_some_and(|auth| auth.password_hop(index))
+    }
+
     /// The client's environment: cleared but for the locale, the platform's own variables and the agent.
     fn client_environment(&self, command: &mut std::process::Command) {
         command.env_clear().env("LC_ALL", "C").envs(self.environment.iter().map(|(name, value)| (*name, value)));
@@ -358,20 +426,26 @@ impl Bastion {
         }))
     }
 
+    /// The outer client as `dial` starts it, before any askpass variable: the argv and environment a key-only route
+    /// has always had.
+    fn client_command(&self, plan: Option<&crate::ssh_host_key::Plan>) -> std::process::Command {
+        let mut client = std::process::Command::new(&self.executable);
+        self.client_environment(&mut client);
+        client
+            .args(self.arguments_with(plan))
+            .current_dir(self.executable.parent().unwrap_or(std::path::Path::new("/")))
+            .envs(self.chain_environment_with(plan))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        client
+    }
+
     /// Start one forwarding (`sshBastion.dial`). Its stderr is dropped: aliases, host keys and OpenSSH errors never
     /// reach the reply.
     pub fn dial(&self) -> Result<Forward, SshIssue> {
         let plan = self.plan();
-        let mut client = std::process::Command::new(&self.executable);
-        self.client_environment(&mut client);
-        client
-            .args(self.arguments_with(plan.as_ref()))
-            .current_dir(self.executable.parent().unwrap_or(std::path::Path::new("/")))
-            .envs(self.chain_environment_with(plan.as_ref()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut command = Command::from(client);
+        let mut command = Command::from(self.client_command(plan.as_ref()));
         command.kill_on_drop(true);
         #[cfg(windows)]
         {
@@ -379,14 +453,30 @@ impl Bastion {
             crate::win::contain_process_tree().map_err(|_| SshIssue::ClientUnavailable)?;
             command.creation_flags(crate::win::CREATE_NO_WINDOW);
         }
-        // A chain runs in a group of its own whose watchdog exists before any client does.
+        // A chain runs in a group of its own whose watchdog exists before any client does. So does a password
+        // sign-in, even through a bastion alone: the group is how its askpass calls are told apart from any other
+        // process, and how the driver ends the client the moment a prompt must not be answered.
         #[cfg(unix)]
-        let group = if self.jumps.is_empty() {
+        let group = if self.jumps.is_empty() && self.auth.is_none() {
             None
         } else {
             let group = ChainGroup::start().map_err(|_| SshIssue::ClientUnavailable)?;
             command.process_group(group.id().ok_or(SshIssue::ClientUnavailable)?);
             Some(group)
+        };
+        #[cfg(unix)]
+        let broker = match (&self.auth, &group) {
+            (Some(auth), Some(group)) => {
+                let broker =
+                    crate::ssh_askpass::Broker::start(auth.clone(), group.id().ok_or(SshIssue::ClientUnavailable)?).map_err(|_| SshIssue::ClientUnavailable)?;
+                command
+                    .env("SSH_ASKPASS", auth.askpass())
+                    .env("SSH_ASKPASS_REQUIRE", "force")
+                    .env(crate::ssh_askpass::SOCKET_ENV, broker.socket())
+                    .env(crate::ssh_askpass::HOP_ENV, self.jumps.len().to_string());
+                Some(broker)
+            }
+            _ => None,
         };
         let mut child = command.spawn().map_err(|_| SshIssue::ClientUnavailable)?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err(SshIssue::ClientUnavailable) };
@@ -396,7 +486,14 @@ impl Bastion {
             stdout,
             #[cfg(unix)]
             group,
-            state: Arc::new(ForwardState { run: plan.and_then(|plan| plan.run), ..ForwardState::default() }),
+            state: Arc::new(ForwardState {
+                run: plan.and_then(|plan| plan.run),
+                #[cfg(unix)]
+                askpass: broker.as_ref().map(crate::ssh_askpass::Broker::shared),
+                ..ForwardState::default()
+            }),
+            #[cfg(unix)]
+            broker,
         })
     }
 }
@@ -462,6 +559,9 @@ pub struct ForwardState {
     no_forward: AtomicBool,
     /// The forwarding's host key records, kept until the failure is classified.
     run: Option<Arc<crate::ssh_host_key::Run>>,
+    /// What the askpass calls of a password sign-in decided.
+    #[cfg(unix)]
+    askpass: Option<Arc<crate::ssh_askpass::Shared>>,
 }
 
 impl ForwardState {
@@ -475,6 +575,17 @@ impl ForwardState {
     /// records tell one hop's key was refused, and the generic failure otherwise. This runs `ssh-keygen` and blocks
     /// briefly, on a path that has already failed.
     pub fn failure(&self) -> SshIssue {
+        // A password verdict comes first: the driver itself ended the chain for it, so the host key records of the
+        // hops after it say nothing.
+        #[cfg(unix)]
+        if let Some(verdict) = self.askpass.as_ref().and_then(|askpass| askpass.verdict()) {
+            use crate::ssh_askpass::Verdict;
+            return match verdict {
+                Verdict::Rejected(hop) => SshIssue::AuthRejected(hop),
+                Verdict::Interactive(hop) => SshIssue::InteractiveRequired(hop),
+                Verdict::Refused => SshIssue::ConnectionFailed,
+            };
+        }
         self.run.as_ref().map_or(SshIssue::ConnectionFailed, |run| run.classify())
     }
 
@@ -494,6 +605,9 @@ pub struct Forward {
     #[cfg(unix)]
     group: Option<ChainGroup>,
     state: Arc<ForwardState>,
+    /// A password sign-in's askpass socket; dropped before the group so it never signals a reaped group.
+    #[cfg(unix)]
+    broker: Option<crate::ssh_askpass::Broker>,
 }
 
 impl Forward {
@@ -504,6 +618,8 @@ impl Forward {
 
 impl Drop for Forward {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        drop(self.broker.take());
         #[cfg(unix)]
         if let Some(group) = &self.group {
             group.kill();
@@ -570,6 +686,7 @@ mod tests {
             jumps: jumps.iter().map(|jump| (*jump).to_owned()).collect(),
             endpoint: "[::1]:5432".into(),
             capture: None,
+            auth: None,
         }
     }
 
@@ -720,6 +837,126 @@ mod tests {
         assert_eq!(chain.arguments_with(None), chain.arguments());
         assert_eq!(chain.chain_environment_with(None), chain.chain_environment());
         assert!(bastion(None, &[]).chain_environment_with(Some(&plan)).is_empty());
+    }
+
+    /// A password hop leaves batch mode and adds the password methods right after `PreferredAuthentications`, and only
+    /// that hop: in a password chain every inner hop also states its number through `env`, and nothing else changes.
+    #[cfg(unix)]
+    /// A key-only route starts its client exactly as before password hops existed: the same argv, and an environment
+    /// of only the locale, the platform's variables, the agent and the chain's proxy commands. No askpass variable and
+    /// no `DISPLAY` reach it, and its proxy commands have no `/usr/bin/env` prefix.
+    #[test]
+    fn key_only_routes_keep_their_client_command() {
+        for route in [bastion(Some("/tmp/c"), &[]), bastion(None, &["a"]), bastion(Some("/etc/ssh config"), &["a", "b", "c"])] {
+            assert!(route.auth.is_none());
+            let command = route.client_command(None);
+            let args: Vec<String> = command.get_args().map(|arg| arg.to_str().unwrap().to_owned()).collect();
+            assert_eq!(args, route.arguments());
+            let names: Vec<String> = command.get_envs().map(|(name, _)| name.to_str().unwrap().to_owned()).collect();
+            let chain: Vec<String> = route.chain_environment().into_iter().map(|(name, _)| name).collect();
+            for name in &names {
+                let expected = name == "LC_ALL"
+                    || name == "SSH_AUTH_SOCK"
+                    || route.environment.iter().any(|(platform, _)| platform == name)
+                    || chain.contains(name);
+                assert!(expected, "unexpected variable {name}");
+                assert!(!name.contains("ASKPASS") && name != "DISPLAY", "{name}");
+            }
+            assert!(route.proxy_commands().iter().all(|command| !command.starts_with(ENV)), "{:?}", route.proxy_commands());
+        }
+    }
+
+    #[test]
+    fn password_hops_change_only_their_own_options() {
+        let password = [
+            "-o",
+            "BatchMode=no",
+            "-o",
+            "PreferredAuthentications=publickey,keyboard-interactive,password",
+            "-o",
+            "PasswordAuthentication=yes",
+            "-o",
+            "KbdInteractiveAuthentication=yes",
+            "-o",
+            "NumberOfPasswordPrompts=2",
+            "-o",
+            "AddKeysToAgent=no",
+        ];
+        // The key-only words of a hop, with the password words put in their place.
+        let as_password = |words: &[String]| {
+            let at = words.iter().position(|word| word == "BatchMode=yes").unwrap();
+            assert_eq!(words[at + 2], "PreferredAuthentications=publickey");
+            let mut changed = words.to_vec();
+            changed.splice(at - 1..at + 3, password.iter().map(|word| (*word).to_owned()));
+            changed
+        };
+        // The bastion alone.
+        let mut alone = bastion(Some("/tmp/c"), &[]);
+        let plain = alone.arguments();
+        alone.auth = Some(crate::ssh_askpass::Auth::for_test(&[Some("p")]));
+        assert_eq!(alone.arguments(), as_password(&plain));
+        assert!(alone.chain_environment().is_empty());
+        // Hop 0 and the bastion with passwords, hop 1 with keys only.
+        let mut chain = bastion(Some("/etc/ssh config"), &["a", "b"]);
+        let plain_commands = chain.proxy_commands();
+        let plain_args = chain.arguments();
+        chain.auth = Some(crate::ssh_askpass::Auth::for_test(&[Some("p"), None, Some("q")]));
+        let commands = chain.proxy_commands();
+        let words = |command: &str| command.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let prefixed = |index: usize, command: &str| format!("/usr/bin/env DATAFLECT_SSH_ASKPASS_HOP={index} {command}");
+        assert_eq!(words(&commands[0]), as_password(&words(&prefixed(0, &plain_commands[0]))));
+        assert_eq!(commands[1], prefixed(1, &plain_commands[1]));
+        let args = chain.arguments();
+        let proxy = args.iter().position(|arg| arg.starts_with("ProxyCommand=")).unwrap();
+        assert_eq!(args[proxy], format!("ProxyCommand={}", commands[1]));
+        let mut expected = as_password(&plain_args);
+        let plain_proxy = expected.iter().position(|arg| arg.starts_with("ProxyCommand=")).unwrap();
+        expected[plain_proxy] = args[proxy].clone();
+        assert_eq!(args, expected);
+        // The inner commands travel as before; the first one now names its hop.
+        let environment = chain.chain_environment();
+        assert_eq!(environment.iter().find(|(name, _)| name == "DATAFLECT_SSH_PROXY_1").map(|(_, value)| value.as_str()), Some(commands[0].as_str()));
+        // The shell gives each hop's client its number as a variable and the options as single words.
+        for (index, command) in commands.iter().enumerate() {
+            let script = format!("set -- {}; printf '%s\\0' \"$@\"", command.replace("%h", "h").replace("%p", "22"));
+            let output = std::process::Command::new("/bin/sh").arg("-c").arg(script).env_clear().envs(environment.iter().cloned()).output().unwrap();
+            let words: Vec<String> = String::from_utf8(output.stdout).unwrap().trim_end_matches('\0').split('\0').map(str::to_owned).collect();
+            assert_eq!(words[..3], ["/usr/bin/env".to_owned(), format!("DATAFLECT_SSH_ASKPASS_HOP={index}"), "/usr/bin/ssh".to_owned()]);
+            assert_eq!(words.contains(&"BatchMode=no".to_owned()), index == 0);
+            assert_eq!(words.contains(&"BatchMode=yes".to_owned()), index == 1);
+            assert_eq!(&words[words.len() - 6..], ["-F", "/etc/ssh config", "-W", "[h]:22", "--", ["a", "b"][index]]);
+        }
+        for option in PASSWORD_OPTIONS.iter().chain([&PASSWORD_BATCH_MODE, &PASSWORD_METHODS, &ENV]) {
+            assert!(shell_plain(option) && !option.contains('%'), "{option}");
+        }
+    }
+
+    /// A request without `ssh_auth` configures no password sign-in, so its command line and environment are the
+    /// key-only ones above; `ssh_auth` needs a bastion and must match its route.
+    #[test]
+    fn ssh_auth_is_checked_against_the_route() {
+        let issue = |fields: serde_json::Value| Bastion::configure(&source(fields)).err();
+        let entry = |hop: usize, alias: &str| serde_json::json!([{"hop": hop, "alias": alias, "password": "p"}]);
+        assert_eq!(issue(serde_json::json!({"ssh_auth": entry(0, "edge")})), Some(SshIssue::InvalidAlias));
+        assert_eq!(issue(serde_json::json!({"ssh_bastion": "edge", "ssh_auth": entry(1, "edge")})), Some(SshIssue::InvalidAlias));
+        assert_eq!(issue(serde_json::json!({"ssh_bastion": "edge", "ssh_auth": entry(0, "other")})), Some(SshIssue::InvalidAlias));
+        assert_eq!(issue(serde_json::json!({"ssh_bastion": "edge", "ssh_auth": entry(0, "edge"), "engine": "sqlserver"})), Some(SshIssue::InvalidAlias));
+        assert!(source(serde_json::json!({"ssh_auth": entry(0, "edge")})).uses_ssh());
+        assert!(serde_json::from_value::<Source>(serde_json::json!({"engine": "postgres", "ssh_auth": [{"hop": 0, "alias": "a", "password": ""}]})).is_err());
+        assert!(serde_json::from_value::<Source>(serde_json::json!({"engine": "postgres", "ssh_auth": {"hop": 0}})).is_err());
+        let debug = format!("{:?}", source(serde_json::json!({"ssh_bastion": "edge", "ssh_auth": [{"hop": 0, "alias": "edge", "password": "hunter2"}]})));
+        assert!(!debug.contains("hunter2"), "{debug}");
+        if cfg!(any(target_os = "macos", target_os = "linux")) && std::path::Path::new("/usr/bin/ssh").is_file() {
+            let keys = Bastion::configure(&source(serde_json::json!({"ssh_bastion": "edge", "ssh_jumps": ["a"]}))).unwrap().unwrap();
+            assert!(keys.auth.is_none());
+            let mut reference = bastion(None, &["a"]);
+            reference.endpoint = "db:5432".into();
+            assert_eq!(keys.arguments(), reference.arguments());
+            assert_eq!(keys.chain_environment(), reference.chain_environment());
+            let passwords =
+                Bastion::configure(&source(serde_json::json!({"ssh_bastion": "edge", "ssh_jumps": ["a"], "ssh_auth": entry(1, "edge")}))).unwrap().unwrap();
+            assert!(passwords.password_hop(1) && !passwords.password_hop(0));
+        }
     }
 
     /// Nothing a request controls reaches a shell command except aliases, which cannot hold a shell or `%`

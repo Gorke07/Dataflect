@@ -1459,6 +1459,122 @@ fn ssh_jump_chains_reach_the_database() {
 
 /// In-app host key approval (stage 2): unknown and changed keys on any hop are told apart from every other failure,
 /// and a key written to the app's own file lets the same routes reach the database. See
+
+/// SSH password sign-in (stage 1 of `docs/design/2026-12-21-ssh-parola-2fa.md`) against real servers that take
+/// passwords: a Linux container with a password-only server (`pw`), a keyboard-interactive one (`kbd`) and one that
+/// asks for a one-time code after the password (`otp`), chained with the local key-only fixture (`jump`). Each hop
+/// gets only its own password; a wrong one ends at once with one failed attempt on the server and no client left; a
+/// code question ends as `ssh_interactive_required`; a hop with a password whose key the server takes never prompts.
+#[test]
+fn ssh_password_hops_sign_in() {
+    use common::{SSH_KBD_USER, SSH_OTP_USER, SSH_PASSWORD_USER};
+    let Some(cluster) = Cluster::start() else { return };
+    let Some(local) = Bastion::start_without_penalties() else { return };
+    let Some(server) = common::PasswordServer::start(&local, &[cluster.port, local.port()]) else { return };
+    let config = server.config();
+    let env = [("DATAFLECT_SSH_CONFIG", config.as_str())];
+    let run = |route: &serde_json::Value| {
+        let mut request = serde_json::json!({"operation": "verify-profile", "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app",
+            "user": "postgres", "password": "secret", "read_only": true, "ca_certificate_pem": cluster.ca("ca"),
+        }});
+        for (key, value) in route.as_object().unwrap() {
+            request["source"][key] = value.clone();
+        }
+        let (outcome, elapsed) =
+            common::run_timed(&common::rust_driver(), &["--native-protocol=32", "verify-profile"], request.to_string().as_bytes(), true, None, &env);
+        assert_eq!(outcome.code, Some(0), "{route}: {}", outcome.stdout);
+        (outcome.stdout, elapsed)
+    };
+    let quick = std::time::Duration::from_secs(1);
+    let auth = |entries: &[(usize, &str, &str)]| {
+        entries.iter().map(|(hop, alias, password)| serde_json::json!({"hop": hop, "alias": alias, "password": password})).collect::<Vec<_>>()
+    };
+    let verified = |route: serde_json::Value| {
+        let (reply, _) = run(&route);
+        assert!(reply.contains("profile_verified"), "{route}: {reply}");
+        server.assert_no_clients(quick, &route.to_string());
+    };
+    // The password method, keyboard-interactive's `Password:`, and both chained with the key-only fixture either way.
+    verified(serde_json::json!({"ssh_bastion": "pw", "ssh_auth": auth(&[(0, "pw", SSH_PASSWORD_USER.1)])}));
+    verified(serde_json::json!({"ssh_bastion": "kbd", "ssh_auth": auth(&[(0, "kbd", SSH_KBD_USER.1)])}));
+    verified(serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": ["pw"], "ssh_auth": auth(&[(0, "pw", SSH_PASSWORD_USER.1)])}));
+    verified(serde_json::json!({"ssh_bastion": "pw", "ssh_jumps": ["jump"], "ssh_auth": auth(&[(1, "pw", SSH_PASSWORD_USER.1)])}));
+    // Two password hops with different passwords and a key hop between them: each hop gets its own.
+    verified(serde_json::json!({"ssh_bastion": "kbd", "ssh_jumps": ["pw", "jump"],
+        "ssh_auth": auth(&[(0, "pw", SSH_PASSWORD_USER.1), (2, "kbd", SSH_KBD_USER.1)])}));
+    assert_eq!((server.failures("pw"), server.failures("kbd")), (0, 0), "no hop was ever sent another hop's password");
+    // A password on a hop whose key the server takes: public keys come first, so it is never asked for.
+    let before = local.accepted();
+    verified(serde_json::json!({"ssh_bastion": "jump", "ssh_auth": auth(&[(0, "jump", "never-used")])}));
+    assert_eq!(local.accepted(), before + 1);
+    // A wrong password: one attempt reaches the server, the second prompt is never answered, the chain ends at once.
+    let rejected = |route: serde_json::Value, name: &str, hop: usize| {
+        let failures = server.failures(name);
+        let (reply, elapsed) = run(&route);
+        let issue = format!(r#""ssh_issue":{{"code":"ssh_auth_rejected","hop":{hop}}}"#);
+        assert!(reply.contains(&issue) && reply.contains("The SSH server did not accept the password."), "{route}: {reply}");
+        assert!(elapsed < std::time::Duration::from_secs(8), "{route}: {elapsed:?}");
+        server.assert_no_clients(quick, &route.to_string());
+        // The server may log the failure a moment after the client is gone.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while server.failures(name) == failures && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(server.failures(name), failures + 1, "{route}: exactly one failed attempt on {name}");
+    };
+    rejected(serde_json::json!({"ssh_bastion": "pw", "ssh_auth": auth(&[(0, "pw", "wrong-password")])}), "pw", 0);
+    rejected(serde_json::json!({"ssh_bastion": "kbd", "ssh_auth": auth(&[(0, "kbd", "wrong-password")])}), "kbd", 0);
+    rejected(serde_json::json!({"ssh_bastion": "jump", "ssh_jumps": ["pw"], "ssh_auth": auth(&[(0, "pw", SSH_KBD_USER.1)])}), "pw", 0);
+    // The container reaches the host only through its forwarded ports, so `kbd` after `pw` goes by way of `jump`.
+    rejected(
+        serde_json::json!({"ssh_bastion": "kbd", "ssh_jumps": ["pw", "jump"],
+        "ssh_auth": auth(&[(0, "pw", SSH_PASSWORD_USER.1), (2, "kbd", SSH_PASSWORD_USER.1)])}),
+        "kbd",
+        2,
+    );
+    // A one-time code after the password: the code question is never answered and the chain ends.
+    for route in [
+        serde_json::json!({"ssh_bastion": "otp", "ssh_auth": auth(&[(0, "otp", SSH_OTP_USER.1)])}),
+        serde_json::json!({"ssh_bastion": "otp", "ssh_jumps": ["jump"], "ssh_auth": auth(&[(1, "otp", SSH_OTP_USER.1)])}),
+    ] {
+        let hop = route["ssh_jumps"].as_array().map_or(0, Vec::len);
+        let (reply, elapsed) = run(&route);
+        let issue = format!(r#""ssh_issue":{{"code":"ssh_interactive_required","hop":{hop}}}"#);
+        assert!(reply.contains(&issue), "{route}: {reply}");
+        assert!(elapsed < std::time::Duration::from_secs(8), "{route}: {elapsed:?}");
+        server.assert_no_clients(quick, &route.to_string());
+    }
+    assert_eq!(server.accepted("otp"), 0);
+    // Without `ssh_auth` a password server stays closed: batch mode, public keys only, no prompt at all.
+    let failures = server.failures("pw");
+    let (reply, _) = run(&serde_json::json!({"ssh_bastion": "pw"}));
+    assert!(reply.contains(r#""ssh_issue":{"code":"connection_failed"}"#), "{reply}");
+    assert_eq!(server.failures("pw"), failures);
+    // Requests the route does not support.
+    for route in [
+        serde_json::json!({"ssh_auth": auth(&[(0, "pw", "x")])}),
+        serde_json::json!({"ssh_bastion": "pw", "ssh_auth": auth(&[(1, "pw", "x")])}),
+        serde_json::json!({"ssh_bastion": "pw", "ssh_auth": auth(&[(0, "kbd", "x")])}),
+    ] {
+        let (reply, _) = run(&route);
+        assert!(reply.contains(r#""ssh_issue":{"code":"invalid_alias"}"#), "{route}: {reply}");
+    }
+    // The app stops a driver by killing its process group: a password sign-in's chain, in a group of its own even
+    // through a bastion alone, goes with it.
+    #[cfg(unix)]
+    {
+        let request = serde_json::json!({"operation": "query", "sql": "SELECT pg_sleep(30)", "source": {
+            "engine": "postgres", "host": "127.0.0.1", "port": cluster.port, "database": "app", "user": "postgres", "password": "secret",
+            "read_only": true, "ca_certificate_pem": cluster.ca("ca"), "ssh_bastion": "pw", "ssh_auth": auth(&[(0, "pw", SSH_PASSWORD_USER.1)]),
+        }});
+        common::run_group_killed(&["--native-protocol=32", "query"], request.to_string().as_bytes(), &env, || !server.clients().is_empty(), quick);
+        server.assert_no_clients(quick, "after the driver's group was killed");
+    }
+    server.assert_no_clients(quick, "the end");
+}
+
 /// [`common::check_host_key_approval`].
 #[test]
 fn ssh_host_keys_can_be_approved_in_the_app() {

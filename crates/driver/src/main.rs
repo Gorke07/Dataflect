@@ -66,6 +66,7 @@ mod sqlserver_schema;
 mod sqlserver_select;
 mod sqlserver_sql_write;
 mod ssh;
+mod ssh_askpass;
 mod ssh_host_key;
 mod structure;
 mod tds;
@@ -106,6 +107,11 @@ fn main() -> ExitCode {
     // OpenSSH runs this mode as `KnownHostsCommand` on every hop: it records the presented key and prints nothing.
     if first == Some(ssh_host_key::REPORT_ARGUMENT) {
         return ssh_host_key::report(&args);
+    }
+    // OpenSSH runs this mode as `SSH_ASKPASS` for a hop that signs in with a password: only this driver sets its
+    // variables, in the environment of the clients it starts, and the app starts the driver with a cleared one.
+    if let Some(code) = ssh_askpass::askpass_mode(&args) {
+        return code;
     }
     if first.is_some_and(|first| first.starts_with(CAPABILITIES_ARGUMENT)) {
         return capabilities(&args);

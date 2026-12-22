@@ -725,6 +725,168 @@ impl Drop for Bastion {
     }
 }
 
+/// The image of [`PasswordServer`]: Alpine with OpenSSH (built with PAM), `socat` and the Google Authenticator PAM
+/// module. Never pulled or built by a test; build it once with
+/// `printf 'FROM alpine:3.22.8\nRUN apk add --no-cache openssh-server-pam linux-pam socat google-authenticator\n' |
+/// docker build -t dataflect-test-sshd:1 -` (`DATAFLECT_TEST_SSHD_IMAGE` names another).
+pub const SSHD_IMAGE: &str = "dataflect-test-sshd:1";
+
+/// The users of [`PasswordServer`] and their passwords: one per server, so a chain proves each hop got its own.
+pub const SSH_PASSWORD_USER: (&str, &str) = ("dfpass", "Pass-Hop-1");
+pub const SSH_KBD_USER: (&str, &str) = ("dfkbd", "Kbd-Hop-2");
+pub const SSH_OTP_USER: (&str, &str) = ("dfotp", "Otp-Hop-3");
+
+/// OpenSSH servers that accept passwords, in a disposable Linux container (an unprivileged macOS `sshd` asks for a
+/// password but can never accept one). Three servers share the container's users:
+/// - `pw`: the password method only (`UsePAM no`), for [`SSH_PASSWORD_USER`];
+/// - `kbd`: keyboard-interactive only, through PAM's `pam_unix`, whose question is `Password:`, for [`SSH_KBD_USER`];
+/// - `otp`: keyboard-interactive with a password and then a one-time code (`Verification code:`), for [`SSH_OTP_USER`].
+///
+/// Each port in `forward` is forwarded from the container's loopback to the host's, so a hop inside the container
+/// reaches the host's database and the local [`Bastion`] at the same `127.0.0.1` address (and the database's
+/// certificate still matches). The client configuration is the local fixture's with these three aliases added.
+pub struct PasswordServer {
+    name: String,
+    dir: tempfile::TempDir,
+}
+
+impl PasswordServer {
+    pub fn start(local: &Bastion, forward: &[u16]) -> Option<Self> {
+        let docker = std::env::var_os("DATAFLECT_TEST_DOCKER").map_or_else(|| PathBuf::from("docker"), PathBuf::from);
+        let skip = |reason: &str| {
+            assert!(std::env::var_os("DATAFLECT_REQUIRE_TOOLS").is_none(), "{reason}");
+            eprintln!("SKIPPED: {reason}");
+            None
+        };
+        let image = std::env::var("DATAFLECT_TEST_SSHD_IMAGE").unwrap_or_else(|_| SSHD_IMAGE.to_owned());
+        let ok = |args: &[&str]| Command::new(&docker).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
+        if !ok(&["info", "--format", "{{.ServerVersion}}"]) {
+            return skip("docker is not running (set DATAFLECT_TEST_DOCKER)");
+        }
+        if !ok(&["image", "inspect", &image]) {
+            return skip(&format!("the image {image} is missing (see SSHD_IMAGE in tests/common/mod.rs)"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        checked(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", &path("host_key")]));
+        // The container's own loopback reaches each forwarded host port, then sshd starts its three servers.
+        let mut script = String::from("#!/bin/sh\nset -e\n");
+        for (user, password) in [SSH_PASSWORD_USER, SSH_KBD_USER, SSH_OTP_USER] {
+            script.push_str(&format!("adduser -D -s /bin/sh {user}\necho '{user}:{password}' | chpasswd\n"));
+        }
+        script.push_str(
+            "install -m 600 /fixture/host_key /etc/ssh/fixture_host_key\n\
+             su dfotp -c 'google-authenticator -t -d -f -r 3 -R 30 -w 3 -q -s /home/dfotp/.google_authenticator'\n\
+             printf 'auth required pam_unix.so\\naccount required pam_unix.so\\nsession required pam_permit.so\\n' > /etc/pam.d/sshd\n\
+             printf 'auth required pam_unix.so\\nauth required pam_google_authenticator.so\\naccount required pam_unix.so\\nsession required pam_permit.so\\n' > /etc/pam.d/sshd-otp\n",
+        );
+        let common = "HostKey /etc/ssh/fixture_host_key\nPubkeyAuthentication yes\nAllowTcpForwarding yes\nPermitTTY no\nPerSourcePenalties no\nMaxAuthTries 10\nLogLevel VERBOSE\n";
+        for (name, port, settings, user) in [
+            ("pw", 2222, "UsePAM no\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\n", SSH_PASSWORD_USER.0),
+            ("kbd", 2223, "UsePAM yes\nPasswordAuthentication no\nKbdInteractiveAuthentication yes\n", SSH_KBD_USER.0),
+            ("otp", 2224, "UsePAM yes\nPAMServiceName sshd-otp\nPasswordAuthentication no\nKbdInteractiveAuthentication yes\n", SSH_OTP_USER.0),
+        ] {
+            let config = format!("Port {port}\nPidFile /run/{name}.pid\nAllowUsers {user}\n{settings}{common}");
+            script.push_str(&format!("printf '%s' '{config}' > /etc/ssh/{name}_config\n/usr/sbin/sshd.pam -f /etc/ssh/{name}_config -E /fixture/{name}.log\n"));
+        }
+        for port in forward {
+            script.push_str(&format!("socat TCP-LISTEN:{port},bind=127.0.0.1,fork,reuseaddr TCP:host.docker.internal:{port} &\n"));
+        }
+        script.push_str("touch /fixture/ready\nexec sleep 3600\n");
+        std::fs::write(path("start.sh"), script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path("start.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            // The container writes its logs and the ready marker here as root.
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        let ports: Vec<u16> = (0..3).map(|_| TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()).collect();
+        let name = format!("dataflect-sshd-test-{}-{}", std::process::id(), ports[0]);
+        let mount = format!("{}:/fixture", dir.path().display());
+        let publish: Vec<String> = ports.iter().zip([2222, 2223, 2224]).map(|(host, inner)| format!("127.0.0.1:{host}:{inner}")).collect();
+        let mut args = vec!["run", "-d", "--rm", "--name", &name, "-v", &mount];
+        for publish in &publish {
+            args.extend(["-p", publish]);
+        }
+        args.extend([image.as_str(), "/fixture/start.sh"]);
+        assert!(ok(&args), "the sshd container did not start");
+        let server = Self { name, dir };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !server.dir.path().join("ready").exists() || ports.iter().any(|port| std::net::TcpStream::connect(("127.0.0.1", *port)).is_err()) {
+            assert!(Instant::now() < deadline, "the sshd container did not get ready");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Give each server a moment past its listening socket: Docker's port proxy accepts before sshd does.
+        std::thread::sleep(Duration::from_millis(500));
+        let key = std::fs::read_to_string(server.dir.path().join("host_key.pub")).unwrap();
+        let known: String = ports.iter().map(|port| format!("[127.0.0.1]:{port} {key}")).collect();
+        std::fs::write(server.path("known_hosts"), known).unwrap();
+        let mut config = std::fs::read_to_string(local.config()).unwrap();
+        for ((alias, user), port) in [("pw", SSH_PASSWORD_USER.0), ("kbd", SSH_KBD_USER.0), ("otp", SSH_OTP_USER.0)].into_iter().zip(&ports) {
+            // A key the servers do not know: public keys are tried first and refused, then the password methods.
+            config.push_str(&format!(
+                "Host {alias}\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
+                local.path("stranger_key").display(),
+                server.path("known_hosts").display()
+            ));
+        }
+        std::fs::write(server.path("ssh_config"), config).unwrap();
+        Some(server)
+    }
+
+    /// The client configuration: the local fixture's aliases and `pw`, `kbd` and `otp`.
+    pub fn config(&self) -> String {
+        self.path("ssh_config").display().to_string()
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// How many password checks server `name` (`pw`, `kbd` or `otp`) failed so far: the password method logs
+    /// `Failed password`, PAM `PAM: Authentication failure`.
+    pub fn failures(&self, name: &str) -> usize {
+        let log = std::fs::read_to_string(self.path(&format!("{name}.log"))).unwrap_or_default();
+        log.matches("Failed password for").count() + log.matches("PAM: Authentication failure").count()
+    }
+
+    /// How many logins server `name` accepted so far.
+    pub fn accepted(&self, name: &str) -> usize {
+        std::fs::read_to_string(self.path(&format!("{name}.log"))).unwrap_or_default().matches("Accepted ").count()
+    }
+
+    /// The OpenSSH clients still running with this configuration, and any askpass helper.
+    pub fn clients(&self) -> Vec<String> {
+        let output = Command::new("/bin/ps").args(["-axww", "-o", "pid=,command="]).output().unwrap();
+        let config = self.config();
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| line.contains(&config) && line.contains("ssh ") || line.contains("dataflect-database-driver") && line.contains("password"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn assert_no_clients(&self, within: Duration, context: &str) {
+        let deadline = Instant::now() + within;
+        loop {
+            let clients = self.clients();
+            if clients.is_empty() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{context}: OpenSSH clients left running: {clients:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for PasswordServer {
+    fn drop(&mut self) {
+        let docker = std::env::var_os("DATAFLECT_TEST_DOCKER").map_or_else(|| PathBuf::from("docker"), PathBuf::from);
+        let _ = Command::new(docker).args(["rm", "-f", &self.name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
 /// The banner every native invocation writes first.
 pub const BANNER: &str = "dataflect-database-driver native-protocol=32\n";
 

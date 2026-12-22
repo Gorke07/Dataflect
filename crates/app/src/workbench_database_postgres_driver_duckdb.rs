@@ -71,6 +71,7 @@ impl Request<'_> {
             || source.client_identity_required
             || source.ssh_bastion.is_some()
             || !source.ssh_jumps.is_empty()
+            || !source.ssh_auth.is_empty()
             || source.mysql_session_time_zone.is_some()
         {
             return Err(ProbeError::Rejected);

@@ -174,13 +174,14 @@ impl Record {
     }
 }
 
-/// A fresh owner-only directory for one forwarding's records, removed with the last handle.
+/// A fresh owner-only directory for one forwarding's records, removed with the last handle. The password sign-in
+/// (`ssh_askpass`) keeps its socket in one too.
 #[derive(Debug)]
-struct RecordDir(PathBuf);
+pub(crate) struct RecordDir(PathBuf);
 
 impl RecordDir {
     #[cfg(unix)]
-    fn create() -> Option<Self> {
+    pub(crate) fn create() -> Option<Self> {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         // The driver's environment is cleared, so this is normally /tmp. mkdtemp picks an unused name and creates
         // the directory with mode 0700 in one step, so nobody else can own or pre-create it.
@@ -199,8 +200,12 @@ impl RecordDir {
     }
 
     #[cfg(not(unix))]
-    fn create() -> Option<Self> {
+    pub(crate) fn create() -> Option<Self> {
         None
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
     }
 
     fn read(&self, hop: usize) -> Option<Record> {
@@ -515,8 +520,17 @@ fn lookup(output: &str, file: &str) -> Option<Vec<Entry>> {
 /// A helper's exit code and standard output, bounded in time and size; none if it could not run, ran too long, was
 /// killed or printed too much.
 fn bounded_output(command: &mut std::process::Command) -> Option<(i32, Vec<u8>)> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let stdout = child.stdout.take()?;
+    bounded(command.stdout(Stdio::piped()).stderr(Stdio::null()), false)
+}
+
+/// As [`bounded_output`], but reading the helper's standard error: `ssh -V` prints its version there.
+pub(crate) fn bounded_stderr(command: &mut std::process::Command) -> Option<(i32, Vec<u8>)> {
+    bounded(command.stdout(Stdio::null()).stderr(Stdio::piped()), true)
+}
+
+fn bounded(command: &mut std::process::Command, from_stderr: bool) -> Option<(i32, Vec<u8>)> {
+    let mut child = command.stdin(Stdio::null()).spawn().ok()?;
+    let stdout: Box<dyn Read + Send> = if from_stderr { Box::new(child.stderr.take()?) } else { Box::new(child.stdout.take()?) };
     let reader = std::thread::spawn(move || {
         let mut output = Vec::new();
         let _ = stdout.take(HELPER_OUTPUT_LIMIT as u64 + 1).read_to_end(&mut output);

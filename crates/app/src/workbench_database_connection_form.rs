@@ -22,6 +22,9 @@ pub(super) struct ConnectionForm {
     ssh_bastion: Option<String>,
     /// The jump hosts before the bastion, in order; empty without a bastion.
     ssh_jumps: Vec<String>,
+    /// The hops that sign in with a password (jump hosts from 0, the bastion last), and the passwords typed for them.
+    ssh_password_hops: Vec<u8>,
+    ssh_passwords: Option<ssh_password::SshPasswords>,
     focus: FocusHandle,
     name: Entity<TextField>,
     host: Entity<TextField>,
@@ -53,6 +56,7 @@ impl Section {
                 Some(Self::General)
             }
             Notice::InvalidCertificate
+            | Notice::InvalidSshPassword
             | Notice::InvalidClientIdentity
             | Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::TlsFailed) | driver::ProbeError::Ssh(_) | driver::ProbeError::SshHostKey(_)) => {
                 Some(Self::Security)
@@ -77,6 +81,7 @@ enum FormAction {
     ClearClientIdentity,
     ChooseSshBastion,
     ChooseSshJumps,
+    ChooseSshSignIn,
     ClearSshBastion,
     Test,
     Save,
@@ -136,6 +141,8 @@ impl ConnectionForm {
             mysql_session_time_zone: None,
             ssh_bastion: None,
             ssh_jumps: Vec::new(),
+            ssh_password_hops: Vec::new(),
+            ssh_passwords: None,
             focus: cx.focus_handle(),
             name,
             host,
@@ -184,6 +191,7 @@ impl ConnectionForm {
         self.mysql_session_time_zone = None;
         self.ssh_bastion = None;
         self.ssh_jumps.clear();
+        self.clear_ssh_sign_in();
         if self.client_identity.take().is_some() {
             self.remember = false;
         }
@@ -239,8 +247,31 @@ impl ConnectionForm {
         )?
         .with_mysql_session_time_zone(self.mysql_session_time_zone.as_deref())?
         .with_ssh_bastion(self.ssh_bastion.as_deref())?
-        .with_ssh_jumps(&self.ssh_jumps)?;
+        .with_ssh_jumps(&self.ssh_jumps)?
+        .with_ssh_password_hops(&self.ssh_password_hops)?;
+        let endpoint = match &self.ssh_passwords {
+            Some(passwords) => endpoint.with_ssh_passwords(passwords.clone())?,
+            None => endpoint,
+        };
         if let Some(identity) = &self.client_identity { endpoint.with_client_identity(identity.clone()) } else { Some(endpoint) }
+    }
+
+    fn clear_ssh_sign_in(&mut self) {
+        self.ssh_password_hops.clear();
+        self.ssh_passwords = None;
+    }
+
+    /// Take the route a picker returned: its bastion, jump hosts and password hops, keeping typed passwords only for
+    /// hops that still sign in with one.
+    fn set_ssh_route(&mut self, endpoint: &Endpoint) {
+        self.ssh_bastion = endpoint.ssh_bastion().map(str::to_owned);
+        self.ssh_jumps = endpoint.ssh_jumps().to_vec();
+        self.ssh_password_hops = endpoint.ssh_password_hops().to_vec();
+        let hops = &self.ssh_password_hops;
+        self.ssh_passwords = self.ssh_passwords.take().and_then(|passwords| {
+            let kept = passwords.hops().filter(|hop| hops.contains(hop)).filter_map(|hop| Some((hop, passwords.get(hop)?.to_owned()))).collect();
+            ssh_password::SshPasswords::new(kept)
+        });
     }
 }
 
@@ -386,9 +417,11 @@ impl DatabasePage {
                 self.pick_connection_form_ssh(window, cx)
             }
             FormAction::ChooseSshJumps if form.ssh_bastion.is_some() => self.pick_connection_form_ssh_jumps(window, cx),
+            FormAction::ChooseSshSignIn if form.ssh_bastion.is_some() => self.pick_connection_form_ssh_sign_in(window, cx),
             FormAction::ClearSshBastion => {
                 form.ssh_bastion = None;
                 form.ssh_jumps.clear();
+                form.clear_ssh_sign_in();
             }
             FormAction::ChooseClientIdentity if form.engine.supports_full_workspace() && form.ssh_bastion.is_none() => {
                 self.pick_connection_form_client_identity(window, cx);
@@ -444,14 +477,19 @@ impl DatabasePage {
             self.pick_connection_form_password(Some(if saving { FormAction::Save } else { FormAction::Test }), window, cx);
             return;
         };
+        if let Some(&hop) = endpoint.missing_ssh_passwords().first() {
+            self.pick_connection_form_ssh_password(hop, Some(if saving { FormAction::Save } else { FormAction::Test }), window, cx);
+            return;
+        }
         let ca = form.ca.clone();
         let remember = form.remember;
         let identity = endpoint.client_identity().cloned();
+        let ssh_passwords = endpoint.ssh_passwords().cloned();
         if saving && identity.is_some() && !remember {
             return;
         }
         let profile = if saving {
-            match Profile::new(form.name.read(cx).text(), endpoint.clone().without_client_identity(), ca.clone(), form.environment) {
+            match Profile::new(form.name.read(cx).text(), endpoint.clone().without_client_identity().without_ssh_passwords(), ca.clone(), form.environment) {
                 Ok(profile) => Some(profile),
                 Err(_) => {
                     self.show_connection_form_error(Notice::InvalidProfile, window);
@@ -487,7 +525,7 @@ impl DatabasePage {
                 }
                 let store = cx.background_spawn(async { Store::open_default().map_err(|_| Notice::ProfilesUnavailable) }).await?;
                 if remember {
-                    Ok(saved::persist_postgres_profile(store, profile, password, identity, cx).await.1)
+                    Ok(saved::persist_postgres_profile(store, profile, password, identity, ssh_passwords, cx).await.1)
                 } else {
                     cx.background_spawn(async move { store.save(&profile).map_err(|_| Notice::ProfileSaveFailed) }).await?;
                     Ok(Notice::ProfileSaved)
@@ -567,8 +605,7 @@ impl DatabasePage {
                 && form.engine == engine
                 && form.client_identity.is_none()
             {
-                form.ssh_bastion = endpoint.ssh_bastion().map(str::to_owned);
-                form.ssh_jumps = endpoint.ssh_jumps().to_vec();
+                form.set_ssh_route(&endpoint);
                 page.dismiss_postgres_picker(window, cx);
                 if let Some(focus) = &focus {
                     window.focus(focus);
@@ -592,7 +629,7 @@ impl DatabasePage {
                 && form.engine == engine
                 && form.ssh_bastion.as_deref() == endpoint.ssh_bastion()
             {
-                form.ssh_jumps = endpoint.ssh_jumps().to_vec();
+                form.set_ssh_route(&endpoint);
                 page.dismiss_postgres_picker(window, cx);
                 if let Some(focus) = &focus {
                     window.focus(focus);
@@ -692,6 +729,109 @@ impl DatabasePage {
         cx.notify();
     }
 
+    /// Choose how each hop of the route signs in: pick a hop, then keys or the agent, or a password.
+    fn pick_connection_form_ssh_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.postgres.connection_form.as_ref() else { return };
+        let Some(endpoint) = form.endpoint(cx) else {
+            self.show_connection_form_error(Notice::InvalidAddress, window);
+            return;
+        };
+        let hops: Vec<String> = endpoint.ssh_hops().into_iter().map(str::to_owned).collect();
+        let items = hops
+            .iter()
+            .enumerate()
+            .map(|(hop, alias)| pick_item(&workspace::display_text(alias), Some(ssh_password::method_label(&endpoint, hop as u8).to_owned())))
+            .collect();
+        let owner = form.name.entity_id();
+        let picker = cx.new(|cx| {
+            Picker::new(vec![Source::List { prefix: "", items }], t("SSH sign-in"), "", None, cx)
+                .with_message(t("Choose how each SSH host signs in. Keys and the SSH agent are always tried first."))
+        });
+        self.set_postgres_picker(
+            picker,
+            move |page, _, pick, window, cx| {
+                if let Pick::Item { source: 0, index } = pick
+                    && let Ok(hop) = u8::try_from(index)
+                    && index < hops.len()
+                    && page.postgres.connection_form.as_ref().is_some_and(|form| form.name.entity_id() == owner)
+                {
+                    page.pick_connection_form_ssh_method(hop, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn pick_connection_form_ssh_method(&mut self, hop: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.postgres.connection_form.as_ref() else { return };
+        let Some(endpoint) = form.endpoint(cx) else { return };
+        let Some(alias) = endpoint.ssh_hops().get(usize::from(hop)).map(|alias| workspace::display_text(alias)) else { return };
+        let items = vec![pick_item(t("Key or agent"), None), pick_item(t("Password…"), None)];
+        let current = usize::from(endpoint.ssh_password_hops().contains(&hop));
+        let picker = cx.new(|cx| {
+            Picker::new(vec![Source::List { prefix: "", items }], &tf("Sign-in for {}", &[&alias]), "", Some(Pick::Item { source: 0, index: current }), cx)
+        });
+        self.set_postgres_picker(
+            picker,
+            move |page, _, pick, window, cx| match pick {
+                Pick::Item { source: 0, index: 0 } => {
+                    if let Some(form) = page.postgres.connection_form.as_mut() {
+                        form.ssh_password_hops.retain(|&entry| entry != hop);
+                        form.ssh_passwords = form.ssh_passwords.take().and_then(|passwords| passwords.without(hop));
+                    }
+                    page.dismiss_postgres_picker(window, cx);
+                }
+                Pick::Item { source: 0, index: 1 } => page.pick_connection_form_ssh_password(hop, None, window, cx),
+                _ => {}
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Ask for hop `hop`'s password; the hop signs in with a password from then on. `action` goes on afterwards.
+    fn pick_connection_form_ssh_password(&mut self, hop: u8, action: Option<FormAction>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.postgres.connection_form.as_ref() else { return };
+        let Some(endpoint) = form.endpoint(cx) else { return };
+        let Some(alias) = endpoint.ssh_hops().get(usize::from(hop)).map(|alias| workspace::display_text(alias)) else { return };
+        let owner = form.name.entity_id();
+        let verb = if matches!(action, Some(FormAction::Connect)) { t("Connect without saving") } else { t("Use password") };
+        let picker = cx.new(|cx| {
+            Picker::new(vec![Source::Secret { verb }], &tf("SSH password for {}", &[&alias]), "", None, cx)
+                .with_message(t("Saved in the system credential store only when the connection is saved with its password."))
+        });
+        self.set_postgres_picker(
+            picker,
+            move |page, picker, _, window, cx| {
+                let value = picker.read(cx).query().to_owned();
+                picker.update(cx, |picker, cx| picker.set_query(String::new(), cx));
+                if !ssh_password::valid_ssh_password(&value) {
+                    page.postgres.notice = Some(Notice::InvalidSshPassword);
+                    cx.notify();
+                    return;
+                }
+                page.dismiss_postgres_picker(window, cx);
+                let Some(form) = page.postgres.connection_form.as_mut().filter(|form| form.name.entity_id() == owner) else { return };
+                if !form.ssh_password_hops.contains(&hop) {
+                    form.ssh_password_hops.push(hop);
+                    form.ssh_password_hops.sort_unstable();
+                }
+                form.ssh_passwords = match form.ssh_passwords.take() {
+                    Some(passwords) => passwords.with(hop, value),
+                    None => ssh_password::SshPasswords::new(vec![(hop, value)]),
+                };
+                page.postgres.notice = None;
+                if let Some(action) = action {
+                    page.connection_form_action(action, window, cx);
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
     fn connect_from_connection_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.postgres.connection_form else { return };
         let Some(endpoint) = form.endpoint(cx) else {
@@ -702,6 +842,10 @@ impl DatabasePage {
             self.pick_connection_form_password(Some(FormAction::Connect), window, cx);
             return;
         };
+        if let Some(&hop) = endpoint.missing_ssh_passwords().first() {
+            self.pick_connection_form_ssh_password(hop, Some(FormAction::Connect), window, cx);
+            return;
+        }
         let target = ConnectionTarget { endpoint, ca: form.ca.clone(), profile: None, lease: None };
         self.connect_postgres_for_job(target, password, PasswordOrigin::ConnectionForm, None, window, cx);
     }
@@ -710,6 +854,10 @@ impl DatabasePage {
         if let Some(form) = &mut self.postgres.connection_form {
             if matches!(notice, Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::AuthenticationFailed))) {
                 form.password = None;
+            }
+            // A refused SSH password is asked for again when the form is next used.
+            if let Notice::Failed(driver::ProbeError::Ssh(driver::SshIssue::AuthRejected { hop })) = notice {
+                form.ssh_passwords = form.ssh_passwords.take().and_then(|passwords| passwords.without(hop));
             }
             if let Some(focus) = form.reveal_error_section(&notice) {
                 window.focus(&focus);

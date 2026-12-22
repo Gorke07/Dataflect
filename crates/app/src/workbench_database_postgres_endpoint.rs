@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Engine, client_identity};
+use super::{Engine, client_identity, ssh_password};
 use client_identity::{deserialize_ssh_bastion, deserialize_ssh_jumps, valid_endpoint_host, valid_ssh_bastion, valid_ssh_jumps};
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -20,6 +20,11 @@ pub(super) struct Endpoint {
     /// so profiles without them keep their bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "deserialize_ssh_jumps")]
     pub(super) ssh_jumps: Vec<String>,
+    /// The hops that sign in with a password (jump hosts from 0, the bastion last); the others use keys or the agent.
+    /// Only with a bastion; left out when empty, so routes without password hops keep their bytes. The passwords
+    /// themselves are in the credential store and, while connected, in `ssh_passwords`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "ssh_password::deserialize_ssh_password_hops")]
+    pub(super) ssh_password_hops: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "client_identity::deserialize_digest")]
     pub(super) client_identity_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_mysql_session_time_zone")]
@@ -30,6 +35,9 @@ pub(super) struct Endpoint {
     pub(super) path: Option<String>,
     #[serde(skip)]
     pub(super) client_identity: Option<client_identity::Identity>,
+    /// The passwords of `ssh_password_hops` for this run: never saved, sent to the driver only inside a request.
+    #[serde(skip)]
+    pub(super) ssh_passwords: Option<ssh_password::SshPasswords>,
 }
 
 /// The longest DuckDB file path the companion accepts, in bytes: the common `PATH_MAX`.
@@ -88,10 +96,12 @@ impl Endpoint {
             database: database.into(),
             ssh_bastion: None,
             ssh_jumps: Vec::new(),
+            ssh_password_hops: Vec::new(),
             client_identity_digest: None,
             mysql_session_time_zone: None,
             path: None,
             client_identity: None,
+            ssh_passwords: None,
         };
         endpoint.validated().then_some(endpoint)
     }
@@ -109,10 +119,12 @@ impl Endpoint {
             database: DUCKDB_DEFAULT_SCHEMA.into(),
             ssh_bastion: None,
             ssh_jumps: Vec::new(),
+            ssh_password_hops: Vec::new(),
             client_identity_digest: None,
             mysql_session_time_zone: None,
             path: Some(path.into()),
             client_identity: None,
+            ssh_passwords: None,
         };
         endpoint.validated().then_some(endpoint)
     }
@@ -134,6 +146,10 @@ impl Endpoint {
         if alias.is_some_and(|alias| !self.engine.supports_full_workspace() || !valid_ssh_bastion(alias) || self.client_identity_required()) {
             return None;
         }
+        // Another bastion is another hop: how the old one signed in says nothing about it.
+        if alias != self.ssh_bastion() {
+            self.clear_ssh_passwords();
+        }
         self.ssh_bastion = alias.map(str::to_owned);
         if alias.is_none() {
             self.ssh_jumps.clear();
@@ -150,12 +166,69 @@ impl Endpoint {
         if !jumps.is_empty() && (self.ssh_bastion().is_none() || !valid_ssh_jumps(jumps)) {
             return None;
         }
+        // Hop numbers follow the route, so a changed list of jump hosts starts again with keys only.
+        if jumps != self.ssh_jumps.as_slice() {
+            self.clear_ssh_passwords();
+        }
         self.ssh_jumps = jumps.to_vec();
         Some(self)
     }
 
     pub(crate) fn ssh_jumps(&self) -> &[String] {
         &self.ssh_jumps
+    }
+
+    /// The route's hops in order: the jump hosts, then the bastion. Empty without a bastion.
+    pub(crate) fn ssh_hops(&self) -> Vec<&str> {
+        self.ssh_bastion().map_or_else(Vec::new, |bastion| self.ssh_jumps.iter().map(String::as_str).chain([bastion]).collect())
+    }
+
+    fn clear_ssh_passwords(&mut self) {
+        self.ssh_password_hops.clear();
+        self.ssh_passwords = None;
+    }
+
+    /// The route with these hops signing in with a password (none: keys or the agent everywhere). Passwords already
+    /// held stay only for hops that still sign in with one.
+    pub(crate) fn with_ssh_password_hops(mut self, hops: &[u8]) -> Option<Self> {
+        if !hops.is_empty() && (self.ssh_bastion().is_none() || !ssh_password::valid_ssh_password_hops(hops, self.ssh_jumps.len())) {
+            return None;
+        }
+        self.ssh_password_hops = hops.to_vec();
+        self.ssh_passwords = self.ssh_passwords.take().and_then(|passwords| {
+            let kept: Vec<(u8, String)> =
+                passwords.hops().filter(|hop| hops.contains(hop)).filter_map(|hop| passwords.get(hop).map(|password| (hop, password.to_owned()))).collect();
+            ssh_password::SshPasswords::new(kept)
+        });
+        Some(self)
+    }
+
+    pub(crate) fn ssh_password_hops(&self) -> &[u8] {
+        &self.ssh_password_hops
+    }
+
+    /// The route with passwords attached for this run, each for one of its password hops; any hop still without
+    /// one is in [`Endpoint::missing_ssh_passwords`], and no request is sent until there is none.
+    pub(crate) fn with_ssh_passwords(mut self, passwords: ssh_password::SshPasswords) -> Option<Self> {
+        if !passwords.hops().all(|hop| self.ssh_password_hops.contains(&hop)) {
+            return None;
+        }
+        self.ssh_passwords = Some(passwords);
+        Some(self)
+    }
+
+    pub(crate) fn without_ssh_passwords(mut self) -> Self {
+        self.ssh_passwords = None;
+        self
+    }
+
+    pub(crate) fn ssh_passwords(&self) -> Option<&ssh_password::SshPasswords> {
+        self.ssh_passwords.as_ref()
+    }
+
+    /// The password hops that have no password attached yet.
+    pub(crate) fn missing_ssh_passwords(&self) -> Vec<u8> {
+        self.ssh_password_hops.iter().copied().filter(|&hop| self.ssh_passwords.as_ref().and_then(|passwords| passwords.get(hop)).is_none()).collect()
     }
 
     pub(super) fn with_mysql_session_time_zone(mut self, time_zone: Option<&str>) -> Option<Self> {
@@ -192,6 +265,7 @@ impl Endpoint {
                 && self.database == DUCKDB_DEFAULT_SCHEMA
                 && self.ssh_bastion().is_none()
                 && self.ssh_jumps.is_empty()
+                && self.ssh_password_hops.is_empty()
                 && self.client_identity_digest.is_none()
                 && !self.client_identity_required()
                 && self.mysql_session_time_zone().is_none();
@@ -208,6 +282,7 @@ impl Endpoint {
                 && valid_endpoint_host(&self.host)
                 && self.ssh_bastion().is_none()
                 && self.ssh_jumps.is_empty()
+                && self.ssh_password_hops.is_empty()
                 && !self.client_identity_required();
         }
         self.port != 0
@@ -216,6 +291,8 @@ impl Endpoint {
             && valid_endpoint_host(&self.host)
             && self.ssh_bastion().is_none_or(|alias| valid_ssh_bastion(alias) && !self.client_identity_required())
             && (self.ssh_jumps.is_empty() || self.ssh_bastion().is_some() && valid_ssh_jumps(&self.ssh_jumps))
+            && (self.ssh_password_hops.is_empty()
+                || self.ssh_bastion().is_some() && ssh_password::valid_ssh_password_hops(&self.ssh_password_hops, self.ssh_jumps.len()))
     }
 
     pub(super) fn valid_user(engine: Engine, value: &str) -> bool {

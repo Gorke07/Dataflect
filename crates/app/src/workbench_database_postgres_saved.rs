@@ -477,11 +477,17 @@ impl DatabasePage {
                     None => None,
                 }
             };
+            // The password hops' saved passwords; any that is missing is asked for before connecting.
+            let ssh_saved = if profile.endpoint.ssh_password_hops().is_empty() { Vec::new() } else { read_ssh_passwords(&key, &profile.endpoint, cx).await };
             this.update_in(cx, |page, window, cx| {
                 if !page.postgres.finish_work(id) {
                     return;
                 }
                 if let Some((endpoint, password)) = credentials {
+                    let endpoint = match ssh_password::SshPasswords::new(ssh_saved) {
+                        Some(saved) => endpoint.clone().with_ssh_passwords(saved).unwrap_or(endpoint),
+                        None => endpoint,
+                    };
                     let target = ConnectionTarget { endpoint, ca: profile.ca.clone(), profile: Some(profile), lease: Some(lease) };
                     page.connect_postgres_for_job(target, password, PasswordOrigin::Supplied, job, window, cx);
                 } else if requires_identity {
@@ -546,28 +552,35 @@ impl DatabasePage {
             return;
         }
         let Some(session) = &self.postgres.session else { return };
-        let Ok(profile) = Profile::new(name, session.endpoint.clone().without_client_identity(), session.ca.clone(), environment) else {
+        let Ok(profile) = Profile::new(name, session.endpoint.clone().without_client_identity().without_ssh_passwords(), session.ca.clone(), environment)
+        else {
             self.postgres.notice = Some(Notice::InvalidProfile);
             cx.notify();
             return;
         };
         let password = session.password.clone();
         let client_identity = session.endpoint.client_identity().cloned();
+        let ssh_passwords = session.endpoint.ssh_passwords().cloned();
         self.dismiss_postgres_picker(window, cx);
         let (id, _) = self.postgres.start_work(WorkKind::Saving);
         let store_task = cx.background_spawn(async move { Store::open_default() });
         cx.spawn(async move |this, cx| {
             let (profile, notice) = match store_task.await {
-                Ok(store) => persist_postgres_profile(store, profile, password, client_identity, cx).await,
+                Ok(store) => persist_postgres_profile(store, profile, password, client_identity, ssh_passwords, cx).await,
                 Err(_) => (None, Notice::ProfileSaveFailed),
             };
             this.update(cx, |page, cx| {
                 if !page.postgres.finish_work(id) {
                     return;
                 }
-                if let Some(profile) = profile
+                if let Some(mut profile) = profile
                     && let Some(session) = &mut page.postgres.session
                 {
+                    // The saved profile never holds SSH passwords; operations on it during this connection use the
+                    // session's, as a profile connected from the list does.
+                    if let Some(passwords) = session.endpoint.ssh_passwords() {
+                        profile.endpoint = profile.endpoint.clone().with_ssh_passwords(passwords.clone()).unwrap_or(profile.endpoint);
+                    }
                     session.profile = Some(profile);
                     session.disarm_edits();
                 }
@@ -711,10 +724,14 @@ async fn complete_credential_cleanup(tx: CatalogTransaction, intents: Vec<Cleanu
     for intent in intents {
         let key = tx.credential_key(&intent);
         let account = intent.account();
-        let success = match intent.mode() {
+        let mut success = match intent.mode() {
             CredentialMode::Password => delete_vault_entry(&key, account, trigger, cx).await,
             CredentialMode::ClientIdentity => saved_identity::sweep_with(&key, async |part| delete_vault_entry(part, account, trigger, cx).await).await,
         };
+        // A profile's SSH passwords sit next to its own entry and go with it; deleting an absent entry succeeds.
+        for ssh_key in ssh_password::all_credential_keys(&key) {
+            success &= delete_vault_entry(&ssh_key, account, trigger, cx).await;
+        }
         if success {
             removed.push(intent);
         }
@@ -744,16 +761,79 @@ async fn delete_vault_entry(key: &str, account: &str, trigger: CleanupTrigger, c
     cx.background_spawn(async move { gpui::delete_credentials_noninteractive(&key, &account).await.is_ok() }).await
 }
 
+/// Save the password of each of the route's password hops next to the profile's entry `key`.
+async fn write_ssh_passwords(key: &str, endpoint: &Endpoint, passwords: Option<&ssh_password::SshPasswords>, cx: &mut gpui::AsyncApp) -> bool {
+    let Some(passwords) = passwords else { return endpoint.ssh_password_hops().is_empty() };
+    for hop in passwords.hops() {
+        if !write_ssh_password(key, endpoint, hop, passwords, cx).await {
+            return false;
+        }
+    }
+    true
+}
+
+async fn write_ssh_password(key: &str, endpoint: &Endpoint, hop: u8, passwords: &ssh_password::SshPasswords, cx: &mut gpui::AsyncApp) -> bool {
+    let hops = endpoint.ssh_hops();
+    let Some(bytes) = hops.get(usize::from(hop)).zip(passwords.get(hop)).and_then(|(alias, password)| ssh_password::pack(alias, password)) else {
+        return false;
+    };
+    let entry = ssh_password::credential_key(key, hop);
+    let written = match cx.update(|cx| cx.write_credentials(&entry, &endpoint.user, &bytes)) {
+        Ok(write) => write.await.is_ok(),
+        Err(_) => false,
+    };
+    drop(bytes);
+    written
+}
+
+/// The saved passwords of the route's password hops, those that are there and still belong to the same hop alias
+/// and account. A hop without one is asked for at connect time.
+pub(super) async fn read_ssh_passwords(key: &str, endpoint: &Endpoint, cx: &mut gpui::AsyncApp) -> Vec<(u8, String)> {
+    let hops = endpoint.ssh_hops();
+    let mut found = Vec::new();
+    for &hop in endpoint.ssh_password_hops() {
+        let Some(alias) = hops.get(usize::from(hop)) else { continue };
+        let entry = ssh_password::credential_key(key, hop);
+        let Ok(read) = cx.update(|cx| password::read_saved_password(cx, &entry)) else { continue };
+        if let Ok(Some((account, bytes))) = read.await
+            && account == endpoint.user
+            && let Some(password) = ssh_password::unpack(bytes, alias)
+        {
+            found.push((hop, password));
+        }
+    }
+    found
+}
+
+/// After a saved profile connected: a hop whose saved password differs from the one the server just accepted (the
+/// saved one was refused and the user typed another) gets the new one. A hop without a saved password keeps none:
+/// a password typed at connect time is remembered only where one was remembered before.
+pub(super) async fn update_saved_ssh_passwords(key: &str, endpoint: &Endpoint, cx: &mut gpui::AsyncApp) {
+    let Some(passwords) = endpoint.ssh_passwords().cloned() else { return };
+    for (hop, saved) in read_ssh_passwords(key, endpoint, cx).await {
+        if passwords.get(hop).is_some_and(|accepted| accepted != saved) {
+            write_ssh_password(key, endpoint, hop, &passwords, cx).await;
+        }
+    }
+}
+
 pub(super) async fn persist_postgres_profile(
     store: Store,
     profile: Profile,
     password: String,
     client_identity: Option<client_identity::Identity>,
+    ssh_passwords: Option<ssh_password::SshPasswords>,
     cx: &mut gpui::AsyncApp,
 ) -> (Option<Profile>, Notice) {
     if profile.endpoint.client_identity_required() && client_identity.is_none() {
         return (None, Notice::KeychainUnavailable);
     }
+    // Every password hop's password is saved with the profile, or the profile is not saved.
+    let ssh_passwords = match (profile.endpoint.ssh_password_hops().is_empty(), ssh_passwords) {
+        (true, _) => None,
+        (false, Some(passwords)) if passwords.hops().eq(profile.endpoint.ssh_password_hops().iter().copied()) => Some(passwords),
+        (false, _) => return (None, Notice::KeychainUnavailable),
+    };
     let key = store.credential_key(&profile);
     let begin = cx.background_spawn(async move {
         let tx = store.transaction()?;
@@ -770,6 +850,7 @@ pub(super) async fn persist_postgres_profile(
         }
     };
     drop(password);
+    let written = written && write_ssh_passwords(&key, &profile.endpoint, ssh_passwords.as_ref(), cx).await;
     if !written {
         complete_credential_cleanup(tx, vec![intent], CleanupTrigger::UserAction, cx).await;
         return (None, Notice::KeychainUnavailable);
