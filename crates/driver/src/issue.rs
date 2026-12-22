@@ -35,6 +35,14 @@ pub enum Issue {
     UnsupportedDuckDbStorage,
     /// Another process holds the DuckDB file open for writing, so a read-only open cannot take its shared lock.
     DuckDbFileLocked,
+    /// The endpoint of a Redis profile did not answer in RESP: another server, or not Redis at all.
+    NotRedis,
+    /// A Redis server the driver was not built for: a release before 7.2 or after 8.x (Valkey 8.x is accepted), or a
+    /// cluster node or sentinel rather than a standalone server.
+    UnsupportedRedisServer,
+    /// A Redis console command that is not on the driver's read-only allowlist, or that the server itself does not
+    /// flag read-only.
+    RedisCommandRefused,
     /// An SSH bastion failure, which the Go driver replies with as `ssh_issue` and its text instead of a read issue.
     Ssh(crate::ssh::SshIssue),
 }
@@ -59,6 +67,9 @@ impl Issue {
             Self::NotDuckDb => "not_duckdb",
             Self::UnsupportedDuckDbStorage => "unsupported_duckdb_storage",
             Self::DuckDbFileLocked => "duckdb_file_locked",
+            Self::NotRedis => "not_redis",
+            Self::UnsupportedRedisServer => "unsupported_redis_server",
+            Self::RedisCommandRefused => "redis_command_refused",
             Self::Ssh(crate::ssh::SshIssue::TlsRequired) => "tls_failed",
             Self::Ssh(_) => "connection_failed",
         }

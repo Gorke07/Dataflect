@@ -32,6 +32,8 @@ pub(super) mod clickhouse;
 
 #[path = "workbench_database_postgres_driver_duckdb.rs"]
 pub(super) mod duckdb;
+#[path = "workbench_database_postgres_driver_redis.rs"]
+pub(super) mod redis;
 use sql_server::valid_sql_server_identifier;
 
 #[path = "workbench_database_postgres_driver_recovery_cancel.rs"]
@@ -44,7 +46,7 @@ pub(super) use edits::{ApplyError, ReviewedUpdate, UpdateDraft, WriteEnvironment
 
 #[path = "workbench_database_postgres_driver_structure.rs"]
 mod structure;
-pub(super) use structure::{ClickHouseDetails, RelationStructure, StructureText, Timescale, structure};
+pub(super) use structure::{ClickHouseDetails, RedisDetails, RelationStructure, StructureText, Timescale, structure};
 
 #[path = "workbench_database_postgres_driver_schema.rs"]
 pub(super) mod schema;
@@ -132,9 +134,24 @@ impl RemoteCatalog {
                 "materialized view" => crate::i18n::t("Materialized view"),
                 "foreign table" => crate::i18n::t("Foreign table"),
                 "dictionary" => crate::i18n::t("Dictionary"),
+                kind if redis::KINDS.contains(&kind) => redis_kind_label(kind),
                 _ => crate::i18n::t("Table"),
             },
         }
+    }
+}
+
+/// What the interface calls a Redis key of `kind` (`redis::KINDS`).
+pub(in crate::workbench::database_glue) fn redis_kind_label(kind: &str) -> &'static str {
+    use crate::i18n::t;
+    match kind {
+        "string" => t("String"),
+        "hash" => t("Hash"),
+        "list" => t("List"),
+        "set" => t("Set"),
+        "sorted set" => t("Sorted set"),
+        "stream" => t("Stream"),
+        _ => t("JSON document"),
     }
 }
 
@@ -222,6 +239,22 @@ pub(super) enum ReadIssue {
     /// the shared code; `run_reporting` names it for DuckDB, so it never arrives on the wire.
     #[serde(skip_deserializing)]
     DuckDbRefused,
+    /// The endpoint of a Redis connection did not answer in Redis's protocol.
+    #[serde(rename = "not_redis")]
+    NotRedis,
+    /// A Redis server outside the releases the companion reads (Redis 7.2 to 8.x, Valkey 8.x), or not a standalone
+    /// server: a cluster node or a sentinel.
+    #[serde(rename = "unsupported_redis_server")]
+    UnsupportedRedisServer,
+    /// A console command that is not on the companion's read-only allowlist, or that the server does not flag
+    /// read-only.
+    #[serde(rename = "redis_command_refused")]
+    RedisCommandRefused,
+    /// The companion could not read the console line as one command: an unclosed quote, a line break, or the server's
+    /// syntax or argument count error. The companion sends the shared `syntax_error`; `run_reporting` names it for
+    /// Redis, so it never arrives on the wire.
+    #[serde(skip_deserializing)]
+    RedisCommandSyntax,
 }
 
 impl ReadIssue {
@@ -258,6 +291,14 @@ impl ReadIssue {
             Self::DuckDbFileLocked => t("Another program has this DuckDB file open for writing. Close it there and try again."),
             Self::FileUnavailable => t("The DuckDB file cannot be opened. Choose an existing regular file, not a link or a folder."),
             Self::DuckDbRefused => t("DuckDB refused this. The file is opened read-only, without access to other files, URLs or extensions."),
+            Self::NotRedis => t("The server did not answer as Redis. Check the host and the TLS port of the Redis server."),
+            Self::UnsupportedRedisServer => t(
+                "This Redis server is not supported. Connect to a standalone Redis 7.2 or later, Redis 8, or Valkey 8 server, not a cluster node or sentinel.",
+            ),
+            Self::RedisCommandRefused => t(
+                "Dataflect runs only Redis commands that read, and only when the server also marks them read-only. Writes, scripts, transactions and administration commands are not run.",
+            ),
+            Self::RedisCommandSyntax => t("Enter one Redis command with its arguments. Quote arguments with spaces, and close every quote."),
         }
     }
 }
@@ -357,7 +398,10 @@ pub(super) fn lookup_object(
     name: String,
     cancellation: &QueryCancellation,
 ) -> Result<Option<RemoteRelation>, ProbeError> {
-    if !valid_identifier_for_engine(endpoint.engine, &schema) || !valid_identifier_for_engine(endpoint.engine, &name) {
+    if !valid_identifier_for_engine(endpoint.engine, &schema)
+        || !valid_identifier_for_engine(endpoint.engine, &name)
+        || endpoint.engine == Engine::Redis && !(redis::valid_database(&schema) && redis::valid_key_name(&name))
+    {
         return Err(ProbeError::Rejected);
     }
     let key = RemoteRelation { schema, name, kind: String::new() };
@@ -420,8 +464,8 @@ pub(super) fn session_activity(endpoint: &Endpoint, password: &str, ca: Option<&
     let (operation, columns): (_, &[&str]) = match endpoint.engine {
         Engine::Postgres => ("native-postgres-session-activity", &["Session ID", "State", "State age (s)", "Wait / stage", "Blocking sessions"]),
         Engine::Mysql => ("session-activity", &["Session ID", "State", "State age (s)", "Wait / stage"]),
-        // CockroachDB, ClickHouse and DuckDB session activity is not offered: their companion paths refuse it.
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => return Err(ProbeError::Rejected),
+        // CockroachDB, ClickHouse, DuckDB and Redis session activity is not offered: their companion paths refuse it.
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return Err(ProbeError::Rejected),
     };
     let reply: GridReply = run(Request::new(operation, endpoint, password, ca, None), cancellation, GRID_RESPONSE_BYTES)?;
     if reply.grid.columns != columns || reply.grid.hidden_columns != 0 {
@@ -714,9 +758,15 @@ fn run_reporting<T: DeserializeOwned>(
     }
     request.validate_wire()?;
     let local_file = request.source.engine == "duckdb";
+    let redis = request.source.engine == "redis";
     let response = run_with_driver_reporting(&driver_path()?, request, cancellation, PROBE_TIMEOUT, response_bytes, script_started)
         .map_err(DriverRunError::probe_error)?;
-    parse_response(&response, response_bytes).map_err(|error| if local_file { duckdb_issue(error) } else { error })
+    parse_response(&response, response_bytes).map_err(|error| match error {
+        error if local_file => duckdb_issue(error),
+        // Redis's console reads commands, not SQL: the shared syntax error would speak of SQL.
+        ProbeError::ReadIssue(ReadIssue::SyntaxError) if redis => ProbeError::ReadIssue(ReadIssue::RedisCommandSyntax),
+        error => error,
+    })
 }
 
 /// DuckDB's refusals in its own words: the shared `permission_denied` speaks of a database account, which a local file
@@ -1038,6 +1088,7 @@ impl<'a> Request<'a> {
                 Engine::Cockroach => "cockroach",
                 Engine::ClickHouse => "clickhouse",
                 Engine::DuckDb => "duckdb",
+                Engine::Redis => "redis",
             },
             path: endpoint.path(),
             host: &endpoint.host,
@@ -1246,7 +1297,9 @@ impl CatalogReply {
     }
 
     fn with_limit(self, engine: Engine, limit: usize) -> Result<RemoteCatalog, ProbeError> {
-        if self.objects.len() > limit || self.more_objects && self.objects.len() != limit {
+        // Redis's list says it is not the whole keyspace also when keys were left out for their type, their name or the
+        // login's key patterns, or when its SCAN budget ran out: `more_objects` may come with fewer than the limit.
+        if self.objects.len() > limit || self.more_objects && self.objects.len() != limit && engine != Engine::Redis {
             return Err(ProbeError::InvalidResponse);
         }
         let mut seen = HashSet::with_capacity(self.objects.len());
@@ -1273,6 +1326,10 @@ impl CatalogReply {
 }
 
 fn valid_relation(engine: Engine, relation: &RemoteRelation) -> bool {
+    // Redis's objects are keys, not relations: a key type, a database number and a key name.
+    if engine == Engine::Redis {
+        return redis::valid_key(relation);
+    }
     (matches!(relation.kind.as_str(), "table" | "view")
         || engine == Engine::Postgres && matches!(relation.kind.as_str(), "materialized view" | "foreign table")
         || engine == Engine::Cockroach && relation.kind == "materialized view"

@@ -1361,7 +1361,7 @@ impl Render for DatabasePage {
                         |row| {
                             row.when(connected || postgres_connected, |row| row.child(self.button(ToolbarAction::OpenObject, &p, cx)))
                                 .child(self.button(ToolbarAction::Open, &p, cx))
-                                .child(self.button(ToolbarAction::Notebook, &p, cx))
+                                .when(!self.postgres.notebook_unavailable(), |row| row.child(self.button(ToolbarAction::Notebook, &p, cx)))
                                 .when(connected || postgres_connected, |row| row.child(self.button(ToolbarAction::DesignTable, &p, cx)))
                                 .when(self.schema_diagram_available(), |row| row.child(self.button(ToolbarAction::SchemaDiagram, &p, cx)))
                                 .when(!cancel_server_sql_in_editor && (!sidebar_menu || self.postgres.can_cancel()), |row| {

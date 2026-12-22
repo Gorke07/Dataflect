@@ -86,9 +86,20 @@ enum FormAction {
 }
 
 /// The database a new connection starts with: ClickHouse's own `default` database, which every server has and
-/// where it resolves unqualified names; other engines have no such name, so the user types one.
+/// where it resolves unqualified names, and Redis's logical database 0, which every server has; other engines have no
+/// such name, so the user types one.
 fn default_database(engine: Engine) -> &'static str {
-    if engine == Engine::ClickHouse { "default" } else { "" }
+    match engine {
+        Engine::ClickHouse => "default",
+        Engine::Redis => "0",
+        _ => "",
+    }
+}
+
+/// The user a new connection starts with: Redis's `default` user, which a server without ACL users logs in as with its
+/// `requirepass` password; other engines have no such user.
+fn default_user(engine: Engine) -> &'static str {
+    if engine == Engine::Redis { "default" } else { "" }
 }
 
 impl ConnectionForm {
@@ -105,7 +116,7 @@ impl ConnectionForm {
             field(cx, "localhost", ""),
             field(cx, "", &engine.port().to_string()),
             field(cx, "", default_database(engine)),
-            field(cx, "", ""),
+            field(cx, "", default_user(engine)),
         ];
         let fields_changed = [&name, &host, &port, &database, &user].map(|field| cx.observe(field, |_, _, cx| cx.notify()));
         let host_url = cx.observe(&host, |page, host, cx| page.fill_connection_form_from_url(&host, cx));
@@ -165,6 +176,7 @@ impl ConnectionForm {
     }
 
     fn set_engine(&mut self, engine: Engine, cx: &mut Context<DatabasePage>) {
+        let previous = self.engine;
         self.engine = engine;
         self.mysql_session_time_zone = None;
         self.ssh_bastion = None;
@@ -173,8 +185,14 @@ impl ConnectionForm {
             self.remember = false;
         }
         self.port.update(cx, |field, cx| field.set_text(&engine.port().to_string(), cx));
-        if self.database.read(cx).text().trim().is_empty() {
+        // A default the previous engine filled in is replaced by this engine's; a value the user typed stays.
+        let database = self.database.read(cx).text().trim().to_owned();
+        if database.is_empty() || database == default_database(previous) {
             self.database.update(cx, |field, cx| field.set_text(default_database(engine), cx));
+        }
+        let user = self.user.read(cx).text().trim().to_owned();
+        if user.is_empty() || user == default_user(previous) {
+            self.user.update(cx, |field, cx| field.set_text(default_user(engine), cx));
         }
     }
 

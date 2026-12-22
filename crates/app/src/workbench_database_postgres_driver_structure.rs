@@ -31,6 +31,65 @@ pub(crate) struct RelationStructure {
     /// describes how the table stores and orders its rows, and the grid's paging relies on the sorting key.
     #[serde(default)]
     pub(crate) clickhouse: Option<ClickHouseDetails>,
+    /// A Redis key's type, encoding, expiry, memory and length (Redis only, always sent for it). Checked strictly: it
+    /// is the whole description of a key, which has no constraints, indexes or definition.
+    #[serde(default)]
+    pub(crate) redis: Option<RedisDetails>,
+}
+
+/// Redis's own description of a key (`relation-structure` for Redis).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RedisDetails {
+    /// What `TYPE` answers: `zset` for a sorted set, `ReJSON-RL` for a JSON document.
+    #[serde(rename = "type")]
+    pub(crate) redis_type: String,
+    /// `OBJECT ENCODING`, absent when the login may not read it.
+    #[serde(default)]
+    pub(crate) encoding: Option<String>,
+    /// The time left before the key expires, in milliseconds; absent when it does not expire.
+    #[serde(default)]
+    pub(crate) ttl_ms: Option<i64>,
+    /// `MEMORY USAGE`, absent when the login may not read it.
+    #[serde(default)]
+    pub(crate) memory_bytes: Option<i64>,
+    /// Elements of a collection or bytes of a string; absent for a JSON document.
+    #[serde(default)]
+    pub(crate) length: Option<i64>,
+}
+
+/// A Redis key kind's grid columns and the type each one's structure row names, as the companion reports them.
+fn redis_columns(kind: &str) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
+    Some(match kind {
+        "string" => ("string", &[("value", "bytes")]),
+        "hash" => ("hash", &[("field", "bytes"), ("value", "bytes")]),
+        "list" => ("list", &[("index", "integer"), ("value", "bytes")]),
+        "set" => ("set", &[("member", "bytes")]),
+        "sorted set" => ("zset", &[("member", "bytes"), ("score", "double")]),
+        "stream" => ("stream", &[("id", "stream id"), ("fields", "field-value pairs")]),
+        "json" => ("ReJSON-RL", &[("value", "JSON")]),
+        _ => return None,
+    })
+}
+
+impl RedisDetails {
+    fn valid_for(&self, structure: &RelationStructure) -> bool {
+        let Some((redis_type, columns)) = redis_columns(&structure.relation.kind) else { return false };
+        self.redis_type == redis_type
+            && self.encoding.as_deref().is_none_or(|encoding| short_text(encoding) && encoding.bytes().all(|byte| byte.is_ascii_graphic()))
+            && self.ttl_ms.is_none_or(|ttl| ttl >= 0)
+            && self.memory_bytes.is_none_or(|bytes| bytes > 0)
+            && self.length.is_some() != (redis_type == "ReJSON-RL")
+            && self.length.is_none_or(|length| length >= 0)
+            && structure.columns.len() == columns.len()
+            && structure.columns.iter().zip(columns).all(|(column, (name, data_type))| {
+                column.name == *name && column.data_type == *data_type && !column.nullable && column.primary_key == 0 && column.default.is_none()
+            })
+            && structure.constraints.is_empty()
+            && structure.indexes.is_empty()
+            && structure.definition.is_none()
+            && !(structure.columns_truncated || structure.constraints_truncated || structure.indexes_truncated)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -302,6 +361,9 @@ impl RelationStructure {
             // ClickHouse always describes its engine and keys, and no other engine has them.
             || self.clickhouse.is_some() != (engine == Engine::ClickHouse)
             || self.clickhouse.as_ref().is_some_and(|details| !details.valid_for(self))
+            // Redis always describes its key, and no other engine sends that description.
+            || self.redis.is_some() != (engine == Engine::Redis)
+            || self.redis.as_ref().is_some_and(|details| !details.valid_for(self))
         {
             return false;
         }
@@ -442,6 +504,44 @@ mod tests {
         let mut view = parse(captured::STRUCTURE_VIEW);
         view.definition = None;
         assert!(!view.valid_for(Engine::DuckDb, &view.relation.clone()));
+    }
+
+    /// The real companion's report of a Redis hash passes; a report for another type, without Redis's section, with
+    /// other columns, or from another engine does not.
+    #[test]
+    fn real_redis_structures_pass_the_app_checks() {
+        use super::super::redis::captured;
+        #[derive(Deserialize)]
+        struct Reply {
+            structure: RelationStructure,
+        }
+        let structure = serde_json::from_str::<Reply>(captured::STRUCTURE_HASH).unwrap().structure;
+        let relation = RemoteRelation { schema: "0".into(), name: "user:1".into(), kind: "hash".into() };
+        assert!(structure.valid_for(Engine::Redis, &relation));
+        let details = structure.redis.as_ref().unwrap();
+        assert_eq!((details.redis_type.as_str(), details.encoding.as_deref(), details.length, details.ttl_ms), ("hash", Some("listpack"), Some(2), None));
+        assert!(!structure.valid_for(Engine::ClickHouse, &relation));
+        let list = RemoteRelation { kind: "list".into(), ..relation.clone() };
+        let mut changed = structure.clone();
+        changed.relation = list.clone();
+        assert!(!changed.valid_for(Engine::Redis, &list), "a hash's description is not a list's");
+        let mut changed = structure.clone();
+        changed.redis = None;
+        assert!(!changed.valid_for(Engine::Redis, &relation));
+        let mut changed = structure.clone();
+        changed.columns[1].name = "other".into();
+        assert!(!changed.valid_for(Engine::Redis, &relation));
+        let mut changed = structure.clone();
+        changed.redis.as_mut().unwrap().ttl_ms = Some(-1);
+        assert!(!changed.valid_for(Engine::Redis, &relation));
+        let mut changed = structure.clone();
+        changed.redis.as_mut().unwrap().length = None;
+        assert!(!changed.valid_for(Engine::Redis, &relation), "only a JSON document has no length");
+        // A key that expires, and a login that may not read the encoding or memory, still describe it.
+        let mut changed = structure;
+        let details = changed.redis.as_mut().unwrap();
+        (details.ttl_ms, details.encoding, details.memory_bytes) = (Some(3_600_000), None, None);
+        assert!(changed.valid_for(Engine::Redis, &relation));
     }
 
     fn parse_clickhouse_details() -> Option<ClickHouseDetails> {
@@ -699,6 +799,7 @@ mod tests {
             indexes_truncated: false,
             timescale: None,
             clickhouse: None,
+            redis: None,
         };
         assert!(structure.valid_for(Engine::SqlServer, &relation));
         assert!(!structure.is_complete());

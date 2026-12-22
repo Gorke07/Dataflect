@@ -123,6 +123,7 @@ pub(super) fn render(
                             .child(columns(engine, snapshot, p))
                             .children(snapshot.timescale.as_ref().map(|details| timescale(details, p)))
                             .children(snapshot.clickhouse.as_ref().map(|details| clickhouse(details, p)))
+                            .children(snapshot.redis.as_ref().map(|details| redis(details, kind, p)))
                             .when(has_constraint_section, |panel| panel.child(constraints(snapshot, p)))
                             .when(has_index_section, |panel| panel.child(indexes(snapshot, p)))
                             .children(definition.map(|definition| render_definition(definition, p)))
@@ -142,12 +143,12 @@ pub(super) fn render(
 /// CREATE statement, which the companion does not read: an empty list there would claim there are none. DuckDB reports
 /// its constraints, so its tables show them like PostgreSQL's.
 fn has_constraint_section(engine: Engine, kind: &str) -> bool {
-    matches!(kind, "table" | "foreign table") && engine != Engine::ClickHouse
+    matches!(kind, "table" | "foreign table") && !matches!(engine, Engine::ClickHouse | Engine::Redis)
 }
 
 pub(in super::super) fn column_identity_label(engine: Engine) -> &'static str {
     match engine {
-        Engine::Postgres | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => t("Identity"),
+        Engine::Postgres | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => t("Identity"),
         Engine::Mysql => "AUTO_INCREMENT",
     }
 }
@@ -163,7 +164,10 @@ fn columns(engine: Engine, snapshot: &driver::RelationStructure, p: &Palette) ->
             if column.primary_key > 0 {
                 attributes.push(tf("Primary key {}", &[&column.primary_key]));
             }
-            attributes.push(if column.nullable { t("Nullable").into() } else { "NOT NULL".into() });
+            // A Redis key's grid columns are not SQL columns: nullability means nothing there.
+            if engine != Engine::Redis {
+                attributes.push(if column.nullable { t("Nullable").into() } else { "NOT NULL".into() });
+            }
             if column.identity {
                 attributes.push(column_identity_label(engine).into());
             }
@@ -219,6 +223,37 @@ fn clickhouse(details: &driver::ClickHouseDetails, p: &Palette) -> gpui::Div {
             p,
         )
     }))
+}
+
+/// Redis's own description of a key: its type as the server names it, its encoding, when it expires, the memory it
+/// takes and its length. A detail the login may not read is left out.
+fn redis(details: &driver::RedisDetails, kind: &str, p: &Palette) -> gpui::Div {
+    let mut section = section("postgres-structure-redis", "Redis").child(record(
+        "postgres-structure-redis-type".into(),
+        t("Key type").into(),
+        display_text(&details.redis_type),
+        None,
+        p,
+    ));
+    if let Some(encoding) = &details.encoding {
+        section = section.child(record("postgres-structure-redis-encoding".into(), t("Encoding").into(), display_text(encoding), None, p));
+    }
+    let ttl = match details.ttl_ms {
+        Some(milliseconds) => tf("Expires in {} ms", &[&milliseconds]),
+        None => t("Does not expire").into(),
+    };
+    section = section.child(record("postgres-structure-redis-ttl".into(), t("Time to live").into(), ttl, None, p));
+    // `RedisDetails::valid_for` admits no negative count, so each fits a `usize` on the 64-bit targets the app builds for.
+    let count = |value: i64| usize::try_from(value).unwrap_or(usize::MAX);
+    let bytes = |value: i64| tn("{} byte", "{} bytes", count(value), &[]);
+    if let Some(memory) = details.memory_bytes {
+        section = section.child(record("postgres-structure-redis-memory".into(), t("Memory usage").into(), bytes(memory), None, p));
+    }
+    if let Some(length) = details.length {
+        let detail = if kind == "string" { bytes(length) } else { tn("{} element", "{} elements", count(length), &[]) };
+        section = section.child(record("postgres-structure-redis-length".into(), t("Length").into(), detail, None, p));
+    }
+    section
 }
 
 /// A job's procedure as a reader knows it.
@@ -590,5 +625,6 @@ mod tests {
         assert!(has_constraint_section(Engine::Postgres, "table"));
         assert!(!has_constraint_section(Engine::DuckDb, "view"));
         assert!(!has_constraint_section(Engine::ClickHouse, "table"));
+        assert!(!has_constraint_section(Engine::Redis, "hash"));
     }
 }

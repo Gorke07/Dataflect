@@ -27,6 +27,9 @@ pub(super) fn parse(text: &str) -> Option<ConnectionUrl> {
         // Dataflect reads ClickHouse only over its HTTPS interface, whichever of the two schemes names it; a URL's port
         // for the native or plain HTTP interface fails the TLS handshake instead of downgrading.
         "clickhouse" | "clickhouses" => Engine::ClickHouse,
+        // Dataflect reads Redis only with verified TLS, as every other server engine: `redis://` does not downgrade to
+        // plain TCP, and a server listening without TLS on the URL's port fails the handshake instead.
+        "redis" | "rediss" => Engine::Redis,
         _ => return None,
     };
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
@@ -141,6 +144,21 @@ mod tests {
         );
         let plain = parse("ClickHouse://ch.example/analytics").unwrap();
         assert_eq!((plain.engine, plain.port, plain.database.as_deref()), (Engine::ClickHouse, None, Some("analytics")));
+        let url = parse("rediss://reader:p%40ss@cache.example:6380/3").unwrap();
+        assert_eq!(
+            url,
+            ConnectionUrl {
+                engine: Engine::Redis,
+                host: "cache.example".into(),
+                port: Some(6380),
+                database: Some("3".into()),
+                user: Some("reader".into()),
+                password: Some("p@ss".into()),
+            }
+        );
+        // redis-cli's `:password@` form names no user: the form keeps Redis's `default`. Both schemes mean TLS.
+        let url = parse("redis://:secret@cache.example").unwrap();
+        assert_eq!((url.engine, url.port, url.database, url.user, url.password.as_deref()), (Engine::Redis, None, None, None, Some("secret")));
     }
 
     #[gpui::test]

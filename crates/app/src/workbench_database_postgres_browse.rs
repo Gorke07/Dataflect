@@ -119,8 +119,20 @@ impl BrowseIntent {
     }
 }
 
-pub(super) fn toolbar(target: Target, state: &State, preview: &Preview, available: bool, p: &Palette, cx: &mut Context<DatabasePage>) -> impl IntoElement {
+pub(super) fn toolbar(
+    target: Target,
+    engine: Engine,
+    state: &State,
+    preview: &Preview,
+    available: bool,
+    p: &Palette,
+    cx: &mut Context<DatabasePage>,
+) -> impl IntoElement {
     let request = &state.request;
+    // A Redis key's value is read page by page as the server holds it: it cannot be searched, sorted or filtered there,
+    // and the companion reads only so many pages of it.
+    let rules = !engine.is_key_value();
+    let last_page = if rules { MAX_PAGE } else { driver::redis::LAST_PAGE };
     let page = tf("Page {}", &[&(request.page + 1)]);
     let toolbar = div().id("postgres-browse-toolbar").flex().flex_col().flex_none().gap(px(4.)).px(px(8.)).py(px(2.)).border_b_1().border_color(c(p.border));
     let mut button = |action, enabled| browse_button(target, state, action, available && enabled, p, cx).into_any_element();
@@ -141,11 +153,13 @@ pub(super) fn toolbar(target: Target, state: &State, preview: &Preview, availabl
                         .child(control(Control::text(t("Database Manager"), "postgres-browse-page", accesskit::Role::Status, &page)))
                         .child(page),
                 )
-                .child(button(Toolbar::Next, preview.more_rows && request.page < MAX_PAGE))
-                .child(button(Toolbar::Search, !preview.columns.is_empty() || request.search.is_some()))
+                .child(button(Toolbar::Next, preview.more_rows && request.page < last_page))
+                .when(rules, |bar| bar.child(button(Toolbar::Search, !preview.columns.is_empty() || request.search.is_some())))
                 .child(button(Toolbar::Columns, preview.columns.len() > 1))
-                .child(button(Toolbar::Sort, !preview.columns.is_empty() || !request.sorts.is_empty()))
-                .child(button(Toolbar::Filter, !preview.columns.is_empty() || !request.filters.is_empty())),
+                .when(rules, |bar| {
+                    bar.child(button(Toolbar::Sort, !preview.columns.is_empty() || !request.sorts.is_empty()))
+                        .child(button(Toolbar::Filter, !preview.columns.is_empty() || !request.filters.is_empty()))
+                }),
         )
         .when(request.search.is_some() || !request.filters.is_empty() || !request.sorts.is_empty(), |bar| {
             let mut remove = |kind: &str, index: usize, label: &str, rule: Option<usize>| {
@@ -554,19 +568,23 @@ impl DatabasePage {
             return;
         }
         let Some(preview) = intent.preview(self, cx) else { return };
+        // A Redis key's value has no rules and only so many pages (`toolbar`); shortcuts must not reach them either.
+        let key_value =
+            matches!(intent.target, BrowseTarget::Server(_)) && self.postgres.session.as_ref().is_some_and(|session| session.endpoint.engine.is_key_value());
+        let last_page = if key_value { driver::redis::LAST_PAGE } else { MAX_PAGE };
         match action {
             Toolbar::Previous if intent.applied.page > 0 => {
                 let request = intent.applied.previous_page();
                 intent.submit(self, request, window, cx);
             }
-            Toolbar::Next if preview.more_rows && intent.applied.page < MAX_PAGE => {
+            Toolbar::Next if preview.more_rows && intent.applied.page < last_page => {
                 let request = intent.applied.next_page();
                 intent.submit(self, request, window, cx);
             }
-            Toolbar::Filter => self.choose_browse_rule(intent, Edit::Filter, window, cx),
-            Toolbar::Search => self.edit_browse_search(intent, window, cx),
+            Toolbar::Filter if !key_value => self.choose_browse_rule(intent, Edit::Filter, window, cx),
+            Toolbar::Search if !key_value => self.edit_browse_search(intent, window, cx),
             Toolbar::Columns => self.edit_browse_columns(intent, ColumnEdit::Visibility, window, cx),
-            Toolbar::Sort => self.choose_browse_rule(intent, Edit::Sort, window, cx),
+            Toolbar::Sort if !key_value => self.choose_browse_rule(intent, Edit::Sort, window, cx),
             Toolbar::Refresh => {
                 if let BrowseTarget::Server(target) = intent.target {
                     self.request_postgres_browse(target.identity, target.tab_id, intent.applied, window, cx);
@@ -752,7 +770,7 @@ impl DatabasePage {
                     // Not offered for these (`pick_postgres_data_action`). MySQL's draft would not run on ClickHouse:
                     // `CAST(NULL AS CHAR)` throws there, so a search over a Nullable column would fail. DuckDB's draft
                     // was never verified against its casts and collations, so it is not offered either.
-                    Engine::SqlServer | Engine::ClickHouse | Engine::DuckDb => return,
+                    Engine::SqlServer | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return,
                 };
                 let Some((sql, bindings)) = select_draft(dialect, &relation.schema, &relation.name, columns, visible, &intent.applied) else { return };
                 self.new_postgres_sql(target.identity, window, cx);

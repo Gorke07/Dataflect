@@ -40,6 +40,8 @@ impl Selection {
     fn title(&self) -> &'static str {
         match self {
             Self::Relation { browse, .. } if browse.search.is_some() || !browse.filters.is_empty() => t("Export all matching rows"),
+            // A Redis key: its whole value, every element.
+            Self::Relation { relation, .. } if driver::redis::KINDS.contains(&relation.kind.as_str()) => t("Export the whole key"),
             Self::Relation { .. } => t("Export all table rows"),
             Self::Query { .. } => t("Run again and export query results"),
         }
@@ -226,7 +228,8 @@ impl DatabasePage {
 mod tests;
 
 /// Whether the companion exports views and materialized views (and ClickHouse dictionaries) as well as tables:
-/// PostgreSQL, MySQL, CockroachDB, ClickHouse and DuckDB (tables and views) do; SQL Server exports tables only.
+/// PostgreSQL, MySQL, CockroachDB, ClickHouse and DuckDB (tables and views) do, and Redis exports every key it lists;
+/// SQL Server exports tables only.
 pub(super) fn exports_every_relation(engine: Engine) -> bool {
-    engine.supports_full_workspace() || matches!(engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb)
+    engine.supports_full_workspace() || matches!(engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis)
 }

@@ -381,7 +381,11 @@ pub(super) enum Connection {
 
 impl DatabasePage {
     pub(super) fn can_open_notebook(&self, cx: &App) -> bool {
-        !self.busy && !self.choosing_file && self.a11y_picker().is_none() && (!self.postgres.connected() || self.document_switch_allowed(cx))
+        !self.busy
+            && !self.choosing_file
+            && self.a11y_picker().is_none()
+            && !self.postgres.notebook_unavailable()
+            && (!self.postgres.connected() || self.document_switch_allowed(cx))
     }
 
     pub(super) fn toggle_notebook(&mut self, window: &mut Window, cx: &mut Context<Self>) {

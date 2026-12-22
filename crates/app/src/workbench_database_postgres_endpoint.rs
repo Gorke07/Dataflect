@@ -60,7 +60,7 @@ impl Endpoint {
         let database = parts.next()?;
         if parts.next().is_some()
             || user.is_empty()
-            || ((engine.supports_full_workspace() || matches!(engine, Engine::Cockroach | Engine::ClickHouse))
+            || ((engine.supports_full_workspace() || matches!(engine, Engine::Cockroach | Engine::ClickHouse | Engine::Redis))
                 && (user.len() > 255 || user.contains([':', '/', '\\']) || database.len() > 255))
             || address.chars().any(char::is_control)
         {
@@ -199,9 +199,9 @@ impl Endpoint {
         if self.path.is_some() {
             return false;
         }
-        // SQL Server, CockroachDB and ClickHouse connect straight to the server with a password: neither SSH routes nor
-        // client certificates were verified for them, and their companion paths refuse both.
-        if matches!(self.engine, Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse) {
+        // SQL Server, CockroachDB, ClickHouse and Redis connect straight to the server with a password: neither SSH routes
+        // nor client certificates were verified for them, and their companion paths refuse both.
+        if matches!(self.engine, Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::Redis) {
             return self.port != 0
                 && Self::valid_user(self.engine, &self.user)
                 && Self::valid_database(self.engine, &self.database)
@@ -219,12 +219,20 @@ impl Endpoint {
     }
 
     pub(super) fn valid_user(engine: Engine, value: &str) -> bool {
-        if engine == Engine::SqlServer { Self::valid_sqlserver_login(value) } else { Self::valid_database(engine, value) }
+        match engine {
+            Engine::SqlServer => Self::valid_sqlserver_login(value),
+            // A Redis ACL user is a name like another engine's login; only its database is a number.
+            Engine::Redis => Self::valid_database(Engine::Postgres, value),
+            engine => Self::valid_database(engine, value),
+        }
     }
 
     pub(super) fn valid_database(engine: Engine, value: &str) -> bool {
         if engine == Engine::SqlServer {
             Self::valid_sqlserver_name(value)
+        } else if engine == Engine::Redis {
+            // A Redis "database" is a logical database's number (`SELECT`).
+            super::driver::redis::valid_database(value)
         } else {
             !value.trim().is_empty() && value.chars().count() <= 256 && !value.chars().any(char::is_control)
         }

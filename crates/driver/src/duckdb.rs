@@ -560,6 +560,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             indexes_truncated: false,
             timescale: None,
             clickhouse: None,
+            redis: None,
         };
         if object.kind == "table" {
             let (rows, more) = text_rows(

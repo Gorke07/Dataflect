@@ -33,6 +33,9 @@ pub struct Structure {
     /// ClickHouse's engine, keys and codecs; never sent for other engines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) clickhouse: Option<crate::clickhouse::Details>,
+    /// A Redis key's type, encoding, expiry, memory and length; never sent for other engines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) redis: Option<crate::redis::Details>,
 }
 
 /// `structureText`.
@@ -165,6 +168,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             indexes_truncated: false,
             timescale: None,
             clickhouse: None,
+            redis: None,
         };
         if object.kind == "table" || object.kind == "foreign table" {
             let statement = format!("{} LIMIT {}", if cockroach { crate::cockroach::CONSTRAINTS } else { sql::CONSTRAINTS }, ROW_LIMIT + 1);
@@ -313,6 +317,7 @@ pub async fn relation_structure_mysql(source: &Source, object: &Object) -> Resul
             indexes_truncated: false,
             timescale: None,
             clickhouse: None,
+            redis: None,
         };
         verify_mysql_columns(conn, object, &structure.columns).await?;
         if object.kind == "view" {

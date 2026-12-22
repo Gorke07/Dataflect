@@ -179,6 +179,16 @@ mod tests {
         assert!(!Engine::DuckDb.has_relationships());
     }
 
+    /// Redis keys reference nothing: the app never asks for relationships, before the companion starts.
+    #[test]
+    fn redis_has_no_relationships_to_ask_for() {
+        let endpoint = Endpoint::parse_for(Engine::Redis, "reader@cache.example 0").unwrap();
+        let relation = RemoteRelation { schema: "0".into(), name: "user:1".into(), kind: "hash".into() };
+        let refused = relationships(endpoint, "secret".into(), None, &relation, &QueryCancellation::default());
+        assert_eq!(refused.err(), Some(ProbeError::Rejected));
+        assert!(!Engine::Redis.has_relationships());
+    }
+
     #[test]
     fn er_receipt_preserves_exact_composite_edges_and_reports_limits() {
         let focal = RemoteRelation { schema: "S".into(), name: "focal".into(), kind: "table".into() };

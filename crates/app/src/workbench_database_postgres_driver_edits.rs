@@ -236,8 +236,8 @@ fn set_row_write_environment(request: &mut Request<'_>, engine: Engine, environm
     match engine {
         Engine::Postgres => request.write_environment = Some(environment),
         Engine::Mysql => request.native_review = Some(environment),
-        // CockroachDB, ClickHouse and DuckDB row edits are not offered: their companion paths refuse `plan` and `apply`.
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => return Err(ProbeError::Rejected),
+        // CockroachDB, ClickHouse, DuckDB and Redis row edits are not offered: their companion paths refuse `plan` and `apply`.
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return Err(ProbeError::Rejected),
     }
     Ok(())
 }
@@ -309,7 +309,7 @@ mod tests {
                         assert_eq!(request["native_review"], "development");
                         assert!(request.get("write_environment").is_none());
                     }
-                    Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => unreachable!(),
+                    Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => unreachable!(),
                 }
             }
         }
@@ -493,7 +493,7 @@ impl PlanReply {
             .map(|(update, draft)| match engine {
                 Engine::Postgres => update.verify_postgres(draft),
                 Engine::Mysql => mysql::verify(update, relation, draft),
-                Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => Err(ProbeError::Rejected),
+                Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => Err(ProbeError::Rejected),
             })
             .collect::<Result<_, _>>()?;
         if statements.iter().map(|step| step.sql.len() + step.guard_sql.len()).sum::<usize>() > MAX_REVIEW_SQL_BYTES {

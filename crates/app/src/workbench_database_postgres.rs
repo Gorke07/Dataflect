@@ -173,6 +173,12 @@ enum Engine {
     /// here (`validate_wire`).
     #[serde(rename = "duckdb")]
     DuckDb,
+    /// Redis, over RESP3 with verified TLS. It is not relational: logical databases stand in for schemas and keys for
+    /// objects (`docs/design/2026-12-22-redis.md`). It has a read-only workspace: listing and searching keys, a key's
+    /// value page by page, its structure, a console of allowlisted read commands, and exports. It has no SQL, plans,
+    /// relationships, grid filters or sorts. Every other path is refused for it, in the companion and here
+    /// (`validate_wire`).
+    Redis,
 }
 
 impl Engine {
@@ -186,6 +192,8 @@ impl Engine {
             Self::ClickHouse => None,
             // A DuckDB connection is a file the companion only reads; copying the file is its backup.
             Self::DuckDb => None,
+            // Redis persists through its own RDB and AOF files, and the companion only reads it.
+            Self::Redis => None,
         }
     }
 
@@ -200,9 +208,16 @@ impl Engine {
     }
 
     /// Whether the engine has foreign keys for the companion to read: the relationships diagram and following a
-    /// foreign key are offered only then. ClickHouse has none, and the companion does not read DuckDB's.
+    /// foreign key are offered only then. ClickHouse and Redis have none, and the companion does not read DuckDB's.
     fn has_relationships(self) -> bool {
-        !matches!(self, Self::ClickHouse | Self::DuckDb)
+        !matches!(self, Self::ClickHouse | Self::DuckDb | Self::Redis)
+    }
+
+    /// Whether the engine holds keys rather than relations: Redis. Its objects are keys with a type, its queries are
+    /// console commands rather than SQL, and its grids are a key's value, which the server cannot filter or sort. The
+    /// interface hides everything that assumes SQL or columns for it.
+    fn is_key_value(self) -> bool {
+        self == Self::Redis
     }
 
     /// Whether the engine reads a local file rather than a server: DuckDB. Such a connection is never saved, and has
@@ -219,6 +234,7 @@ impl Engine {
             Self::Cockroach => "CockroachDB",
             Self::ClickHouse => "ClickHouse",
             Self::DuckDb => "DuckDB",
+            Self::Redis => "Redis",
         }
     }
 
@@ -232,6 +248,9 @@ impl Engine {
             Self::ClickHouse => 8443,
             // A DuckDB file has no port; its endpoint keeps 0, which no server engine accepts.
             Self::DuckDb => 0,
+            // Redis's one port, which the companion reads with TLS (`tls-port`, often moved to 6380 beside a plain
+            // 6379; the user changes it then).
+            Self::Redis => 6379,
         }
     }
 }
@@ -432,6 +451,11 @@ impl PostgresPreview {
         self.session.as_ref().map(workspace::Session::connection_id)
     }
 
+    /// The notebook runs SQL cells; a key-value connection reads through its own console and has no SQL to run.
+    pub(super) fn notebook_unavailable(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| session.endpoint.engine.is_key_value())
+    }
+
     pub(super) fn notebook_query(
         &self,
         sql: String,
@@ -485,8 +509,8 @@ impl PostgresPreview {
             .map(|relation| relation.schema.clone())
             .or_else(|| session.catalog.relations.first().map(|relation| relation.schema.clone()))
             .unwrap_or_else(|| match endpoint.engine {
-                // Unreachable for ClickHouse and DuckDB: `supports_schema_snapshot` refuses them above.
-                Engine::Mysql | Engine::ClickHouse => endpoint.database.clone(),
+                // Unreachable for ClickHouse, DuckDB and Redis: `supports_schema_snapshot` refuses them above.
+                Engine::Mysql | Engine::ClickHouse | Engine::Redis => endpoint.database.clone(),
                 Engine::SqlServer => "dbo".into(),
                 Engine::Postgres | Engine::Cockroach => "public".into(),
                 Engine::DuckDb => endpoint::DUCKDB_DEFAULT_SCHEMA.into(),
@@ -529,8 +553,8 @@ impl PostgresPreview {
             Engine::Postgres => database::SqlDialect::Postgres,
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
-            // Designs become DDL a workspace applies; CockroachDB, ClickHouse and DuckDB have no write path here.
-            Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => return None,
+            // Designs become DDL a workspace applies; CockroachDB, ClickHouse, DuckDB and Redis have no write path here.
+            Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return None,
         };
         let schema = session
             .data
@@ -765,8 +789,12 @@ impl PostgresPreview {
     pub(super) fn write_access_label(&self) -> &'static str {
         if self.client_identity_active() {
             t("Read-only")
-        } else if self.session.as_ref().is_some_and(|session| matches!(session.endpoint.engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb)) {
-            // CockroachDB, ClickHouse and DuckDB connections only read: no policy or environment can enable writes.
+        } else if self
+            .session
+            .as_ref()
+            .is_some_and(|session| matches!(session.endpoint.engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis))
+        {
+            // CockroachDB, ClickHouse, DuckDB and Redis connections only read: no policy or environment can enable writes.
             t("Read-only")
         } else if self.editing_armed() {
             t("Staged edits enabled")
@@ -988,7 +1016,7 @@ impl DatabasePage {
     }
 
     fn prompt_database_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach, Engine::ClickHouse, Engine::DuckDb];
+        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach, Engine::ClickHouse, Engine::DuckDb, Engine::Redis];
         let mut items: Vec<_> = engines.iter().map(|engine| pick_item(engine.label(), None)).collect();
         let recovery = (!self.postgres.connected()).then_some(items.len());
         if recovery.is_some() {
@@ -1410,6 +1438,13 @@ impl DatabasePage {
             .collect::<Vec<_>>();
         let relation_matcher = Arc::new(completion_matcher(&session.endpoint, &tables, false));
         session.set_completion(relation_matcher, cx);
+        // Redis's console completes its allowlisted command names, which the app already holds: there is no SQL
+        // catalog to ask the companion for, and it refuses `sql-catalog` for Redis.
+        if session.endpoint.engine == Engine::Redis {
+            self.postgres.completion_note = None;
+            self.postgres.completion_load = None;
+            return;
+        }
         let sql_server_objects = sql_server.then(|| session.catalog.relations.clone());
         let (endpoint, ca, password) = (session.endpoint.clone(), session.ca.clone(), session.password.clone());
         self.postgres.completion_note = None;
@@ -1489,6 +1524,9 @@ fn completion_matcher(endpoint: &Endpoint, tables: &[PostgresCompletionRelation]
         // DuckDB's SQL and quoting follow PostgreSQL's, and the companion marks the relations of `main`, where DuckDB
         // resolves unqualified names, as `unqualified_visible`.
         Engine::DuckDb => PostgresCompletion::new(tables, false),
+        // Redis has no SQL or relations to complete: its console offers the allowlisted command names
+        // (`load_postgres_completion` never asks the companion for a catalog for it).
+        Engine::Redis => PostgresCompletion::for_redis(&driver::redis::COMMANDS),
     }
 }
 

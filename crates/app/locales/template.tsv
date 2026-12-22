@@ -1004,6 +1004,32 @@ This DuckDB file was written in a storage format this version cannot read, or it
 Another program has this DuckDB file open for writing. Close it there and try again.	
 DuckDB refused this. The file is opened read-only, without access to other files, URLs or extensions.	
 The DuckDB file cannot be opened. Choose an existing regular file, not a link or a folder.	
+New Redis connection…	
+The server did not answer as Redis. Check the host and the TLS port of the Redis server.	
+This Redis server is not supported. Connect to a standalone Redis 7.2 or later, Redis 8, or Valkey 8 server, not a cluster node or sentinel.	
+Dataflect runs only Redis commands that read, and only when the server also marks them read-only. Writes, scripts, transactions and administration commands are not run.	
+Enter one Redis command with its arguments. Quote arguments with spaces, and close every quote.	
+String	
+Hash	
+Sorted set	
+Stream	
+JSON document	
+Key type	
+Encoding	
+Time to live	
+Expires in {} ms	
+Does not expire	
+Memory usage	
+{} byte|{} bytes	
+{} element|{} elements	
+Length	
+Results from previous command	
+Run one Redis command that reads, such as HGETALL key or LRANGE key 0 99. It runs in this connection's logical database.	
+Export the whole key	
+Not every key is listed. Search all databases by part of a key name, or open an exact database.key name, such as 0.user:1.	
+No keys	
+No matching keys	
+No readable key matches this exact name.	
 Trust and connect	
 Unknown SSH host key	
 {} (hop {}) at {} presented a host key that is not on file. {} key fingerprint: {}. Compare it with the fingerprint from the server's administrator, through a channel you trust, before you trust it. Dataflect saves trusted keys in its own file and never changes ~/.ssh/known_hosts.	

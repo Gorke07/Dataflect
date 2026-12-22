@@ -313,8 +313,8 @@ fn integer_key_domain(engine: Engine, data_type: &str) -> Option<KeyDomain> {
     let unsigned = engine == Engine::Mysql && data_type.ends_with(" unsigned");
     let data_type = if unsigned { data_type.strip_suffix(" unsigned")? } else { data_type };
     let bits = match engine {
-        // CockroachDB, ClickHouse and DuckDB have no data comparison: their companion paths refuse scans.
-        Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => return None,
+        // CockroachDB, ClickHouse, DuckDB and Redis have no data comparison: their companion paths refuse scans.
+        Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return None,
         Engine::Postgres => match data_type {
             "smallint" => 16,
             "integer" => 32,

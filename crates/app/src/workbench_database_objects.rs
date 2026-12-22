@@ -28,10 +28,20 @@ impl DatabasePage {
         if let Some(session) = &self.postgres.session {
             let identity = session.connection_id();
             let relations = session.catalog.relations.clone();
-            let picker = object_picker(
+            // Redis's list may leave keys out before reaching its limit (`CatalogReply::with_limit`): say so, and an
+            // empty list, in its words.
+            let hint = match (session.endpoint.engine.is_key_value(), session.catalog.more, relations.is_empty()) {
+                (true, true, _) => {
+                    Some(t("Not every key is listed. Search all databases by part of a key name, or open an exact database.key name, such as 0.user:1."))
+                }
+                (true, false, true) => Some(t("No keys")),
+                _ => None,
+            };
+            let picker = object_picker_with_hint(
                 &scope,
                 relations.iter().map(|relation| (&*relation.schema, &*relation.name, session.catalog.kind_label(relation))),
                 session.catalog.more,
+                hint,
                 cx,
             );
             self.set_postgres_picker_with_focus(
@@ -132,7 +142,9 @@ impl DatabasePage {
         let query_revision = picker.read(cx).query_revision();
         let scope = self.object_search_scope();
         let query = picker.read(cx).query().trim().to_owned();
-        let qualified = qualified_parts(&query);
+        let keys = self.postgres.session.as_ref().is_some_and(|session| session.endpoint.engine.is_key_value());
+        // A Redis key is looked up exactly only as `database.key`; other text with a dot, such as `user.1`, is a search.
+        let qualified = qualified_parts(&query).filter(|(schema, _)| !keys || driver::redis::valid_database(schema));
         let exact = qualified.is_some();
         if !exact && (query.is_empty() || query.len() > 1024 || query.contains('\0')) {
             picker.update(cx, |p, cx| p.set_query_message(&format!("{scope} · {}", t("Enter a search of up to 1,024 bytes.")), cx));
@@ -205,7 +217,12 @@ impl DatabasePage {
                     }
                 };
                 if matches.is_empty() {
-                    let message = if exact { t("No visible table or view matches this exact name.") } else { t("No matching tables or views") };
+                    let message = match (exact, keys) {
+                        (true, true) => t("No readable key matches this exact name."),
+                        (false, true) => t("No matching keys"),
+                        (true, false) => t("No visible table or view matches this exact name."),
+                        (false, false) => t("No matching tables or views"),
+                    };
                     picker.update(cx, |p, cx| p.set_query_message(&format!("{scope} · {message}"), cx));
                     return;
                 }
@@ -366,6 +383,7 @@ fn remote_kind_label(kind: &str) -> &'static str {
         "materialized view" => t("Materialized view"),
         "foreign table" => t("Foreign table"),
         "dictionary" => t("Dictionary"),
+        kind if driver::redis::KINDS.contains(&kind) => driver::redis_kind_label(kind),
         _ => t("Table"),
     }
 }

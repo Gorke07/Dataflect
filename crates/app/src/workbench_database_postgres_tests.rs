@@ -12,6 +12,9 @@ mod clickhouse;
 #[path = "workbench_database_postgres_duckdb_tests.rs"]
 mod duckdb;
 
+#[path = "workbench_database_postgres_redis_tests.rs"]
+mod redis;
+
 #[test]
 fn postgres_connection_test_parses_hosts_without_accepting_dsn_options() {
     let endpoint = Endpoint::parse("me@example.org@db.example.com inventory").unwrap();

@@ -291,6 +291,7 @@ impl DatabasePage {
         let new_cockroach = new_postgres + 3;
         let new_clickhouse = new_postgres + 4;
         let new_duckdb = new_postgres + 5;
+        let new_redis = new_postgres + 6;
         items.extend([
             pick_item(t("New PostgreSQL connection…"), None),
             pick_item(t("New MySQL / MariaDB connection…"), None),
@@ -298,6 +299,7 @@ impl DatabasePage {
             pick_item(t("New CockroachDB connection…"), Some(t("Read-only").into())),
             pick_item(t("New ClickHouse connection…"), Some(t("Read-only").into())),
             pick_item(t("Open DuckDB file…"), Some(t("Read-only").into())),
+            pick_item(t("New Redis connection…"), Some(t("Read-only").into())),
         ]);
         let saved_actions = (!profiles.is_empty()).then_some((items.len(), items.len() + 1));
         if !profiles.is_empty() {
@@ -362,6 +364,7 @@ impl DatabasePage {
                 Pick::Item { index, .. } if index == new_cockroach => page.open_database_connection_form(Engine::Cockroach, window, cx),
                 Pick::Item { index, .. } if index == new_clickhouse => page.open_database_connection_form(Engine::ClickHouse, window, cx),
                 Pick::Item { index, .. } if index == new_duckdb => page.open_duckdb_file(window, cx),
+                Pick::Item { index, .. } if index == new_redis => page.open_database_connection_form(Engine::Redis, window, cx),
                 Pick::Item { index, .. } if index == import => page.import_postgres_template(store.clone(), window, cx),
                 Pick::Item { index, .. } if index == audit => page.open_database_audit(window, cx),
                 Pick::Item { index, .. } if Some(index) == activity => page.open_session_activity(window, cx),

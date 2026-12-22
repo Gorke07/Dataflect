@@ -48,6 +48,8 @@ pub(crate) struct PostgresCompletion {
     state: CompletionState,
     mysql_prefix: Option<String>,
     sql_server: Option<Vec<PostgresCompletionRelation>>,
+    /// A Redis console: the command names it offers for a line's first word, and nothing else (no SQL).
+    redis: Option<&'static [&'static str]>,
 }
 
 impl PostgresCompletion {
@@ -59,7 +61,7 @@ impl PostgresCompletion {
         if timescale {
             items.extend(timescale_function_candidates().map(|(label, insert_text)| CodeSuggestion { label, insert_text }));
         }
-        Self { dialect: SqlDialect::Postgres, state: scoped_state(state, items, SqlDialect::Postgres, '"'), mysql_prefix: None, sql_server: None }
+        Self { dialect: SqlDialect::Postgres, state: scoped_state(state, items, SqlDialect::Postgres, '"'), mysql_prefix: None, sql_server: None, redis: None }
     }
 
     pub(crate) fn for_mysql(database: &str, catalog: &[PostgresCompletionRelation]) -> Self {
@@ -68,14 +70,22 @@ impl PostgresCompletion {
         let schema = mysql_schema(database, catalog);
         let items = catalog.iter().filter(|table| Some(table.schema.as_str()) == schema).flat_map(|table| server_candidates(table, '`')).collect::<Vec<_>>();
         let mysql_prefix = schema.map(|schema| format!("{}.", quote(schema, '`')));
-        Self { dialect: SqlDialect::Mysql, state: scoped_state(state, items, SqlDialect::Mysql, '`'), mysql_prefix, sql_server: None }
+        Self { dialect: SqlDialect::Mysql, state: scoped_state(state, items, SqlDialect::Mysql, '`'), mysql_prefix, sql_server: None, redis: None }
     }
 
     pub(crate) fn for_sql_server(catalog: &[PostgresCompletionRelation]) -> Self {
-        Self { dialect: SqlDialect::SqlServer, state: CompletionState::for_document(), mysql_prefix: None, sql_server: Some(catalog.to_vec()) }
+        Self { dialect: SqlDialect::SqlServer, state: CompletionState::for_document(), mysql_prefix: None, sql_server: Some(catalog.to_vec()), redis: None }
+    }
+
+    /// A Redis console line: `commands` complete its first word. Redis has no SQL, so no SQL fix or catalog applies.
+    pub(crate) fn for_redis(commands: &'static [&'static str]) -> Self {
+        Self { dialect: SqlDialect::Postgres, state: CompletionState::for_document(), mysql_prefix: None, sql_server: None, redis: Some(commands) }
     }
 
     pub(crate) fn suggestions(&self, sql: &str, caret: usize, explicit: bool) -> Vec<Suggestion> {
+        if let Some(commands) = self.redis {
+            return redis_suggestions(commands, sql, caret, explicit);
+        }
         if let Some(fix) = null_fix(sql, caret, self.dialect) {
             return vec![fix];
         }
@@ -87,6 +97,24 @@ impl PostgresCompletion {
             prefix.and_then(|prefix| insertion.strip_prefix(prefix)).map(str::to_owned).unwrap_or(insertion)
         })
     }
+}
+
+/// The command names that start with the line's first word, when the caret is in or right after that word; with
+/// `explicit`, every name for an empty line. Names are matched without case and inserted in upper case, as Redis
+/// documents them.
+fn redis_suggestions(commands: &[&str], line: &str, caret: usize, explicit: bool) -> Vec<Suggestion> {
+    let Some(before) = line.get(..caret) else { return Vec::new() };
+    let start = before.len() - before.trim_start().len();
+    let word = &before[start..];
+    if word.contains(char::is_whitespace) || (word.is_empty() && !explicit) {
+        return Vec::new();
+    }
+    let end = start + line[start..].find(char::is_whitespace).unwrap_or(line.len() - start);
+    commands
+        .iter()
+        .filter(|&&name| name.len() >= word.len() && name.as_bytes()[..word.len()].eq_ignore_ascii_case(word.as_bytes()) && &line[start..end] != name)
+        .map(|name| Suggestion { start, end, label: (*name).to_owned(), insertion: (*name).to_owned() })
+        .collect()
 }
 
 fn null_fix(sql: &str, caret: usize, dialect: SqlDialect) -> Option<Suggestion> {
@@ -193,6 +221,25 @@ fn quote(name: &str, delimiter: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redis_lines_complete_their_command_name_only() {
+        const COMMANDS: &[&str] = &["GET", "GETRANGE", "HGETALL", "ZRANGE"];
+        let redis = PostgresCompletion::for_redis(COMMANDS);
+        let labels = |line: &str, caret: usize, explicit: bool| redis.suggestions(line, caret, explicit).into_iter().map(|s| s.label).collect::<Vec<_>>();
+        assert_eq!(labels("ge", 2, false), ["GET", "GETRANGE"]);
+        assert_eq!(labels("  hg key", 4, false), ["HGETALL"]);
+        let replaced = redis.suggestions("  hg key", 4, false);
+        assert_eq!((replaced[0].start, replaced[0].end), (2, 4));
+        // Arguments, empty lines and SQL get nothing; an explicit request on an empty line lists every name.
+        assert!(labels("GET ke", 6, false).is_empty());
+        assert!(labels("", 0, false).is_empty());
+        assert_eq!(labels("", 0, true).len(), COMMANDS.len());
+        assert!(labels("SELECT", 6, false).is_empty());
+        assert!(labels("x = NULL", 8, true).is_empty());
+        // A name already typed in full offers its longer siblings only.
+        assert_eq!(labels("GET", 3, false), ["GETRANGE"]);
+    }
 
     fn sqlite_suggestions(sql: &str, caret: usize, catalog: &[CompletionRelation], explicit: bool) -> Vec<Suggestion> {
         SqliteCompletion::new(catalog).suggestions(sql, caret, explicit)

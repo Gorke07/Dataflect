@@ -182,6 +182,9 @@ impl Editor {
 
     fn read_input(&self, engine: Engine, cx: &App) -> Result<Option<ReadInput>, ()> {
         let field = self.field.read(cx);
+        if engine == Engine::Redis {
+            return Ok(redis_input(field));
+        }
         let Some(scope) = sql_scope::resolve(field, dialect(engine).ok_or(())?)? else { return Ok(None) };
         let (range, at_cursor) = match scope {
             sql_scope::Scope::Selection(_) => (field.code_selection_or_cursor(), false),
@@ -275,6 +278,32 @@ impl Editor {
     }
 }
 
+/// A Redis console line: the selection, or the whole editor, without the blanks around it. Redis reads commands, not
+/// SQL, so no SQL statement is looked for; the companion splits the line and refuses anything but one command.
+fn redis_input(field: &TextField) -> Option<ReadInput> {
+    let draft = field.text();
+    let outer = field.partial_code_selection().unwrap_or(0..draft.len());
+    let text = draft.get(outer.clone())?;
+    let start = outer.start + (text.len() - text.trim_start().len());
+    let end = outer.start + text.trim_end().len();
+    (start < end).then(|| ReadInput { draft: draft.to_owned(), range: start..end, at_cursor: false })
+}
+
+/// What runs the editor's input: Redis runs a command line, the other engines a statement.
+fn run_label(engine: Engine, field: &TextField) -> &'static str {
+    if engine != Engine::Redis {
+        sql_scope::run_label(Some(field))
+    } else if field.partial_code_selection().is_some() {
+        t("Run selection")
+    } else {
+        t("Run command")
+    }
+}
+
+fn redis_query_scope() -> &'static str {
+    t("Run one Redis command that reads, such as HGETALL key or LRANGE key 0 99. It runs in this connection's logical database.")
+}
+
 fn sql_server_query_scope() -> &'static str {
     t("Use one SELECT from a schema-qualified table. Combine WHERE conditions with AND or OR, and use parentheses to group them.")
 }
@@ -292,6 +321,8 @@ fn dialect(engine: Engine) -> Option<database::SqlDialect> {
         // double-quoted names, doubled quotes and no backslash escapes in quoted text, `--` and `/* */` comments and
         // dollar quoting. The companion checks the statement again.
         Engine::DuckDb => Some(database::SqlDialect::Postgres),
+        // Redis reads console commands, not SQL: its editor never lexes SQL (`read_redis_input`).
+        Engine::Redis => None,
     }
 }
 
@@ -355,6 +386,10 @@ impl DatabasePage {
             let result = results.active();
             if result.statement == draft.trim() {
                 result.mode.title()
+            } else if session.endpoint.engine == Engine::Redis {
+                // A console line has no statement scope: it is the selection, or the line it came from changed.
+                let selection = field.partial_code_selection().and_then(|range| draft.get(range)).map(str::trim);
+                if selection == Some(result.statement.as_str()) { t("Selection results") } else { t("Results from previous command") }
             } else {
                 let scope = dialect(session.endpoint.engine)
                     .and_then(|dialect| sql_scope::resolve(field, dialect).ok().flatten())
@@ -403,7 +438,10 @@ impl DatabasePage {
                                     .child(self.postgres_sql_button(editor, SqlAction::Read(SqlMode::Run), can_execute, p, cx))
                                     .when(self.postgres.running_sql(), |buttons| buttons.child(self.button(ToolbarAction::CancelServerQuery, p, cx)))
                                     .when(full_sql, |buttons| buttons.child(self.postgres_sql_button(editor, SqlAction::Script, can_execute, p, cx)))
-                                    .child(self.postgres_sql_button(editor, SqlAction::Read(SqlMode::Explain), can_execute, p, cx))
+                                    // Redis has no query plans.
+                                    .when(session.endpoint.engine != Engine::Redis, |buttons| {
+                                        buttons.child(self.postgres_sql_button(editor, SqlAction::Read(SqlMode::Explain), can_execute, p, cx))
+                                    })
                                     .when(session.endpoint.engine == Engine::Postgres, |buttons| {
                                         buttons.child(self.postgres_sql_button(editor, SqlAction::Check, can_execute, p, cx))
                                     })
@@ -464,7 +502,12 @@ impl DatabasePage {
             })
             .when(editor.result.is_none() && editor.error.is_none() && editor.parameter_prompt.is_none(), |panel| {
                 // DuckDB runs any read-only statement; the scope note describes SQL Server's single-SELECT reads.
-                let hint = if full_sql || session.endpoint.engine == Engine::DuckDb { t("Run SQL to see results.") } else { sql_server_query_scope() };
+                let hint = match session.endpoint.engine {
+                    Engine::Redis => redis_query_scope(),
+                    Engine::DuckDb => t("Run SQL to see results."),
+                    _ if full_sql => t("Run SQL to see results."),
+                    _ => sql_server_query_scope(),
+                };
                 panel.child(div().p(px(10.)).text_color(c(p.text_muted)).child(hint))
             })
             .into_any_element()
@@ -505,8 +548,9 @@ impl DatabasePage {
 
     fn postgres_sql_button(&self, editor: &Editor, action: SqlAction, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let field = Some(editor.field.read(cx));
+        let engine = self.postgres.session.as_ref().map_or(Engine::Postgres, |session| session.endpoint.engine);
         let (id, label, focus) = match action {
-            SqlAction::Read(SqlMode::Run) => ("postgres-run", sql_scope::run_label(field), &editor.run_focus),
+            SqlAction::Read(SqlMode::Run) => ("postgres-run", run_label(engine, editor.field.read(cx)), &editor.run_focus),
             SqlAction::Read(SqlMode::Explain) => ("postgres-explain", sql_scope::explain_label(field), &editor.explain_focus),
             SqlAction::Check => ("postgres-check-sql", t("Check SQL"), &editor.check_focus),
             SqlAction::Script => ("postgres-run-script", t("Run script"), &editor.script_focus),

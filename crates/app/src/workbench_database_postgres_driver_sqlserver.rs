@@ -64,6 +64,10 @@ impl Request<'_> {
         if self.source.engine == "duckdb" {
             return self.validate_duckdb_wire();
         }
+        // Redis has its own fixed surface: reads of keys and allowlisted console commands only (`driver_redis.rs`).
+        if self.source.engine == "redis" {
+            return self.validate_redis_wire();
+        }
         if self.source.engine != "sqlserver" {
             return Ok(());
         }

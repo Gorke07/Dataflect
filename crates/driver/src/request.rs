@@ -269,7 +269,8 @@ impl Request {
                     || self.native_sqlserver()
                     || self.native_cockroach()
                     || self.native_clickhouse()
-                    || self.native_duckdb())
+                    || self.native_duckdb()
+                    || self.native_redis())
                     && self.no_fields()
             }
             "connection-diagnostics" => self.native_sqlserver() && self.no_fields(),
@@ -279,7 +280,8 @@ impl Request {
                     || self.native_sqlserver()
                     || self.native_cockroach()
                     || self.native_clickhouse()
-                    || self.native_duckdb())
+                    || self.native_duckdb()
+                    || self.native_redis())
                     && self.no_fields()
             }
             "native-schema-names" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
@@ -294,6 +296,18 @@ impl Request {
             // placeholders, which ask for parameter values first.
             // An explain at the cursor runs the statement itself in Go; the editor never asks for one.
             "query" | "explain" if self.source.engine == "sqlserver" => self.native_sqlserver(),
+            // A Redis console command: one line, no parameters, no plan and no cursor (`redis_command.rs`).
+            "query" | "explain" if self.source.engine == "redis" => {
+                self.native_redis()
+                    && self.operation == "query"
+                    && self.sql.is_some()
+                    && self.object.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.parameters.is_none()
+                    && self.sql_cursor.is_none()
+                    && self.sql_span.is_none()
+            }
             "query" | "explain" => {
                 (self.native_postgres() || self.native_mysql() || self.native_cockroach() || self.native_clickhouse() || self.native_duckdb())
                     && self.object.is_none()
@@ -319,6 +333,18 @@ impl Request {
             }
             // A query with parameters, or a relation with the grid's settings. Go reads an empty parameter object as
             // an error; that and other odd requests are left to it.
+            // A Redis export: a key's value, or a console command's result, without parameters.
+            "native-export-csv" | "native-export-jsonl" if self.source.engine == "redis" => {
+                self.native_redis()
+                    && self.schema_name.is_none()
+                    && self.sql_script.is_none()
+                    && self.parameters.is_none()
+                    && match (&self.sql, &self.object) {
+                        (Some(_), None) => self.browse.is_none(),
+                        (None, Some(_)) => true,
+                        _ => false,
+                    }
+            }
             "native-export-csv" | "native-export-jsonl" => {
                 (self.native_postgres()
                     || self.native_mysql()
@@ -348,7 +374,8 @@ impl Request {
                     || self.native_sqlserver()
                     || self.native_cockroach()
                     || self.native_clickhouse()
-                    || self.native_duckdb())
+                    || self.native_duckdb()
+                    || self.native_redis())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -362,6 +389,7 @@ impl Request {
                     || self.native_cockroach()
                     || self.native_clickhouse()
                     || self.native_duckdb()
+                    || self.native_redis() && self.object_search.is_some()
                     || self.native_sqlserver() && self.object_search.is_some())
                     && self.sql.is_none()
                     && self.browse.is_none()
@@ -369,13 +397,13 @@ impl Request {
                     && self.object.is_none()
             }
             // ClickHouse has no foreign keys, so it has no relationships to draw. DuckDB's relationships diagram was
-            // not built: its structure lists foreign keys as constraints.
+            // not built: its structure lists foreign keys as constraints. Redis keys have no relationships.
             "relation-structure" | "object-relationships" => {
                 (self.native_postgres()
                     || self.native_mysql()
                     || self.native_sqlserver()
                     || self.native_cockroach()
-                    || (self.native_clickhouse() || self.native_duckdb()) && self.operation == "relation-structure")
+                    || (self.native_clickhouse() || self.native_duckdb() || self.native_redis()) && self.operation == "relation-structure")
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -422,7 +450,8 @@ impl Request {
                     || self.native_sqlserver()
                     || self.native_cockroach()
                     || self.native_clickhouse()
-                    || self.native_duckdb())
+                    || self.native_duckdb()
+                    || self.native_redis())
                     && self.sql.is_none()
                     && self.schema_name.is_none()
                     && self.object.is_some()
@@ -508,6 +537,12 @@ impl Request {
     /// settings. Only the operations whose arms name this are admitted.
     fn native_duckdb(&self) -> bool {
         crate::duckdb::valid_source(&self.source)
+    }
+
+    /// The read path of Redis (`redis::valid_source`): a read-only profile over verified TLS, straight to the server.
+    /// Only the operations whose arms name this are admitted; Redis has no completion catalog, plan or relationships.
+    fn native_redis(&self) -> bool {
+        crate::redis::valid_source(&self.source)
     }
 }
 
@@ -704,6 +739,9 @@ pub async fn run(request: &Request) -> Reply {
     }
     if request.source.engine == "duckdb" {
         return run_duckdb(request).await;
+    }
+    if request.source.engine == "redis" {
+        return run_redis(request).await;
     }
     match request.operation.as_str() {
         "verify-profile" => match if request.source.engine == "mysql" {
@@ -1144,6 +1182,57 @@ async fn run_duckdb(request: &Request) -> Reply {
     }
 }
 
+/// The operations admitted for Redis (`Request::native_redis`), each answered by `redis.rs` and never by another
+/// engine's code. Exports are answered by `Request::export`.
+async fn run_redis(request: &Request) -> Reply {
+    let source = &request.source;
+    let object = || request.object.clone().unwrap_or_default();
+    match request.operation.as_str() {
+        "verify-profile" => match crate::redis::verify_profile(source).await {
+            Ok(()) => Reply { profile_verified: true, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "query" => {
+            let text = crate::postgres::QueryText {
+                sql: request.sql.as_deref().unwrap_or_default(),
+                cursor: request.sql_cursor,
+                span: request.sql_span,
+                parameters: request.parameters.as_ref(),
+            };
+            match crate::redis::run_query(source, &text, false).await {
+                Ok(crate::postgres::Answer::Preview { grid, elapsed_ms, span }) => {
+                    Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), sql_span: span, ..Reply::default() }
+                }
+                // Redis has no parameters to ask for.
+                Ok(crate::postgres::Answer::Required { .. }) => Reply::read_issue(Issue::Failed),
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
+        "objects" => match crate::redis::list_objects(source).await {
+            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "lookup-object" => match crate::redis::lookup_object(source, &object()).await {
+            Ok(objects) => Reply { objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "search-objects" => match crate::redis::search_objects(source, &request.object_search.clone().unwrap_or_default()).await {
+            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "open-object" => match crate::redis::open_object(source, &object(), request.browse.as_ref()).await {
+            Ok(grid) => Reply { grid: Some(grid), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "relation-structure" => match crate::redis::relation_structure(source, &object()).await {
+            Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        // `covered` admits nothing else for Redis.
+        _ => Reply::invalid(),
+    }
+}
+
 /// Go's strict request objects (`decodeUniqueJSONObject` with `decodeRestoreValue`): each key once and no null
 /// value, in the request and in its connection.
 /// Whether `input` is JSON without repeated keys or nulls at any depth.
@@ -1423,6 +1512,67 @@ mod tests {
     }
 
     /// DuckDB answers exactly its reads, and only for a read-only file connection without any server setting.
+    #[test]
+    fn redis_answers_only_its_reads() {
+        let redis = r#""source":{"engine":"redis","host":"cache.example","port":6379,"database":"0","user":"default","password":"p","read_only":true}"#;
+        let body = |operation: &str, source: &str, extra: &str| format!(r#"{{"operation":"{operation}",{source}{extra}}}"#);
+        let parses = |operation: &str, source: &str, extra: &str| Request::parse(operation, body(operation, source, extra).as_bytes()).is_some();
+        let key = r#","object":{"schema":"0","name":"user:1","kind":"hash"}"#;
+        let admitted: [(&str, &str); 10] = [
+            ("verify-profile", ""),
+            ("objects", ""),
+            ("query", r#","sql":"HGETALL user:1""#),
+            ("lookup-object", r#","object":{"schema":"0","name":"user:1","kind":""}"#),
+            ("search-objects", r#","object_search":{"query":"user","schema":null,"after":null}"#),
+            ("open-object", key),
+            ("open-object", r#","object":{"schema":"0","name":"user:1","kind":"hash"},"browse":{"filters":[],"sorts":[],"page":2}"#),
+            ("relation-structure", key),
+            ("native-export-csv", key),
+            ("native-export-jsonl", r#","sql":"HGETALL user:1""#),
+        ];
+        for (operation, extra) in admitted {
+            assert!(parses(operation, redis, extra), "{operation} {extra}");
+            // Writes, SSH hops, client certificates and plaintext were not verified against Redis.
+            for (from, to) in [
+                ("\"read_only\":true", "\"read_only\":false"),
+                ("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""),
+                ("\"read_only\":true", "\"read_only\":true,\"client_certificate_pem\":\"x\""),
+                ("\"read_only\":true", "\"read_only\":true,\"local_plaintext\":true"),
+                ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"+00:00\""),
+            ] {
+                assert!(!parses(operation, &redis.replace(from, to), extra), "{operation} {to}");
+            }
+        }
+        let writable = redis.replace("\"read_only\":true", "\"read_only\":false");
+        let refused: [(&str, &str, &str); 19] = [
+            // Redis has no plan, completion catalog, relationships, scripts or session views.
+            ("explain", redis, r#","sql":"GET k""#),
+            ("sql-catalog", redis, ""),
+            ("object-relationships", redis, key),
+            ("native-schema-names", redis, ""),
+            ("native-schema-snapshot", redis, r#","schema_name":"0""#),
+            ("native-data-snapshot", redis, key),
+            ("native-data-scan", redis, r#","object":{"schema":"0","name":"k","kind":"hash"},"native_data_scan":{"limit":1}"#),
+            ("native-query-script", redis, r#","sql":"GET k","sql_script":[{"start":0,"end":5}]"#),
+            ("diagnose-query", redis, r#","sql":"GET k""#),
+            ("session-activity", redis, ""),
+            ("connection-diagnostics", redis, ""),
+            ("plan", &writable, r#","object":{"schema":"0","name":"k","kind":"hash"},"changes":[],"write_environment":"development""#),
+            ("native-sql-write-review", &writable, r#","sql":"SET k v""#),
+            // No parameters, cursors or statement spans.
+            ("query", redis, r#","sql":"GET k","parameters":{"a":{"kind":"text","text":"x"}}"#),
+            ("query", redis, r#","sql":"GET k","sql_cursor":1"#),
+            ("query", redis, r#","sql":"GET k","sql_span":{"start":0,"end":5}"#),
+            ("native-export-csv", redis, r#","sql":"GET k","parameters":{"a":{"kind":"text","text":"x"}}"#),
+            // A search names its text.
+            ("search-objects", redis, ""),
+            ("query", redis, ""),
+        ];
+        for (operation, source, extra) in refused {
+            assert!(!parses(operation, source, extra), "{operation} {extra}");
+        }
+    }
+
     #[test]
     fn duckdb_answers_only_its_reads() {
         let duckdb = r#""source":{"engine":"duckdb","path":"/data/app.duckdb","read_only":true}"#;

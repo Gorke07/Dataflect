@@ -23,6 +23,8 @@ const MYSQL_TIME_ZONE_CATALOG_VERSION: u8 = 6;
 const COCKROACH_CATALOG_VERSION: u8 = 7;
 /// The first catalog that may hold a ClickHouse profile, for the same reason.
 const CLICKHOUSE_CATALOG_VERSION: u8 = 8;
+/// The first catalog that may hold a Redis profile, for the same reason.
+const REDIS_CATALOG_VERSION: u8 = 9;
 const MAX_PROFILES: usize = 32;
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 const CATALOG_NAME: &str = "profiles.json";
@@ -31,6 +33,7 @@ const CLEANUP_VERSION: u8 = 1;
 const SQL_SERVER_CLEANUP_VERSION: u8 = 2;
 const COCKROACH_CLEANUP_VERSION: u8 = 3;
 const CLICKHOUSE_CLEANUP_VERSION: u8 = 4;
+const REDIS_CLEANUP_VERSION: u8 = 5;
 const MAX_CLEANUP_INTENTS: usize = 64;
 const MAX_CLEANUP_BYTES: u64 = 96 * 1024;
 
@@ -344,6 +347,7 @@ impl Store {
             Engine::ClickHouse => "clickhouse",
             // Unreachable: a DuckDB connection is never saved (`Profile::validate`) and has no password to keep.
             Engine::DuckDb => "duckdb",
+            Engine::Redis => "redis",
         };
         crate::fsutil::profile_key(&format!("dataflect-native-{backend}:{id}"), Some(&self.directory))
     }
@@ -362,7 +366,7 @@ impl Store {
             return Err(invalid_catalog().into());
         }
         let mut catalog: Catalog = serde_json::from_slice(&data).map_err(|_| invalid_catalog())?;
-        if !matches!(catalog.version, 1..=CLICKHOUSE_CATALOG_VERSION) || catalog.profiles.len() > MAX_PROFILES {
+        if !matches!(catalog.version, 1..=REDIS_CATALOG_VERSION) || catalog.profiles.len() > MAX_PROFILES {
             return Err(invalid_catalog().into());
         }
         let mut names = HashSet::new();
@@ -374,6 +378,7 @@ impl Store {
                 || (catalog.version < SQL_SERVER_CATALOG_VERSION && profile.endpoint.engine == Engine::SqlServer)
                 || (catalog.version < COCKROACH_CATALOG_VERSION && profile.endpoint.engine == Engine::Cockroach)
                 || (catalog.version < CLICKHOUSE_CATALOG_VERSION && profile.endpoint.engine == Engine::ClickHouse)
+                || (catalog.version < REDIS_CATALOG_VERSION && profile.endpoint.engine == Engine::Redis)
                 || (catalog.version < TLS_ROLLOVER_CATALOG_VERSION && profile.recovery_binding.is_some())
                 || (catalog.version < MYSQL_TIME_ZONE_CATALOG_VERSION && profile.endpoint.mysql_session_time_zone().is_some())
                 || !ids.insert(profile.id.as_str())
@@ -650,7 +655,9 @@ impl CatalogTransaction {
     }
 
     fn write_profiles(&self, profiles: Vec<Profile>) -> gpui::Result<()> {
-        let version = if profiles.iter().any(|profile| profile.endpoint.engine == Engine::ClickHouse) {
+        let version = if profiles.iter().any(|profile| profile.endpoint.engine == Engine::Redis) {
+            REDIS_CATALOG_VERSION
+        } else if profiles.iter().any(|profile| profile.endpoint.engine == Engine::ClickHouse) {
             CLICKHOUSE_CATALOG_VERSION
         } else if profiles.iter().any(|profile| profile.endpoint.engine == Engine::Cockroach) {
             COCKROACH_CATALOG_VERSION
@@ -727,7 +734,9 @@ impl CatalogTransaction {
 }
 
 fn cleanup_version(intents: &[CleanupIntent]) -> u8 {
-    if intents.iter().any(|intent| intent.engine == Engine::ClickHouse) {
+    if intents.iter().any(|intent| intent.engine == Engine::Redis) {
+        REDIS_CLEANUP_VERSION
+    } else if intents.iter().any(|intent| intent.engine == Engine::ClickHouse) {
         CLICKHOUSE_CLEANUP_VERSION
     } else if intents.iter().any(|intent| intent.engine == Engine::Cockroach) {
         COCKROACH_CLEANUP_VERSION
@@ -1170,12 +1179,48 @@ mod tests {
         store.save(&saved).unwrap();
         let path = directory.path().join(CATALOG_NAME);
         let mut document = serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
-        assert!(document["version"].as_u64().unwrap() <= u64::from(CLICKHOUSE_CATALOG_VERSION));
+        assert!(document["version"].as_u64().unwrap() <= u64::from(REDIS_CATALOG_VERSION));
         assert_eq!(store.load().unwrap(), [saved]);
         document["profiles"][0]["endpoint"] = serde_json::to_value(&endpoint).unwrap();
-        document["version"] = CLICKHOUSE_CATALOG_VERSION.into();
+        document["version"] = REDIS_CATALOG_VERSION.into();
         fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
         assert!(store.load().is_err());
+    }
+
+    /// A Redis profile raises the catalog and cleanup journal to versions older builds refuse as a whole, keeps its own
+    /// credential key, never authorizes a write, and a catalog that claims an older version with one is refused.
+    #[test]
+    fn redis_profiles_raise_the_catalog_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let path = directory.path().join(CATALOG_NAME);
+        let persisted = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        let endpoint = Endpoint::parse_for(Engine::Redis, "default@cache.example 0").unwrap();
+        assert_eq!(endpoint.port, 6379);
+        let redis = Profile::new("Redis fixture", endpoint, None, Environment::Production).unwrap();
+        let transaction = store.transaction().unwrap();
+        let intent = transaction.stage_save(&redis).unwrap();
+        let key = transaction.credential_key(&intent);
+        assert!(key.starts_with("dataflect-native-redis@"), "{key}");
+        let journal = serde_json::from_slice::<serde_json::Value>(&fs::read(directory.path().join(CLEANUP_NAME)).unwrap()).unwrap();
+        assert_eq!(journal["version"], REDIS_CLEANUP_VERSION);
+        transaction.save(&redis).unwrap();
+        transaction.finish_cleanup(&intent).unwrap();
+        drop(transaction);
+        let document = persisted();
+        assert_eq!(document["version"], REDIS_CATALOG_VERSION);
+        assert_eq!(document["profiles"][0]["endpoint"]["engine"], "redis");
+        assert_eq!(store.load().unwrap(), [redis.clone()]);
+        assert!(store.with_current_profile(&redis, || panic!("Redis cannot authorize writes")).is_err());
+        let mut previous_version = document.clone();
+        previous_version["version"] = CLICKHOUSE_CATALOG_VERSION.into();
+        fs::write(&path, serde_json::to_vec(&previous_version).unwrap()).unwrap();
+        assert!(store.load().is_err());
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        assert_eq!(store.load().unwrap(), [redis]);
+        // SSH routes and client certificates are not offered for Redis.
+        let direct = Endpoint::parse_for(Engine::Redis, "default@cache.example 0").unwrap();
+        assert!(direct.with_ssh_bastion(Some("edge")).is_none());
     }
 
     /// A profile keeps its jump hosts through the catalog, a profile without them saves no key for them, and a chain

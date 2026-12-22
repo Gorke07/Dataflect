@@ -819,6 +819,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             indexes_truncated: false,
             timescale: None,
             clickhouse: None,
+            redis: None,
         };
         if object.kind == "table" {
             for (position, part) in key.iter().enumerate() {

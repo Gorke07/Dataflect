@@ -79,8 +79,8 @@ impl DatabasePage {
             Engine::Mysql => self.check_mysql_edit_table(window, cx),
             Engine::SqlServer => self.check_sqlserver_edit_table(window, cx),
             Engine::Postgres => self.enable_postgres_row_edits(window, cx),
-            // Unreachable: `postgres_edit_allowed` refuses CockroachDB, ClickHouse and DuckDB, which have no row edits.
-            Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => {}
+            // Unreachable: `postgres_edit_allowed` refuses CockroachDB, ClickHouse, DuckDB and Redis, which have no row edits.
+            Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => {}
         }
     }
 
