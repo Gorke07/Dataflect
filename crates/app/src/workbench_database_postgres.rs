@@ -38,6 +38,8 @@ mod device_file;
 mod draft_cache;
 #[path = "workbench_database_postgres_driver.rs"]
 mod driver;
+#[path = "workbench_database_postgres_duckdb_file.rs"]
+mod duckdb_file;
 #[path = "workbench_database_postgres_edit.rs"]
 mod edit;
 #[path = "workbench_database_jobs_ui.rs"]
@@ -165,6 +167,12 @@ enum Engine {
     /// here (`validate_wire`).
     #[serde(rename = "clickhouse")]
     ClickHouse,
+    /// DuckDB, a local database file the companion opens read-only. It has a read-only workspace: browsing, structure,
+    /// queries, plans and exports; the companion does not read its foreign keys, so no relationships. It has no server:
+    /// no host, port, password, TLS, SSH or saved profile. Every other path is refused for it, in the companion and
+    /// here (`validate_wire`).
+    #[serde(rename = "duckdb")]
+    DuckDb,
 }
 
 impl Engine {
@@ -176,6 +184,8 @@ impl Engine {
             Self::SqlServer | Self::Cockroach => None,
             // ClickHouse has its own BACKUP and RESTORE, and the companion only reads it.
             Self::ClickHouse => None,
+            // A DuckDB connection is a file the companion only reads; copying the file is its backup.
+            Self::DuckDb => None,
         }
     }
 
@@ -190,9 +200,15 @@ impl Engine {
     }
 
     /// Whether the engine has foreign keys for the companion to read: the relationships diagram and following a
-    /// foreign key are offered only then. ClickHouse has none.
+    /// foreign key are offered only then. ClickHouse has none, and the companion does not read DuckDB's.
     fn has_relationships(self) -> bool {
-        !matches!(self, Self::ClickHouse)
+        !matches!(self, Self::ClickHouse | Self::DuckDb)
+    }
+
+    /// Whether the engine reads a local file rather than a server: DuckDB. Such a connection is never saved, and has
+    /// no address, password, TLS trust, SSH route or client certificate to ask for.
+    fn is_local_file(self) -> bool {
+        self == Self::DuckDb
     }
 
     fn label(self) -> &'static str {
@@ -202,6 +218,7 @@ impl Engine {
             Self::SqlServer => "SQL Server",
             Self::Cockroach => "CockroachDB",
             Self::ClickHouse => "ClickHouse",
+            Self::DuckDb => "DuckDB",
         }
     }
 
@@ -213,6 +230,8 @@ impl Engine {
             Self::Cockroach => 26257,
             // ClickHouse's HTTPS interface; the companion never speaks its plain HTTP or native ports.
             Self::ClickHouse => 8443,
+            // A DuckDB file has no port; its endpoint keeps 0, which no server engine accepts.
+            Self::DuckDb => 0,
         }
     }
 }
@@ -273,6 +292,8 @@ enum PasswordOrigin {
     Supplied,
     Entered,
     ConnectionForm,
+    /// A local DuckDB file: there is no password, TLS trust or SSH host key, so a failure never asks for one.
+    LocalFile,
 }
 
 struct ConnectionTarget {
@@ -346,6 +367,8 @@ enum Notice {
     InvalidCertificate,
     InvalidClientIdentity,
     DatabaseAccessDenied,
+    // The operating system refused the companion access to the chosen DuckDB file.
+    DuckDbFileAccessDenied,
     InvalidProfile,
     ProfilesUnavailable,
     SavedConnectionBusy,
@@ -462,10 +485,11 @@ impl PostgresPreview {
             .map(|relation| relation.schema.clone())
             .or_else(|| session.catalog.relations.first().map(|relation| relation.schema.clone()))
             .unwrap_or_else(|| match endpoint.engine {
-                // Unreachable for ClickHouse: `supports_schema_snapshot` refuses it above.
+                // Unreachable for ClickHouse and DuckDB: `supports_schema_snapshot` refuses them above.
                 Engine::Mysql | Engine::ClickHouse => endpoint.database.clone(),
                 Engine::SqlServer => "dbo".into(),
                 Engine::Postgres | Engine::Cockroach => "public".into(),
+                Engine::DuckDb => endpoint::DUCKDB_DEFAULT_SCHEMA.into(),
             });
         Some(cx.background_spawn(async move {
             let snapshot =
@@ -505,8 +529,8 @@ impl PostgresPreview {
             Engine::Postgres => database::SqlDialect::Postgres,
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
-            // Designs become DDL a workspace applies; CockroachDB and ClickHouse have no write path here.
-            Engine::Cockroach | Engine::ClickHouse => return None,
+            // Designs become DDL a workspace applies; CockroachDB, ClickHouse and DuckDB have no write path here.
+            Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => return None,
         };
         let schema = session
             .data
@@ -695,8 +719,10 @@ impl PostgresPreview {
         !self.running() && self.unsaved()
     }
 
+    /// Whether the connection could be saved and is not: a DuckDB file is never saved (as a SQLite file is not), so it
+    /// is never unsaved either.
     pub(super) fn unsaved(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.profile.is_none())
+        self.session.as_ref().is_some_and(|session| session.profile.is_none() && !session.endpoint.engine.is_local_file())
     }
 
     pub(super) fn connected(&self) -> bool {
@@ -709,7 +735,12 @@ impl PostgresPreview {
 
     pub(super) fn connection_label(&self) -> Option<&str> {
         let session = self.session.as_ref()?;
-        Some(session.profile.as_ref().map_or(&session.endpoint.database, |profile| &profile.name))
+        Some(session.profile.as_ref().map_or_else(|| session.endpoint.display_name(), |profile| &profile.name))
+    }
+
+    /// The file a DuckDB connection reads, shown beside its name as a SQLite file's is.
+    pub(super) fn connection_path(&self) -> Option<&str> {
+        self.session.as_ref()?.endpoint.path()
     }
 
     pub(super) fn reviewed_writes_available(&self) -> bool {
@@ -734,8 +765,8 @@ impl PostgresPreview {
     pub(super) fn write_access_label(&self) -> &'static str {
         if self.client_identity_active() {
             t("Read-only")
-        } else if self.session.as_ref().is_some_and(|session| matches!(session.endpoint.engine, Engine::Cockroach | Engine::ClickHouse)) {
-            // CockroachDB and ClickHouse connections only read: no policy or environment can enable writes.
+        } else if self.session.as_ref().is_some_and(|session| matches!(session.endpoint.engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb)) {
+            // CockroachDB, ClickHouse and DuckDB connections only read: no policy or environment can enable writes.
             t("Read-only")
         } else if self.editing_armed() {
             t("Staged edits enabled")
@@ -775,6 +806,10 @@ impl PostgresPreview {
 
     pub(super) fn connection_security(&self) -> Option<(&'static str, String)> {
         let session = self.session.as_ref()?;
+        // A DuckDB file is read on this computer: no network, TLS or route to describe.
+        if session.endpoint.engine.is_local_file() {
+            return Some((t("Local file"), t("Opened read-only").to_owned()));
+        }
         let trust = if session.ca.is_some() { t("TLS · Custom CA") } else { t("TLS · System trust") };
         let mut route = if session.endpoint.client_identity_required() {
             t("Direct connection with client certificate").to_owned()
@@ -953,7 +988,7 @@ impl DatabasePage {
     }
 
     fn prompt_database_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach, Engine::ClickHouse];
+        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach, Engine::ClickHouse, Engine::DuckDb];
         let mut items: Vec<_> = engines.iter().map(|engine| pick_item(engine.label(), None)).collect();
         let recovery = (!self.postgres.connected()).then_some(items.len());
         if recovery.is_some() {
@@ -1140,7 +1175,10 @@ impl DatabasePage {
             return;
         }
         let ad_hoc_sql_server = matches!(origin, PasswordOrigin::Entered) && endpoint.engine == Engine::SqlServer && profile.is_none() && job.is_none();
-        let retry = (!endpoint.client_identity_required() && (profile.is_some() || ad_hoc_sql_server)).then(|| (endpoint.clone(), ca.clone(), profile.clone()));
+        // A local file has no password or TLS trust to ask for again, whatever the failure.
+        let local_file = matches!(origin, PasswordOrigin::LocalFile) || endpoint.engine.is_local_file();
+        let retry = (!local_file && !endpoint.client_identity_required() && (profile.is_some() || ad_hoc_sql_server))
+            .then(|| (endpoint.clone(), ca.clone(), profile.clone()));
         // The same connection once more, after the user trusts an unknown SSH host key.
         let host_key_retry = (endpoint.clone(), ca.clone(), profile.clone(), password.clone());
         let (id, token) = self.postgres.start_work(WorkKind::Connecting);
@@ -1201,7 +1239,7 @@ impl DatabasePage {
                         }
                     }
                     Err(notice) => {
-                        if page.postgres.offers_host_key(&notice) {
+                        if !local_file && page.postgres.offers_host_key(&notice) {
                             let (endpoint, ca, profile, password) = host_key_retry;
                             let target = ConnectionTarget { endpoint, ca, profile, lease: None };
                             page.prompt_host_key(notice, ssh_host_keys::Retry::Connect { target, password, origin, job }, window, cx);
@@ -1231,6 +1269,8 @@ impl DatabasePage {
                             }
                         }
                         page.postgres.notice = Some(match notice {
+                            // Refused while opening, before any statement ran: the file itself is out of reach.
+                            Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::DuckDbRefused)) if local_file => Notice::DuckDbFileAccessDenied,
                             Notice::Failed(driver::ProbeError::ReadIssue(driver::ReadIssue::PermissionDenied)) => Notice::DatabaseAccessDenied,
                             notice => notice,
                         });
@@ -1446,6 +1486,9 @@ fn completion_matcher(endpoint: &Endpoint, tables: &[PostgresCompletionRelation]
         // ClickHouse resolves unqualified names in the profile's database, as MySQL does, and quotes names with
         // backticks; MySQL's completion is the closest.
         Engine::ClickHouse => PostgresCompletion::for_mysql(&endpoint.database, tables),
+        // DuckDB's SQL and quoting follow PostgreSQL's, and the companion marks the relations of `main`, where DuckDB
+        // resolves unqualified names, as `unqualified_visible`.
+        Engine::DuckDb => PostgresCompletion::new(tables, false),
     }
 }
 
@@ -1454,7 +1497,8 @@ mod pem;
 use pem::{read_ca, read_pem_file};
 
 /// The saved-query scope of a connection without a saved profile: its address (or its parts when the address does
-/// not say it all), trusted CA, SSH route with its jump hosts, client identity and MySQL session time zone.
+/// not say it all), DuckDB file, trusted CA, SSH route with its jump hosts, client identity and MySQL session time
+/// zone.
 fn endpoint_scope_key(endpoint: &Endpoint, ca: Option<&str>) -> String {
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     digest.update(endpoint.engine.label().as_bytes());
@@ -1469,6 +1513,11 @@ fn endpoint_scope_key(endpoint: &Endpoint, ca: Option<&str>) -> String {
             digest.update(b"\0");
         }
         digest.update(&endpoint.port.to_be_bytes());
+    }
+    // Only a DuckDB endpoint has a file, which is what tells two of them apart; a path holds no NUL.
+    if let Some(path) = endpoint.path() {
+        digest.update(b"\0duckdb-file\0");
+        digest.update(path.as_bytes());
     }
     digest.update(b"\0");
     digest.update(ca.unwrap_or_default().as_bytes());

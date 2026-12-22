@@ -60,6 +60,10 @@ impl Request<'_> {
         if self.source.engine == "clickhouse" {
             return self.validate_clickhouse_wire();
         }
+        // DuckDB has its own fixed surface: reads of a local file only (`driver_duckdb.rs`).
+        if self.source.engine == "duckdb" {
+            return self.validate_duckdb_wire();
+        }
         if self.source.engine != "sqlserver" {
             return Ok(());
         }

@@ -1232,12 +1232,15 @@ impl Render for DatabasePage {
         let connection_context = if let Some(label) = self.postgres.connection_label() {
             let access = self.postgres.write_access_label();
             let details = self.postgres.engine_label().map_or_else(|| access.to_owned(), |engine| format!("{engine} · {access}"));
+            // A DuckDB file is local, as a SQLite file is: it shows its path and no server environment.
+            let path = self.postgres.connection_path().map(str::to_owned);
+            let environment = if path.is_some() { (t("Local").to_owned(), p.text_muted) } else { self.postgres.environment_indicator(&p) };
             Some(ConnectionContext {
                 id: "database-connection-context",
                 label: label.to_owned(),
                 details,
-                environment: self.postgres.environment_indicator(&p),
-                path: None,
+                environment,
+                path,
                 security: self.postgres.connection_security(),
             })
         } else {

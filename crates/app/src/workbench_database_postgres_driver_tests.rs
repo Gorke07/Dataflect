@@ -239,6 +239,10 @@ fn accepts_only_closed_native_read_failure_codes_and_envelopes() {
         ("transaction_retry", ProbeError::ReadIssue(ReadIssue::TransactionRetry)),
         ("not_clickhouse", ProbeError::ReadIssue(ReadIssue::NotClickHouse)),
         ("unsupported_clickhouse_version", ProbeError::ReadIssue(ReadIssue::UnsupportedClickHouseVersion)),
+        ("not_duckdb", ProbeError::ReadIssue(ReadIssue::NotDuckDb)),
+        ("unsupported_duckdb_storage", ProbeError::ReadIssue(ReadIssue::UnsupportedDuckDbStorage)),
+        ("duckdb_file_locked", ProbeError::ReadIssue(ReadIssue::DuckDbFileLocked)),
+        ("file_unavailable", ProbeError::ReadIssue(ReadIssue::FileUnavailable)),
     ] {
         let receipt = format!(r#"{{"native_read_issue":{{"code":"{code}"}}}}"#);
         assert_eq!(parse(receipt.as_bytes()), Err(expected));

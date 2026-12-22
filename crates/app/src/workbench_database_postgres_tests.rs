@@ -9,6 +9,9 @@ mod cockroach;
 #[path = "workbench_database_postgres_clickhouse_tests.rs"]
 mod clickhouse;
 
+#[path = "workbench_database_postgres_duckdb_tests.rs"]
+mod duckdb;
+
 #[test]
 fn postgres_connection_test_parses_hosts_without_accepting_dsn_options() {
     let endpoint = Endpoint::parse("me@example.org@db.example.com inventory").unwrap();

@@ -169,6 +169,16 @@ mod tests {
         assert!([Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach].into_iter().all(Engine::has_relationships));
     }
 
+    /// The companion does not read DuckDB's foreign keys: the app never asks for them, before the companion starts.
+    #[test]
+    fn duckdb_has_no_relationships_to_ask_for() {
+        let endpoint = Endpoint::duckdb(std::path::Path::new("/data/shop.duckdb")).unwrap();
+        let relation = RemoteRelation { schema: "main".into(), name: "orders".into(), kind: "table".into() };
+        let refused = relationships(endpoint, String::new(), None, &relation, &QueryCancellation::default());
+        assert_eq!(refused.err(), Some(ProbeError::Rejected));
+        assert!(!Engine::DuckDb.has_relationships());
+    }
+
     #[test]
     fn er_receipt_preserves_exact_composite_edges_and_reports_limits() {
         let focal = RemoteRelation { schema: "S".into(), name: "focal".into(), kind: "table".into() };

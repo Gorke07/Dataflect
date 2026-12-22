@@ -30,7 +30,7 @@ impl RecoveryTools {
             // A combined MySQL-family session does not identify its flavor
             // locally. The backup operation checks the exact vendor again.
             Engine::Mysql => self.mysql || self.mariadb,
-            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => false,
+            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => false,
         }
     }
 }

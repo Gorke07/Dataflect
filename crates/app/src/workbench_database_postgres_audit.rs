@@ -514,6 +514,7 @@ fn fingerprint(endpoint: &Endpoint) -> String {
         Engine::SqlServer => "sqlserver",
         Engine::Cockroach => "cockroach",
         Engine::ClickHouse => "clickhouse",
+        Engine::DuckDb => "duckdb",
     };
     let mut digest = Context::new(&SHA256);
     digest.update(b"codeyard-database-audit-endpoint-v1");
@@ -524,6 +525,10 @@ fn fingerprint(endpoint: &Endpoint) -> String {
     let mut parts = vec![engine, &host, &endpoint.database, &endpoint.user, endpoint.ssh_bastion().unwrap_or_default()];
     if !jumps.is_empty() {
         parts.push(&jumps);
+    }
+    // A DuckDB file is named by its path alone; only it adds this part, so server fingerprints keep their bytes.
+    if let Some(path) = endpoint.path() {
+        parts.push(path);
     }
     for part in parts {
         digest.update(&(part.len() as u64).to_be_bytes());

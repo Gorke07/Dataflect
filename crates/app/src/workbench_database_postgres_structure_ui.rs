@@ -49,9 +49,7 @@ pub(super) fn render(
     let scroll = navigation.scroll.clone();
     let definition = snapshot.definition.as_ref().filter(|value| !value.text.is_empty());
     let kind = snapshot.relation.kind.as_str();
-    // ClickHouse keeps its CHECK constraints only in a table's CREATE statement, which the companion does not read: an
-    // empty list there would claim there are none.
-    let has_constraint_section = matches!(kind, "table" | "foreign table") && engine != Engine::ClickHouse;
+    let has_constraint_section = has_constraint_section(engine, kind);
     let has_index_section = matches!(kind, "table" | "materialized view");
     let definition_unavailable = matches!(kind, "view" | "materialized view") && definition.is_none();
     div()
@@ -140,9 +138,16 @@ pub(super) fn render(
         )
 }
 
+/// Whether the structure view lists a relation's constraints. ClickHouse keeps its CHECK constraints only in a table's
+/// CREATE statement, which the companion does not read: an empty list there would claim there are none. DuckDB reports
+/// its constraints, so its tables show them like PostgreSQL's.
+fn has_constraint_section(engine: Engine, kind: &str) -> bool {
+    matches!(kind, "table" | "foreign table") && engine != Engine::ClickHouse
+}
+
 pub(in super::super) fn column_identity_label(engine: Engine) -> &'static str {
     match engine {
-        Engine::Postgres | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => t("Identity"),
+        Engine::Postgres | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => t("Identity"),
         Engine::Mysql => "AUTO_INCREMENT",
     }
 }
@@ -572,5 +577,18 @@ pub(in super::super) fn sql_character(character: char) -> char {
         '�'
     } else {
         character
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constraints_are_listed_where_the_engine_reports_them() {
+        assert!(has_constraint_section(Engine::DuckDb, "table"));
+        assert!(has_constraint_section(Engine::Postgres, "table"));
+        assert!(!has_constraint_section(Engine::DuckDb, "view"));
+        assert!(!has_constraint_section(Engine::ClickHouse, "table"));
     }
 }

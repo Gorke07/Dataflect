@@ -203,6 +203,8 @@ mod tests {
             "postgres://a,b/db",
             "postgres://user:%zz@host/db",
             "postgres://[::1/db",
+            // A DuckDB file has no server URL: a pasted one must never turn the server form into a DuckDB form.
+            "duckdb:///data/shop.duckdb",
         ] {
             assert_eq!(parse(text), None, "{text}");
         }

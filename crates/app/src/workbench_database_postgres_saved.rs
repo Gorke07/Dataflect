@@ -97,7 +97,8 @@ impl DatabasePage {
             self.postgres
                 .connection_label()
                 .filter(|_| active.is_none_or(|profile| !rows.iter().any(|row| row.profile.id() == profile.id())))
-                .map(|label| ("server", label.to_owned()))
+                // A DuckDB file is shown as a local database, as a SQLite file is.
+                .map(|label| (if self.postgres.connection_path().is_some() { "database" } else { "server" }, label.to_owned()))
         });
         let enabled = self.can_open_sidebar_connection(cx);
         div()
@@ -289,12 +290,14 @@ impl DatabasePage {
         let new_sqlserver = new_postgres + 2;
         let new_cockroach = new_postgres + 3;
         let new_clickhouse = new_postgres + 4;
+        let new_duckdb = new_postgres + 5;
         items.extend([
             pick_item(t("New PostgreSQL connection…"), None),
             pick_item(t("New MySQL / MariaDB connection…"), None),
             pick_item(t("New SQL Server connection…"), Some(t("Read-only").into())),
             pick_item(t("New CockroachDB connection…"), Some(t("Read-only").into())),
             pick_item(t("New ClickHouse connection…"), Some(t("Read-only").into())),
+            pick_item(t("Open DuckDB file…"), Some(t("Read-only").into())),
         ]);
         let saved_actions = (!profiles.is_empty()).then_some((items.len(), items.len() + 1));
         if !profiles.is_empty() {
@@ -336,7 +339,7 @@ impl DatabasePage {
         let engine = self.postgres.session.as_ref().map_or(Engine::default(), |session| session.endpoint.engine);
         if server_backup.is_some() {
             let label = tf("Back up {} database…", &[&engine.label()]);
-            items.push(pick_item(&label, self.postgres.session.as_ref().map(|session| display_text(&session.endpoint.database))));
+            items.push(pick_item(&label, self.postgres.session.as_ref().map(|session| display_text(session.endpoint.display_name()))));
         }
         let server_restore = self.can_restore_server().then_some(items.len());
         if server_restore.is_some() {
@@ -358,6 +361,7 @@ impl DatabasePage {
                 Pick::Item { index, .. } if index == new_sqlserver => page.open_database_connection_form(Engine::SqlServer, window, cx),
                 Pick::Item { index, .. } if index == new_cockroach => page.open_database_connection_form(Engine::Cockroach, window, cx),
                 Pick::Item { index, .. } if index == new_clickhouse => page.open_database_connection_form(Engine::ClickHouse, window, cx),
+                Pick::Item { index, .. } if index == new_duckdb => page.open_duckdb_file(window, cx),
                 Pick::Item { index, .. } if index == import => page.import_postgres_template(store.clone(), window, cx),
                 Pick::Item { index, .. } if index == audit => page.open_database_audit(window, cx),
                 Pick::Item { index, .. } if Some(index) == activity => page.open_session_activity(window, cx),

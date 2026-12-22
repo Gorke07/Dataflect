@@ -49,6 +49,8 @@ pub(super) fn scope(endpoint: &Endpoint, table: &RemoteRelation) -> String {
         Engine::SqlServer => ("sqlserver", endpoint.database.as_str()),
         Engine::Cockroach => ("cockroach", endpoint.database.as_str()),
         Engine::ClickHouse => ("clickhouse", endpoint.database.as_str()),
+        // Unreachable: DuckDB has no data comparison. Its file names the scope, not a database.
+        Engine::DuckDb => ("duckdb", endpoint.path().unwrap_or_default()),
     };
     // Jump hosts add one part only when there are any, so routes without them keep their scopes. The parts are
     // length-prefixed, so the extra part cannot make one scope read as another; an alias holds no comma.

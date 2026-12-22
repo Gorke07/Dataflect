@@ -157,6 +157,11 @@ impl Profile {
         if !self.endpoint.validated() || !self.endpoint.address().chars().all(visible) || self.id.len() != 32 || !self.id.bytes().all(lower_hex) {
             return Err(invalid_catalog().into());
         }
+        // A DuckDB file is opened, never saved, as a SQLite file is: no catalog version names the engine, so a catalog
+        // that holds one is refused as a whole.
+        if self.endpoint.engine.is_local_file() {
+            return Err(invalid_catalog().into());
+        }
         if self.ca.as_deref().is_some_and(|ca| !certificate_bundle(ca)) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Choose a PEM file containing only public certificates, up to 32 KiB.").into());
         }
@@ -337,6 +342,8 @@ impl Store {
             Engine::SqlServer => "sqlserver",
             Engine::Cockroach => "cockroach",
             Engine::ClickHouse => "clickhouse",
+            // Unreachable: a DuckDB connection is never saved (`Profile::validate`) and has no password to keep.
+            Engine::DuckDb => "duckdb",
         };
         crate::fsutil::profile_key(&format!("dataflect-native-{backend}:{id}"), Some(&self.directory))
     }
@@ -1149,6 +1156,26 @@ mod tests {
         // SSH routes and client certificates are not offered for ClickHouse.
         let direct = Endpoint::parse_for(Engine::ClickHouse, "reader@ch.example default").unwrap();
         assert!(direct.with_ssh_bastion(Some("edge")).is_none());
+    }
+
+    /// A DuckDB file is opened, never saved: no profile can hold one, the catalog version stays as it was, and a
+    /// catalog that names one anyway is refused as a whole.
+    #[test]
+    fn duckdb_files_are_never_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let endpoint = Endpoint::duckdb(Path::new("/data/shop.duckdb")).unwrap();
+        assert!(Profile::new("DuckDB fixture", endpoint.clone(), None, Environment::Development).is_err());
+        let saved = profile("Server", None);
+        store.save(&saved).unwrap();
+        let path = directory.path().join(CATALOG_NAME);
+        let mut document = serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        assert!(document["version"].as_u64().unwrap() <= u64::from(CLICKHOUSE_CATALOG_VERSION));
+        assert_eq!(store.load().unwrap(), [saved]);
+        document["profiles"][0]["endpoint"] = serde_json::to_value(&endpoint).unwrap();
+        document["version"] = CLICKHOUSE_CATALOG_VERSION.into();
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        assert!(store.load().is_err());
     }
 
     /// A profile keeps its jump hosts through the catalog, a profile without them saves no key for them, and a chain

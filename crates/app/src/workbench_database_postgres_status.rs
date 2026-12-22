@@ -12,6 +12,7 @@ impl Notice {
             Self::InvalidCertificate => t("Choose a PEM certificate file no larger than 32 KiB."),
             Self::InvalidClientIdentity => t("Choose a PEM client certificate and an unencrypted PEM private key."),
             Self::DatabaseAccessDenied => t("The database account does not have permission to open this database."),
+            Self::DuckDbFileAccessDenied => t("Dataflect is not allowed to read this DuckDB file. Check its permissions, or choose another file."),
             Self::InvalidProfile => t("Enter a valid connection name."),
             Self::ProfilesUnavailable => t("Saved database connections could not be read."),
             Self::SavedConnectionBusy => t("Saved database connections are busy. Try again in a moment."),
@@ -62,7 +63,7 @@ impl Notice {
             Self::RecoveryStatus { message, .. } => message,
             Self::RecoveryCertificateRequired(Engine::Postgres) => t("Add a CA certificate to use PostgreSQL backup and restore on Windows."),
             Self::RecoveryCertificateRequired(Engine::Mysql) => t("Add a CA certificate to use MySQL or MariaDB backup and restore."),
-            Self::RecoveryCertificateRequired(Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse) => t("Read-only"),
+            Self::RecoveryCertificateRequired(Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb) => t("Read-only"),
             Self::Imported(message) | Self::ImportIssue(message) | Self::RowsCopied(message) => message,
             Self::Failed(error) => match error {
                 driver::ProbeError::Unavailable => t("The database driver is missing from this Dataflect build."),

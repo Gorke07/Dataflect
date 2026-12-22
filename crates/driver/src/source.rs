@@ -124,6 +124,17 @@ impl Source {
         self.engine == "cockroach"
     }
 
+    /// The file of a file-based connection (DuckDB), as sent. A server connection with a path is refused by
+    /// [`Source::direct_tls`].
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// Whether the request names a MySQL session time zone at all, even an invalid one.
+    pub fn has_session_time_zone(&self) -> bool {
+        self.mysql_session_time_zone.is_some()
+    }
+
     /// Whether the settings name a single server (`connectWithOptions`).
     pub fn complete(&self) -> bool {
         !self.host.is_empty() && self.port != 0 && !self.user.is_empty() && !self.database.is_empty()

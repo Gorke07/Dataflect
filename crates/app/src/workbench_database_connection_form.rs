@@ -284,6 +284,11 @@ impl DatabasePage {
     }
 
     pub(super) fn open_database_connection_form(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {
+        // A DuckDB file has no server to describe: choosing it opens the file picker instead of the form.
+        if engine.is_local_file() {
+            self.open_duckdb_file(window, cx);
+            return;
+        }
         self.dismiss_postgres_picker(window, cx);
         if !self.can_open_database_connection_form(cx) {
             return;

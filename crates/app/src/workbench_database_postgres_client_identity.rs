@@ -80,6 +80,7 @@ impl PartialEq for Endpoint {
             && self.ssh_jumps == other.ssh_jumps
             && self.client_identity_digest == other.client_identity_digest
             && self.mysql_session_time_zone() == other.mysql_session_time_zone()
+            && self.path == other.path
     }
 }
 

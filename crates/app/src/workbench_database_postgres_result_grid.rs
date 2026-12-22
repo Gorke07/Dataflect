@@ -401,8 +401,8 @@ impl DatabasePage {
             Engine::Postgres | Engine::Cockroach => database::SqlDialect::Postgres,
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
-            // Unreachable: `postgres_foreign_key_source` refuses ClickHouse, which has no foreign keys.
-            Engine::ClickHouse => return,
+            // Unreachable: `postgres_foreign_key_source` refuses ClickHouse and DuckDB, which have no relationships here.
+            Engine::ClickHouse | Engine::DuckDb => return,
         };
         let (id, token) = self.postgres.start_work(WorkKind::ReadingStructure);
         let task = cx.background_spawn(async move {
@@ -509,7 +509,10 @@ impl DatabasePage {
             // ClickHouse reads MySQL's literals: doubled or backslash-escaped quotes, X'..' bytes, backtick names.
             Engine::Mysql | Engine::ClickHouse => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
+            // DuckDB reads PostgreSQL's names and text; SQL INSERT statements are not offered for it (`sql_insert`).
+            Engine::DuckDb => database::SqlDialect::Postgres,
         };
+        let sql_insert = session.endpoint.engine != Engine::DuckDb;
         let (preview, widths, navigation, relation) = if session.sql_active() {
             let result = session.sql.result.as_ref().filter(|_| session.sql.has_query_result())?.active();
             (&result.preview, &result.widths, &session.sql.grid, None)
@@ -520,7 +523,7 @@ impl DatabasePage {
             return None;
         };
         let rows = copy_rows::chosen_rows(navigation.row_selection.rows(), navigation.cursor, preview.rows.len());
-        Some(copy_rows::Scope { preview, exact: None, columns: widths.visible(&preview.columns), rows, dialect, relation })
+        Some(copy_rows::Scope { preview, exact: None, columns: widths.visible(&preview.columns), rows, dialect, relation, sql_insert })
     }
 
     fn scroll_postgres_grid(&mut self, grid_key: GridKey, key: &str, extend: bool, cx: &mut Context<Self>) -> bool {

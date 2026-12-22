@@ -226,7 +226,7 @@ impl DatabasePage {
 mod tests;
 
 /// Whether the companion exports views and materialized views (and ClickHouse dictionaries) as well as tables:
-/// PostgreSQL, MySQL, CockroachDB and ClickHouse do; SQL Server exports tables only.
+/// PostgreSQL, MySQL, CockroachDB, ClickHouse and DuckDB (tables and views) do; SQL Server exports tables only.
 pub(super) fn exports_every_relation(engine: Engine) -> bool {
-    engine.supports_full_workspace() || matches!(engine, Engine::Cockroach | Engine::ClickHouse)
+    engine.supports_full_workspace() || matches!(engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb)
 }

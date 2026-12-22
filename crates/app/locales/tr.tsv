@@ -6243,3 +6243,12 @@ Partition key	Bölümleme anahtarı
 Sampling key	Örnekleme anahtarı
 Compression codec	Sıkıştırma kodeki
 ClickHouse orders and indexes rows by the primary key but does not keep its values unique.	ClickHouse satırları birincil anahtara göre sıralar ve dizinler, ancak değerlerinin benzersiz kalmasını sağlamaz.
+Open DuckDB file…	DuckDB dosyası aç…
+Local file	Yerel dosya
+Opened read-only	Salt okunur olarak açıldı
+Dataflect is not allowed to read this DuckDB file. Check its permissions, or choose another file.	Dataflect'in bu DuckDB dosyasını okumasına izin verilmiyor. Dosyanın izinlerini denetleyin veya başka bir dosya seçin.
+The file is not a DuckDB database, or it is damaged.	Dosya bir DuckDB veritabanı değil veya hasarlı.
+This DuckDB file was written in a storage format this version cannot read, or it is encrypted. Open it with a matching DuckDB release and export it, or choose another file.	Bu DuckDB dosyası, bu sürümün okuyamadığı bir depolama biçiminde yazılmış veya şifrelenmiş. Dosyayı uyumlu bir DuckDB sürümüyle açıp dışa aktarın veya başka bir dosya seçin.
+Another program has this DuckDB file open for writing. Close it there and try again.	Bu DuckDB dosyası başka bir programda yazmak için açık. Dosyayı orada kapatıp yeniden deneyin.
+DuckDB refused this. The file is opened read-only, without access to other files, URLs or extensions.	DuckDB bunu reddetti. Dosya salt okunur olarak, başka dosyalara, URL'lere ve eklentilere erişim olmadan açılır.
+The DuckDB file cannot be opened. Choose an existing regular file, not a link or a folder.	DuckDB dosyası açılamıyor. Sembolik bağ veya klasör değil, var olan normal bir dosya seçin.

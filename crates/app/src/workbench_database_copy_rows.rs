@@ -55,9 +55,17 @@ pub(super) struct Scope<'a> {
     pub(super) rows: Vec<usize>,
     pub(super) dialect: SqlDialect,
     pub(super) relation: Option<(Option<String>, String)>,
+    /// Whether `dialect` writes literals the source reads back exactly, so SQL INSERT statements are offered. DuckDB
+    /// reads PostgreSQL's text, but not its `'\x..'::bytea` bytes, so its grids do not offer them.
+    pub(super) sql_insert: bool,
 }
 
 impl Scope<'_> {
+    /// The formats this scope offers, in menu order.
+    pub(super) fn formats(&self) -> Vec<Format> {
+        Format::ALL.into_iter().filter(|format| self.sql_insert || *format != Format::SqlInsert).collect()
+    }
+
     pub(super) fn copy(&self, format: Format) -> Result<Copied, Incomplete> {
         let rows = Rows { preview: self.preview, exact: self.exact, columns: &self.columns, rows: &self.rows };
         let relation = self.relation.as_ref().map(|(schema, name)| (schema.as_deref(), name.as_str()));

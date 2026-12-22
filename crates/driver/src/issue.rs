@@ -26,6 +26,15 @@ pub enum Issue {
     NotClickHouse,
     /// A ClickHouse server outside the release line the driver was verified against (25.8 LTS).
     UnsupportedClickHouseVersion,
+    /// The file of a DuckDB connection is missing, not a regular file, a symbolic link or reached through one, or
+    /// its path is not the absolute, canonical path the app sends.
+    FileUnavailable,
+    /// The file is not a DuckDB database (another kind of file, or a damaged one).
+    NotDuckDb,
+    /// A DuckDB file in a storage version the bundled DuckDB cannot read, or an encrypted one.
+    UnsupportedDuckDbStorage,
+    /// Another process holds the DuckDB file open for writing, so a read-only open cannot take its shared lock.
+    DuckDbFileLocked,
     /// An SSH bastion failure, which the Go driver replies with as `ssh_issue` and its text instead of a read issue.
     Ssh(crate::ssh::SshIssue),
 }
@@ -46,6 +55,10 @@ impl Issue {
             Self::TransactionRetry => "transaction_retry",
             Self::NotClickHouse => "not_clickhouse",
             Self::UnsupportedClickHouseVersion => "unsupported_clickhouse_version",
+            Self::FileUnavailable => "file_unavailable",
+            Self::NotDuckDb => "not_duckdb",
+            Self::UnsupportedDuckDbStorage => "unsupported_duckdb_storage",
+            Self::DuckDbFileLocked => "duckdb_file_locked",
             Self::Ssh(crate::ssh::SshIssue::TlsRequired) => "tls_failed",
             Self::Ssh(_) => "connection_failed",
         }

@@ -1,4 +1,6 @@
-//! Server connection addressing and validation.
+//! Server connection addressing and validation, and the local file a DuckDB connection reads.
+
+use std::path::Path;
 
 use super::{Engine, client_identity};
 use client_identity::{deserialize_ssh_bastion, deserialize_ssh_jumps, valid_endpoint_host, valid_ssh_bastion, valid_ssh_jumps};
@@ -22,8 +24,24 @@ pub(super) struct Endpoint {
     pub(super) client_identity_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_mysql_session_time_zone")]
     pub(super) mysql_session_time_zone: Option<String>,
+    /// The absolute, canonical path of the file a DuckDB connection reads (DuckDB only). Left out of every other
+    /// engine's bytes, so their saved endpoints and requests are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) path: Option<String>,
     #[serde(skip)]
     pub(super) client_identity: Option<client_identity::Identity>,
+}
+
+/// The longest DuckDB file path the companion accepts, in bytes: the common `PATH_MAX`.
+pub(super) const MAX_DUCKDB_PATH_BYTES: usize = 4096;
+
+/// The schema DuckDB resolves unqualified names in, and the one it creates in every file.
+pub(super) const DUCKDB_DEFAULT_SCHEMA: &str = "main";
+
+/// Whether `path` can name a DuckDB file for the companion: absolute, valid UTF-8 (it travels in JSON), without NUL
+/// and no longer than [`MAX_DUCKDB_PATH_BYTES`]. Whether it is a regular file is checked where it is chosen.
+pub(super) fn valid_duckdb_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= MAX_DUCKDB_PATH_BYTES && !path.contains('\0') && Path::new(path).is_absolute()
 }
 
 impl Endpoint {
@@ -33,6 +51,10 @@ impl Endpoint {
     }
 
     pub(super) fn parse_for(engine: Engine, address: &str) -> Option<Self> {
+        // A DuckDB endpoint is a file, never a `user@host database` address: only `Endpoint::duckdb` builds one.
+        if engine.is_local_file() {
+            return None;
+        }
         let mut parts = address.split_whitespace();
         let (user, server) = parts.next()?.rsplit_once('@')?;
         let database = parts.next()?;
@@ -68,9 +90,42 @@ impl Endpoint {
             ssh_jumps: Vec::new(),
             client_identity_digest: None,
             mysql_session_time_zone: None,
+            path: None,
             client_identity: None,
         };
         endpoint.validated().then_some(endpoint)
+    }
+
+    /// A read-only connection to the DuckDB file at `path`, which the caller has already canonicalized and found to be
+    /// a regular file. DuckDB has no server: no host, port, user or password, and so no SSH route, TLS or client
+    /// certificate either. `database` holds the schema DuckDB resolves unqualified names in.
+    pub(super) fn duckdb(path: &Path) -> Option<Self> {
+        let path = path.to_str()?;
+        let endpoint = Self {
+            engine: Engine::DuckDb,
+            user: String::new(),
+            host: String::new(),
+            port: 0,
+            database: DUCKDB_DEFAULT_SCHEMA.into(),
+            ssh_bastion: None,
+            ssh_jumps: Vec::new(),
+            client_identity_digest: None,
+            mysql_session_time_zone: None,
+            path: Some(path.into()),
+            client_identity: None,
+        };
+        endpoint.validated().then_some(endpoint)
+    }
+
+    /// The DuckDB file this connection reads; `None` for every server engine.
+    pub(super) fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// The short name a connection without a saved profile goes by: the file name of a DuckDB file, else the
+    /// database.
+    pub(super) fn display_name(&self) -> &str {
+        self.path().and_then(|path| Path::new(path).file_name()).and_then(|name| name.to_str()).unwrap_or(&self.database)
     }
 
     /// The route through `alias`, keeping any jump hosts before it; without a bastion the connection is direct and
@@ -116,12 +171,32 @@ impl Endpoint {
     }
 
     pub(super) fn address(&self) -> String {
+        // A DuckDB file has no server address; its path says where the connection reads.
+        if let Some(path) = self.path() {
+            return path.to_owned();
+        }
         let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
         format!("{}@{}:{} {}", self.user, host, self.port, self.database)
     }
 
     pub(super) fn validated(&self) -> bool {
         if self.mysql_session_time_zone().is_some_and(|time_zone| self.engine != Engine::Mysql || !valid_mysql_session_time_zone(time_zone)) {
+            return false;
+        }
+        // A DuckDB connection is its file and nothing else; every server engine has an address and no file.
+        if self.engine == Engine::DuckDb {
+            return self.path().is_some_and(valid_duckdb_path)
+                && self.host.is_empty()
+                && self.user.is_empty()
+                && self.port == 0
+                && self.database == DUCKDB_DEFAULT_SCHEMA
+                && self.ssh_bastion().is_none()
+                && self.ssh_jumps.is_empty()
+                && self.client_identity_digest.is_none()
+                && !self.client_identity_required()
+                && self.mysql_session_time_zone().is_none();
+        }
+        if self.path.is_some() {
             return false;
         }
         // SQL Server, CockroachDB and ClickHouse connect straight to the server with a password: neither SSH routes nor
@@ -226,5 +301,66 @@ mod tests {
             let other = Endpoint::parse_for(engine, "reader@db.example fixture").unwrap();
             assert!(other.with_mysql_session_time_zone(Some("+05:45")).is_none());
         }
+    }
+
+    /// A DuckDB endpoint is its canonical file and nothing else: it round-trips with its path, refuses every server
+    /// option, and adding the field leaves every server engine's saved bytes as they were.
+    #[test]
+    fn duckdb_endpoint_is_a_local_file_without_server_options() {
+        let endpoint = Endpoint::duckdb(Path::new("/data/shop.duckdb")).unwrap();
+        assert_eq!(endpoint.engine, Engine::DuckDb);
+        assert_eq!(endpoint.path(), Some("/data/shop.duckdb"));
+        assert_eq!((endpoint.host.as_str(), endpoint.user.as_str(), endpoint.port), ("", "", 0));
+        assert_eq!(endpoint.database, DUCKDB_DEFAULT_SCHEMA);
+        assert_eq!(endpoint.display_name(), "shop.duckdb");
+        // No server address ever names a DuckDB endpoint.
+        assert!(Endpoint::parse_for(Engine::DuckDb, "reader@db.example main").is_none());
+        assert_eq!(endpoint.address(), "/data/shop.duckdb");
+        let encoded = serde_json::to_value(&endpoint).unwrap();
+        assert_eq!(encoded, json!({"engine":"duckdb","user":"","host":"","port":0,"database":"main","path":"/data/shop.duckdb"}));
+        assert_eq!(serde_json::from_value::<Endpoint>(encoded).unwrap(), endpoint);
+        // Two files are two connections.
+        assert_ne!(Endpoint::duckdb(Path::new("/data/other.duckdb")).unwrap(), endpoint);
+
+        // No SSH route, client certificate or session time zone.
+        assert!(endpoint.clone().with_ssh_bastion(Some("edge")).is_none());
+        assert!(endpoint.clone().with_ssh_jumps(&["jump".into()]).is_none());
+        assert!(endpoint.clone().with_mysql_session_time_zone(Some("+00:00")).is_none());
+        let pem = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n";
+        let identity = client_identity::Identity::new(pem.into(), "-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\n".into()).unwrap();
+        assert!(endpoint.clone().with_client_identity(identity).is_none());
+        for mutate in [
+            |endpoint: &mut Endpoint| endpoint.host = "db.example".into(),
+            |endpoint: &mut Endpoint| endpoint.user = "reader".into(),
+            |endpoint: &mut Endpoint| endpoint.port = 5432,
+            |endpoint: &mut Endpoint| endpoint.database = "analytics".into(),
+            |endpoint: &mut Endpoint| endpoint.ssh_bastion = Some("edge".into()),
+            |endpoint: &mut Endpoint| endpoint.client_identity_digest = Some("a".repeat(64)),
+            |endpoint: &mut Endpoint| endpoint.mysql_session_time_zone = Some("+00:00".into()),
+            |endpoint: &mut Endpoint| endpoint.path = None,
+            |endpoint: &mut Endpoint| endpoint.path = Some("relative.duckdb".into()),
+            |endpoint: &mut Endpoint| endpoint.path = Some("/data/a\0b.duckdb".into()),
+            |endpoint: &mut Endpoint| endpoint.path = Some(format!("/{}", "a".repeat(MAX_DUCKDB_PATH_BYTES))),
+        ] as [fn(&mut Endpoint); 11]
+        {
+            let mut changed = endpoint.clone();
+            mutate(&mut changed);
+            assert!(!changed.validated(), "{changed:?}");
+        }
+        let longest = format!("/{}", "a".repeat(MAX_DUCKDB_PATH_BYTES - 1));
+        assert!(Endpoint::duckdb(Path::new(&longest)).is_some());
+        // A relative path, or a DuckDB endpoint built from a server address, is impossible.
+        assert!(Endpoint::duckdb(Path::new("shop.duckdb")).is_none());
+        assert!(Endpoint::parse_for(Engine::DuckDb, "reader@localhost main").is_none());
+        assert!(Endpoint::from_parts(Engine::DuckDb, "", "", 0, "main").is_none());
+
+        // Server engines never carry a file, and their saved bytes have no `path` key.
+        let legacy = json!({"engine":"postgres","user":"reader","host":"db.example","port":5432,"database":"fixture"});
+        let server: Endpoint = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(server.path(), None);
+        assert_eq!(serde_json::to_value(&server).unwrap(), legacy);
+        let mut with_file = server;
+        with_file.path = Some("/data/shop.duckdb".into());
+        assert!(!with_file.validated());
     }
 }

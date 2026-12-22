@@ -6,7 +6,7 @@ that is not ours and ships in the repository or in a release build.
 ## Rust dependencies
 
 Every third-party crate in `Cargo.lock`, with its version and SPDX licence expression, is in `THIRD_PARTY_CRATES.md`
-(824 crates; the three vendored ones are marked). Regenerate it with `scripts/crate-licenses.py` after a dependency change.
+(855 crates; the three vendored ones are marked). Regenerate it with `scripts/crate-licenses.py` after a dependency change.
 It is generated from the `license` field of each crate's `Cargo.toml`
 and covers all target platforms. `deny.toml` only allows these licences: MIT, MIT-0, Apache-2.0
 (also with the LLVM exception), BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, Unlicense, CC0-1.0, 0BSD, BSL-1.0
@@ -171,6 +171,18 @@ come from Go projects; no Go code ships:
 - The character ranges of `strconv.IsPrint` (`crates/driver/src/go_text.rs`) and of `unicode.IsControl` with the
   Cf, Zl and Zp classes (`refused_character` in `crates/driver/src/browse.rs`) were generated from the tables of Go 1.27
   (BSD-3-Clause, Copyright 2009 The Go Authors). The licence is `crates/driver/LICENSES/go.txt`.
+
+## Bundled C and C++ code
+
+The database driver (`crates/driver`, the `dataflect-database-driver` binary; not the app) compiles in the source of
+[DuckDB](https://github.com/duckdb/duckdb) v2.0.1 through the `libduckdb-sys` crate's `bundled` feature, to read
+DuckDB files. DuckDB is MIT, Copyright 2021-2026 Stichting DuckDB Foundation; its licence is the `LICENSE` file of the
+`libduckdb-sys` package on crates.io. The amalgamated source includes code from other projects, kept in DuckDB's
+`third_party/` tree under their own permissive licences (as DuckDB's repository lists them): brotli, concurrentqueue,
+fast_float, fastpforlib, fmt, fsst, httplib, hyperloglog, jaro_winkler, lz4, mbedtls, miniz, parquet, pcg, pdqsort,
+re2, ska_sort, skiplist, snappy, tdigest, thrift, utf8proc, vergesort, yyjson and zstd. Only the `json` extension is
+linked in; the driver opens files with network access, file access beyond the file itself and extension loading
+turned off (`docs/design/2026-12-22-duckdb.md`).
 
 ## Vendored code
 

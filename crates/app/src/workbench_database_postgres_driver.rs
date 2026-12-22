@@ -29,6 +29,9 @@ pub(super) mod cockroach;
 
 #[path = "workbench_database_postgres_driver_clickhouse.rs"]
 pub(super) mod clickhouse;
+
+#[path = "workbench_database_postgres_driver_duckdb.rs"]
+pub(super) mod duckdb;
 use sql_server::valid_sql_server_identifier;
 
 #[path = "workbench_database_postgres_driver_recovery_cancel.rs"]
@@ -201,6 +204,24 @@ pub(super) enum ReadIssue {
     /// A ClickHouse release outside the line the companion was verified against.
     #[serde(rename = "unsupported_clickhouse_version")]
     UnsupportedClickHouseVersion,
+    /// The chosen file is not a DuckDB database, or it is damaged.
+    #[serde(rename = "not_duckdb")]
+    NotDuckDb,
+    /// The DuckDB file uses a storage format the companion's DuckDB cannot read, or it is encrypted.
+    #[serde(rename = "unsupported_duckdb_storage")]
+    UnsupportedDuckDbStorage,
+    /// Another process holds the DuckDB file open for writing, so it cannot be opened read-only.
+    #[serde(rename = "duckdb_file_locked")]
+    DuckDbFileLocked,
+    /// The DuckDB file is missing or is not a regular file. The app also reports this when the chosen path fails its
+    /// own checks, before the companion starts.
+    #[serde(rename = "file_unavailable")]
+    FileUnavailable,
+    /// DuckDB refused a statement: the companion opens the file read-only, with access to other files, URLs and
+    /// extensions turned off, so DuckDB's `permission_denied` is never about a database account. The companion sends
+    /// the shared code; `run_reporting` names it for DuckDB, so it never arrives on the wire.
+    #[serde(skip_deserializing)]
+    DuckDbRefused,
 }
 
 impl ReadIssue {
@@ -230,6 +251,13 @@ impl ReadIssue {
             Self::TransactionRetry => t("CockroachDB asked to retry the transaction because of contention. Nothing was changed. Run it again."),
             Self::NotClickHouse => t("The server did not answer as ClickHouse. Check the host and port of the ClickHouse HTTPS interface, usually 8443."),
             Self::UnsupportedClickHouseVersion => t("This ClickHouse release is not supported. Connect to ClickHouse 25.8."),
+            Self::NotDuckDb => t("The file is not a DuckDB database, or it is damaged."),
+            Self::UnsupportedDuckDbStorage => t(
+                "This DuckDB file was written in a storage format this version cannot read, or it is encrypted. Open it with a matching DuckDB release and export it, or choose another file.",
+            ),
+            Self::DuckDbFileLocked => t("Another program has this DuckDB file open for writing. Close it there and try again."),
+            Self::FileUnavailable => t("The DuckDB file cannot be opened. Choose an existing regular file, not a link or a folder."),
+            Self::DuckDbRefused => t("DuckDB refused this. The file is opened read-only, without access to other files, URLs or extensions."),
         }
     }
 }
@@ -392,8 +420,8 @@ pub(super) fn session_activity(endpoint: &Endpoint, password: &str, ca: Option<&
     let (operation, columns): (_, &[&str]) = match endpoint.engine {
         Engine::Postgres => ("native-postgres-session-activity", &["Session ID", "State", "State age (s)", "Wait / stage", "Blocking sessions"]),
         Engine::Mysql => ("session-activity", &["Session ID", "State", "State age (s)", "Wait / stage"]),
-        // CockroachDB and ClickHouse session activity is not offered: their companion paths refuse it.
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => return Err(ProbeError::Rejected),
+        // CockroachDB, ClickHouse and DuckDB session activity is not offered: their companion paths refuse it.
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => return Err(ProbeError::Rejected),
     };
     let reply: GridReply = run(Request::new(operation, endpoint, password, ca, None), cancellation, GRID_RESPONSE_BYTES)?;
     if reply.grid.columns != columns || reply.grid.hidden_columns != 0 {
@@ -685,9 +713,19 @@ fn run_reporting<T: DeserializeOwned>(
         return Err(ProbeError::Rejected);
     }
     request.validate_wire()?;
+    let local_file = request.source.engine == "duckdb";
     let response = run_with_driver_reporting(&driver_path()?, request, cancellation, PROBE_TIMEOUT, response_bytes, script_started)
         .map_err(DriverRunError::probe_error)?;
-    parse_response(&response, response_bytes)
+    parse_response(&response, response_bytes).map_err(|error| if local_file { duckdb_issue(error) } else { error })
+}
+
+/// DuckDB's refusals in its own words: the shared `permission_denied` speaks of a database account, which a local file
+/// opened read-only does not have.
+fn duckdb_issue(error: ProbeError) -> ProbeError {
+    match error {
+        ProbeError::ReadIssue(ReadIssue::PermissionDenied) => ProbeError::ReadIssue(ReadIssue::DuckDbRefused),
+        error => error,
+    }
 }
 
 fn run_with_driver(path: &Path, request: Request<'_>, cancellation: &QueryCancellation, timeout: Duration, response_bytes: u64) -> Result<Vec<u8>, ProbeError> {
@@ -907,6 +945,8 @@ struct Request<'a> {
 
 struct Source<'a> {
     engine: &'static str,
+    /// The DuckDB file to read (DuckDB only). A DuckDB source is this path and the read-only flag, nothing else.
+    path: Option<&'a str>,
     host: &'a str,
     port: u16,
     database: &'a str,
@@ -928,6 +968,10 @@ impl Source<'_> {
         if self.mysql_session_time_zone.is_some() && self.engine != "mysql" {
             return Err(ProbeError::Rejected);
         }
+        // Only a DuckDB source names a file, and it always does.
+        if self.path.is_some() != (self.engine == "duckdb") {
+            return Err(ProbeError::Rejected);
+        }
         if !self.ssh_jumps.is_empty() && (self.ssh_bastion.is_none() || !client_identity::valid_ssh_jumps(self.ssh_jumps)) {
             return Err(ProbeError::Rejected);
         }
@@ -942,6 +986,16 @@ impl Source<'_> {
 impl Serialize for Source<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.validate_wire_options().map_err(|_| serde::ser::Error::custom("The connection options do not support this operation"))?;
+        // A DuckDB source is exactly its engine, file and read-only flag: it has no server, account or transport to
+        // describe, and the companion refuses any other key for it. `validate_duckdb_wire` has already refused a
+        // request carrying any of them, so nothing set is dropped here.
+        if let Some(path) = self.path {
+            let mut source = serializer.serialize_struct("Source", 3)?;
+            source.serialize_field("engine", self.engine)?;
+            source.serialize_field("path", path)?;
+            source.serialize_field("read_only", &self.read_only)?;
+            return source.end();
+        }
         let optional = [
             ("ca_certificate_pem", self.ca_certificate_pem),
             ("client_certificate_pem", self.client_certificate_pem),
@@ -983,7 +1037,9 @@ impl<'a> Request<'a> {
                 Engine::SqlServer => "sqlserver",
                 Engine::Cockroach => "cockroach",
                 Engine::ClickHouse => "clickhouse",
+                Engine::DuckDb => "duckdb",
             },
+            path: endpoint.path(),
             host: &endpoint.host,
             port: endpoint.port,
             database: &endpoint.database,
@@ -1254,7 +1310,10 @@ impl SqlCatalog {
                 || bytes > COMPLETION_IDENTIFIER_BYTES
                 || !valid_identifier_for_engine(engine, &table.schema)
                 || !valid_identifier_for_engine(engine, &table.name)
-                || (!engine.speaks_postgres() && table.unqualified_visible)
+                // Only engines with a search path mark relations as reachable without a schema: PostgreSQL's dialects,
+                // and DuckDB, which resolves them in `main`.
+                || (!(engine.speaks_postgres() || engine == Engine::DuckDb) && table.unqualified_visible)
+                || (engine == Engine::DuckDb && table.unqualified_visible && table.schema != super::endpoint::DUCKDB_DEFAULT_SCHEMA)
                 || !tables.insert((&table.schema, &table.name))
                 || table.columns.is_empty()
                 || !table.columns.iter().all(|column| valid_identifier_for_engine(engine, column))

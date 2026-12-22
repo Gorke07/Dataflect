@@ -995,6 +995,15 @@ Sorting key
 Table engine	
 The server did not answer as ClickHouse. Check the host and port of the ClickHouse HTTPS interface, usually 8443.	
 This ClickHouse release is not supported. Connect to ClickHouse 25.8.	
+Open DuckDB file…	
+Local file	
+Opened read-only	
+Dataflect is not allowed to read this DuckDB file. Check its permissions, or choose another file.	
+The file is not a DuckDB database, or it is damaged.	
+This DuckDB file was written in a storage format this version cannot read, or it is encrypted. Open it with a matching DuckDB release and export it, or choose another file.	
+Another program has this DuckDB file open for writing. Close it there and try again.	
+DuckDB refused this. The file is opened read-only, without access to other files, URLs or extensions.	
+The DuckDB file cannot be opened. Choose an existing regular file, not a link or a folder.	
 Trust and connect	
 Unknown SSH host key	
 {} (hop {}) at {} presented a host key that is not on file. {} key fingerprint: {}. Compare it with the fingerprint from the server's administrator, through a channel you trust, before you trust it. Dataflect saves trusted keys in its own file and never changes ~/.ssh/known_hosts.	

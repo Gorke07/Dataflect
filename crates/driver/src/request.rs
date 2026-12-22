@@ -264,12 +264,22 @@ impl Request {
             }
             // The native read path of a TLS PostgreSQL connection without a client certificate or an SSH hop.
             "verify-profile" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach() || self.native_clickhouse())
+                (self.native_postgres()
+                    || self.native_mysql()
+                    || self.native_sqlserver()
+                    || self.native_cockroach()
+                    || self.native_clickhouse()
+                    || self.native_duckdb())
                     && self.no_fields()
             }
             "connection-diagnostics" => self.native_sqlserver() && self.no_fields(),
             "objects" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach() || self.native_clickhouse())
+                (self.native_postgres()
+                    || self.native_mysql()
+                    || self.native_sqlserver()
+                    || self.native_cockroach()
+                    || self.native_clickhouse()
+                    || self.native_duckdb())
                     && self.no_fields()
             }
             "native-schema-names" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
@@ -285,15 +295,15 @@ impl Request {
             // An explain at the cursor runs the statement itself in Go; the editor never asks for one.
             "query" | "explain" if self.source.engine == "sqlserver" => self.native_sqlserver(),
             "query" | "explain" => {
-                (self.native_postgres() || self.native_mysql() || self.native_cockroach() || self.native_clickhouse())
+                (self.native_postgres() || self.native_mysql() || self.native_cockroach() || self.native_clickhouse() || self.native_duckdb())
                     && self.object.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
                     && self.sql.is_some()
                     && (self.operation == "query" || self.sql_cursor.is_none())
-                    // The app sends CockroachDB and ClickHouse only the statement to run; reading one at a cursor was
-                    // not verified.
-                    && !((self.source.is_cockroach() || self.native_clickhouse()) && (self.sql_cursor.is_some() || self.sql_span.is_some()))
+                    // The app sends CockroachDB, ClickHouse and DuckDB only the statement to run; reading one at a
+                    // cursor was not verified.
+                    && !((self.source.is_cockroach() || self.native_clickhouse() || self.native_duckdb()) && (self.sql_cursor.is_some() || self.sql_span.is_some()))
             }
             "native-data-scan" => {
                 (self.native_postgres() || self.native_mysql() || self.native_sqlserver())
@@ -310,7 +320,12 @@ impl Request {
             // A query with parameters, or a relation with the grid's settings. Go reads an empty parameter object as
             // an error; that and other odd requests are left to it.
             "native-export-csv" | "native-export-jsonl" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach() || self.native_clickhouse())
+                (self.native_postgres()
+                    || self.native_mysql()
+                    || self.native_sqlserver()
+                    || self.native_cockroach()
+                    || self.native_clickhouse()
+                    || self.native_duckdb())
                     && self.schema_name.is_none()
                     && self.sql_script.is_none()
                     && match (&self.sql, &self.object) {
@@ -328,7 +343,12 @@ impl Request {
                     && self.object.is_some()
             }
             "lookup-object" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach() || self.native_clickhouse())
+                (self.native_postgres()
+                    || self.native_mysql()
+                    || self.native_sqlserver()
+                    || self.native_cockroach()
+                    || self.native_clickhouse()
+                    || self.native_duckdb())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -341,19 +361,21 @@ impl Request {
                     || self.native_mysql()
                     || self.native_cockroach()
                     || self.native_clickhouse()
+                    || self.native_duckdb()
                     || self.native_sqlserver() && self.object_search.is_some())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
                     && self.object.is_none()
             }
-            // ClickHouse has no foreign keys, so it has no relationships to draw.
+            // ClickHouse has no foreign keys, so it has no relationships to draw. DuckDB's relationships diagram was
+            // not built: its structure lists foreign keys as constraints.
             "relation-structure" | "object-relationships" => {
                 (self.native_postgres()
                     || self.native_mysql()
                     || self.native_sqlserver()
                     || self.native_cockroach()
-                    || self.native_clickhouse() && self.operation == "relation-structure")
+                    || (self.native_clickhouse() || self.native_duckdb()) && self.operation == "relation-structure")
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -384,13 +406,23 @@ impl Request {
                 self.native_postgres() && self.sql.is_none() && self.browse.is_none() && self.schema_name.is_none() && self.object.is_none()
             }
             "sql-catalog" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach() || self.native_clickhouse())
+                (self.native_postgres()
+                    || self.native_mysql()
+                    || self.native_sqlserver()
+                    || self.native_cockroach()
+                    || self.native_clickhouse()
+                    || self.native_duckdb())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
             }
             "open-object" => {
-                (self.native_postgres() || self.native_mysql() || self.native_sqlserver() || self.native_cockroach() || self.native_clickhouse())
+                (self.native_postgres()
+                    || self.native_mysql()
+                    || self.native_sqlserver()
+                    || self.native_cockroach()
+                    || self.native_clickhouse()
+                    || self.native_duckdb())
                     && self.sql.is_none()
                     && self.schema_name.is_none()
                     && self.object.is_some()
@@ -470,6 +502,12 @@ impl Request {
     /// to the server's HTTPS interface. Only the operations whose arms name this are admitted.
     fn native_clickhouse(&self) -> bool {
         crate::clickhouse::valid_source(&self.source)
+    }
+
+    /// The read path of a DuckDB file (`duckdb_file::valid_source`): a read-only connection with a path and no server
+    /// settings. Only the operations whose arms name this are admitted.
+    fn native_duckdb(&self) -> bool {
+        crate::duckdb::valid_source(&self.source)
     }
 }
 
@@ -663,6 +701,9 @@ pub async fn run(request: &Request) -> Reply {
     }
     if request.source.engine == "clickhouse" {
         return run_clickhouse(request).await;
+    }
+    if request.source.engine == "duckdb" {
+        return run_duckdb(request).await;
     }
     match request.operation.as_str() {
         "verify-profile" => match if request.source.engine == "mysql" {
@@ -1049,6 +1090,60 @@ async fn run_clickhouse(request: &Request) -> Reply {
     }
 }
 
+/// The operations admitted for DuckDB (`Request::native_duckdb`), each answered by `duckdb.rs` and never by another
+/// engine's code. Exports are answered by `Request::export`.
+async fn run_duckdb(request: &Request) -> Reply {
+    let source = &request.source;
+    let object = || request.object.clone().unwrap_or_default();
+    match request.operation.as_str() {
+        "verify-profile" => match crate::duckdb::verify_profile(source).await {
+            Ok(()) => Reply { profile_verified: true, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "query" | "explain" => {
+            let text = crate::postgres::QueryText {
+                sql: request.sql.as_deref().unwrap_or_default(),
+                cursor: request.sql_cursor,
+                span: request.sql_span,
+                parameters: request.parameters.as_ref(),
+            };
+            match crate::duckdb::run_query(source, &text, request.operation == "explain").await {
+                Ok(crate::postgres::Answer::Preview { grid, elapsed_ms, span }) => {
+                    Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), sql_span: span, ..Reply::default() }
+                }
+                Ok(crate::postgres::Answer::Required { names, span }) => Reply { required_parameters: Some(names), sql_span: span, ..Reply::default() },
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
+        "objects" => match crate::duckdb::list_objects(source).await {
+            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "lookup-object" => match crate::duckdb::lookup_object(source, &object()).await {
+            Ok(objects) => Reply { objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "search-objects" => match crate::duckdb::search_objects(source, &request.object_search.clone().unwrap_or_default()).await {
+            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "open-object" => match crate::duckdb::open_object(source, &object(), request.browse.as_ref()).await {
+            Ok(grid) => Reply { grid: Some(grid), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "relation-structure" => match crate::duckdb::relation_structure(source, &object()).await {
+            Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "sql-catalog" => match crate::duckdb::sql_catalog(source, &object()).await {
+            Ok(catalog) => Reply { sql_catalog: Some(catalog), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        // `covered` admits nothing else for DuckDB.
+        _ => Reply::invalid(),
+    }
+}
+
 /// Go's strict request objects (`decodeUniqueJSONObject` with `decodeRestoreValue`): each key once and no null
 /// value, in the request and in its connection.
 /// Whether `input` is JSON without repeated keys or nulls at any depth.
@@ -1324,6 +1419,74 @@ mod tests {
             // `connection-diagnostics` is SQL Server's alone; every other request is one PostgreSQL answers.
             let postgres = source.replace("\"engine\":\"cockroach\"", "\"engine\":\"postgres\"");
             assert_eq!(parses(operation, &postgres, extra), operation != "connection-diagnostics", "{operation}");
+        }
+    }
+
+    /// DuckDB answers exactly its reads, and only for a read-only file connection without any server setting.
+    #[test]
+    fn duckdb_answers_only_its_reads() {
+        let duckdb = r#""source":{"engine":"duckdb","path":"/data/app.duckdb","read_only":true}"#;
+        let body = |operation: &str, source: &str, extra: &str| format!(r#"{{"operation":"{operation}",{source}{extra}}}"#);
+        let parses = |operation: &str, source: &str, extra: &str| Request::parse(operation, body(operation, source, extra).as_bytes()).is_some();
+        let object = r#","object":{"schema":"main","name":"t","kind":"table"}"#;
+        let admitted: [(&str, &str); 11] = [
+            ("verify-profile", ""),
+            ("objects", ""),
+            ("query", r#","sql":"SELECT 1""#),
+            ("explain", r#","sql":"SELECT 1""#),
+            ("lookup-object", r#","object":{"schema":"main","name":"t","kind":""}"#),
+            ("search-objects", r#","object_search":{"query":"t","schema":null,"after":null}"#),
+            ("open-object", object),
+            ("relation-structure", object),
+            ("sql-catalog", ""),
+            ("native-export-csv", object),
+            ("native-export-jsonl", r#","sql":"SELECT 1""#),
+        ];
+        for (operation, extra) in admitted {
+            assert!(parses(operation, duckdb, extra), "{operation}");
+            // A writable connection, any server setting, and a missing path are refused.
+            for (from, to) in [
+                ("\"read_only\":true", "\"read_only\":false"),
+                ("\"read_only\":true", "\"read_only\":true,\"host\":\"db\""),
+                ("\"read_only\":true", "\"read_only\":true,\"port\":1"),
+                ("\"read_only\":true", "\"read_only\":true,\"user\":\"u\""),
+                ("\"read_only\":true", "\"read_only\":true,\"password\":\"p\""),
+                ("\"read_only\":true", "\"read_only\":true,\"database\":\"main\""),
+                ("\"read_only\":true", "\"read_only\":true,\"ca_certificate_pem\":\"x\""),
+                ("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""),
+                ("\"read_only\":true", "\"read_only\":true,\"client_certificate_pem\":\"x\""),
+                ("\"read_only\":true", "\"read_only\":true,\"local_plaintext\":true"),
+                ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"+00:00\""),
+                ("\"path\":\"/data/app.duckdb\",", ""),
+                ("\"path\":\"/data/app.duckdb\"", "\"path\":\"\""),
+            ] {
+                assert!(!parses(operation, &duckdb.replace(from, to), extra), "{operation} {to}");
+            }
+        }
+        // A path never reaches another engine's code.
+        let postgres_with_path = SOURCE.replace("\"read_only\":true", "\"read_only\":true,\"path\":\"/data/app.duckdb\"");
+        assert!(!parses("objects", &postgres_with_path, ""));
+        let writable = duckdb.replace("\"read_only\":true", "\"read_only\":false");
+        let refused: [(&str, &str, &str); 16] = [
+            ("object-relationships", duckdb, object),
+            ("native-schema-names", duckdb, ""),
+            ("native-schema-snapshot", duckdb, r#","schema_name":"main""#),
+            ("native-data-snapshot", duckdb, object),
+            ("native-data-scan", duckdb, r#","object":{"schema":"main","name":"t","kind":"table"},"native_data_scan":{"limit":1}"#),
+            ("native-query-script", duckdb, r#","sql":"SELECT 1","sql_script":[{"start":0,"end":8}]"#),
+            ("diagnose-query", duckdb, r#","sql":"SELECT 1""#),
+            ("session-activity", duckdb, ""),
+            ("native-postgres-session-activity", duckdb, ""),
+            ("connection-diagnostics", duckdb, ""),
+            ("plan", &writable, r#","object":{"schema":"main","name":"t","kind":"table"},"changes":[],"write_environment":"development""#),
+            ("apply", &writable, r#","object":{"schema":"main","name":"t","kind":"table"},"changes":[],"write_environment":"development""#),
+            ("native-sql-write-review", &writable, r#","sql":"DELETE FROM t""#),
+            ("native-sql-write-review", duckdb, r#","sql":"DELETE FROM t""#),
+            ("query", duckdb, r#","sql":"SELECT 1; SELECT 2","sql_cursor":1"#),
+            ("query", duckdb, r#","sql":"SELECT 1","sql_span":{"start":0,"end":8}"#),
+        ];
+        for (operation, source, extra) in refused {
+            assert!(!parses(operation, source, extra), "{operation} {extra}");
         }
     }
 

@@ -5,7 +5,7 @@ field of each crate's `Cargo.toml`. `cargo deny check` (see `deny.toml`) enforce
 allowed licence. This list covers all target platforms, including crates that a given build does not compile.
 Crates marked vendored live in `vendor/`.
 
-824 crates.
+855 crates.
 
 | Crate | Version | Licence | |
 | --- | --- | --- | --- |
@@ -21,6 +21,7 @@ Crates marked vendored live in `vendor/`.
 | aligned | 0.4.3 | MIT OR Apache-2.0 |  |
 | aligned-vec | 0.6.4 | MIT |  |
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 |  |
+| android_system_properties | 0.1.7 | MIT OR Apache-2.0 |  |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 |  |
 | ar_archive_writer | 0.5.5 | Apache-2.0 WITH LLVM-exception |  |
 | arbitrary | 1.5.0 | MIT OR Apache-2.0 |  |
@@ -28,6 +29,18 @@ Crates marked vendored live in `vendor/`.
 | arraydeque | 0.5.1 | MIT/Apache-2.0 |  |
 | arrayref | 0.3.9 | BSD-2-Clause |  |
 | arrayvec | 0.7.9 | MIT OR Apache-2.0 |  |
+| arrow | 60.2.0 | Apache-2.0 |  |
+| arrow-arith | 60.2.0 | Apache-2.0 |  |
+| arrow-array | 60.2.0 | Apache-2.0 AND MIT |  |
+| arrow-buffer | 60.2.0 | Apache-2.0 |  |
+| arrow-cast | 60.2.0 | Apache-2.0 |  |
+| arrow-cmp | 60.2.0 | Apache-2.0 |  |
+| arrow-data | 60.2.0 | Apache-2.0 |  |
+| arrow-ord | 60.2.0 | Apache-2.0 |  |
+| arrow-row | 60.2.0 | Apache-2.0 |  |
+| arrow-schema | 60.2.0 | Apache-2.0 |  |
+| arrow-select | 60.2.0 | Apache-2.0 |  |
+| arrow-string | 60.2.0 | Apache-2.0 |  |
 | as-raw-xcb-connection | 1.0.1 | MIT OR Apache-2.0 |  |
 | as-slice | 0.2.1 | MIT OR Apache-2.0 |  |
 | ash | 0.38.0+1.3.281 | MIT OR Apache-2.0 |  |
@@ -54,6 +67,7 @@ Crates marked vendored live in `vendor/`.
 | async-task | 4.8.0 | Apache-2.0 OR MIT |  |
 | async-trait | 0.1.92 | MIT OR Apache-2.0 |  |
 | async_zip | 0.0.17 | MIT |  |
+| atoi | 3.1.1 | MIT |  |
 | atomic | 0.5.3 | Apache-2.0/MIT |  |
 | atomic-polyfill | 1.0.3 | MIT OR Apache-2.0 |  |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT |  |
@@ -93,6 +107,7 @@ Crates marked vendored live in `vendor/`.
 | bytes | 1.12.2 | MIT |  |
 | calloop | 0.13.0 | MIT |  |
 | calloop-wayland-source | 0.3.0 | MIT |  |
+| cast | 0.3.0 | MIT OR Apache-2.0 |  |
 | cbc | 0.1.2 | MIT OR Apache-2.0 |  |
 | cbindgen | 0.28.0 | MPL-2.0 |  |
 | cc | 1.14.0 | MIT OR Apache-2.0 |  |
@@ -101,6 +116,7 @@ Crates marked vendored live in `vendor/`.
 | cfg_aliases | 0.2.2 | MIT |  |
 | cgl | 0.3.2 | MIT / Apache-2.0 |  |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |  |
+| chrono | 0.4.46 | MIT OR Apache-2.0 |  |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |  |
 | clang-sys | 1.9.1 | Apache-2.0 |  |
 | cmov | 0.5.4 | Apache-2.0 OR MIT |  |
@@ -111,6 +127,7 @@ Crates marked vendored live in `vendor/`.
 | cocoa-foundation | 0.2.0 | MIT OR Apache-2.0 |  |
 | codespan-reporting | 0.12.0 | Apache-2.0 |  |
 | color_quant | 1.1.0 | MIT |  |
+| comfy-table | 8.0.1 | MIT |  |
 | command-fds | 0.3.4 | Apache-2.0 |  |
 | compression-codecs | 0.4.49 | MIT OR Apache-2.0 |  |
 | compression-core | 0.4.34 | MIT OR Apache-2.0 |  |
@@ -170,6 +187,7 @@ Crates marked vendored live in `vendor/`.
 | downcast-rs | 1.2.1 | MIT/Apache-2.0 |  |
 | dtor | 0.0.6 | Apache-2.0 OR MIT |  |
 | dtor-proc-macro | 0.0.5 | Apache-2.0 OR MIT |  |
+| duckdb | 1.20001.0 | MIT |  |
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 |  |
 | dwrote | 0.11.5 | MPL-2.0 |  |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 |  |
@@ -270,6 +288,7 @@ Crates marked vendored live in `vendor/`.
 | hashbrown | 0.14.5 | MIT OR Apache-2.0 |  |
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 |  |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 |  |
+| hashlink | 0.10.0 | MIT OR Apache-2.0 |  |
 | hashlink | 0.12.3 | MIT OR Apache-2.0 |  |
 | heapless | 0.7.17 | MIT OR Apache-2.0 |  |
 | heck | 0.4.1 | MIT OR Apache-2.0 |  |
@@ -291,6 +310,8 @@ Crates marked vendored live in `vendor/`.
 | hyper | 1.13.1 | MIT |  |
 | hyper-rustls | 0.27.11 | Apache-2.0 OR ISC OR MIT |  |
 | hyper-util | 0.1.22 | MIT |  |
+| iana-time-zone | 0.1.65 | MIT OR Apache-2.0 |  |
+| iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 |  |
 | icu_collections | 2.4.0 | Unicode-3.0 |  |
 | icu_locale_core | 2.4.0 | Unicode-3.0 |  |
 | icu_normalizer | 2.4.0 | Unicode-3.0 |  |
@@ -328,7 +349,14 @@ Crates marked vendored live in `vendor/`.
 | leak | 0.1.2 | Apache-2.0 OR MIT |  |
 | leaky-cow | 0.1.1 | MIT / Apache-2.0 |  |
 | lebe | 0.5.3 | BSD-3-Clause |  |
+| lexical-core | 1.0.6 | MIT/Apache-2.0 |  |
+| lexical-parse-float | 1.0.6 | MIT/Apache-2.0 |  |
+| lexical-parse-integer | 1.0.6 | MIT/Apache-2.0 |  |
+| lexical-util | 1.0.7 | MIT/Apache-2.0 |  |
+| lexical-write-float | 1.0.6 | MIT/Apache-2.0 |  |
+| lexical-write-integer | 1.0.6 | MIT/Apache-2.0 |  |
 | libc | 0.2.191 | MIT OR Apache-2.0 |  |
+| libduckdb-sys | 1.20001.0 | MIT |  |
 | libfuzzer-sys | 0.4.13 | (MIT OR Apache-2.0) AND NCSA |  |
 | libgit2-sys | 0.18.9+1.9.8 | MIT OR Apache-2.0 |  |
 | libloading | 0.8.9 | ISC |  |
@@ -384,6 +412,7 @@ Crates marked vendored live in `vendor/`.
 | nucleo-matcher | 0.3.1 | MPL-2.0 |  |
 | num | 0.4.3 | MIT OR Apache-2.0 |  |
 | num-bigint | 0.4.8 | MIT OR Apache-2.0 |  |
+| num-bigint | 0.5.1 | MIT OR Apache-2.0 |  |
 | num-bigint-dig | 0.8.6 | MIT/Apache-2.0 |  |
 | num-cmp | 0.1.0 | MIT/Apache-2.0 |  |
 | num-complex | 0.4.6 | MIT OR Apache-2.0 |  |
@@ -611,6 +640,7 @@ Crates marked vendored live in `vendor/`.
 | taffy | 0.9.2 | MIT |  |
 | take-until | 0.2.0 | MIT |  |
 | tao-core-video-sys | 0.2.0 | MIT |  |
+| tar | 0.4.47 | MIT OR Apache-2.0 |  |
 | target-features | 0.1.6 | MIT OR Apache-2.0 |  |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |  |
 | tendril | 0.4.3 | MIT/Apache-2.0 |  |
@@ -792,6 +822,7 @@ Crates marked vendored live in `vendor/`.
 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 |  |
 | x509-parser | 0.18.1 | MIT OR Apache-2.0 |  |
 | xattr | 0.2.3 | MIT/Apache-2.0 | vendored |
+| xattr | 1.7.0 | MIT OR Apache-2.0 |  |
 | xcb | 1.7.1 | MIT |  |
 | xcursor | 0.3.12 | MIT |  |
 | xim-ctext | 0.3.0 | MIT |  |

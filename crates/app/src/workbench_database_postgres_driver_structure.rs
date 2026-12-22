@@ -308,7 +308,8 @@ impl RelationStructure {
         if (!matches!(kind, "table" | "foreign table") && (!self.constraints.is_empty() || self.constraints_truncated))
             || (!matches!(kind, "table" | "materialized view") && (!self.indexes.is_empty() || self.indexes_truncated))
             || (self.definition.is_some() && !view)
-            || (engine.speaks_postgres() && view && self.definition.is_none())
+            // DuckDB keeps every view's SELECT, so a DuckDB report without one is not what the companion sends.
+            || ((engine.speaks_postgres() || engine == Engine::DuckDb) && view && self.definition.is_none())
             || self.definition.as_ref().is_some_and(|value| !value.fits(VIEW_BYTES) || value.text.is_empty())
         {
             return false;
@@ -330,6 +331,8 @@ impl RelationStructure {
             valid_identifier_for_engine(engine, &constraint.name)
                 && matches!(constraint.kind.as_str(), "Primary key" | "Unique" | "Foreign key" | "Check" | "Exclusion" | "Not null")
                 && (engine != Engine::SqlServer || !matches!(constraint.kind.as_str(), "Exclusion" | "Not null"))
+                // DuckDB has no exclusion constraints.
+                && (engine != Engine::DuckDb || constraint.kind != "Exclusion")
                 && constraint.definition.fits(TEXT_BYTES)
         }) && self.valid_indexes(engine)
     }
@@ -342,6 +345,8 @@ impl RelationStructure {
                 || !valid_identifier(&part.method)
                 || !matches!(part.kind.as_str(), "Primary" | "Exclusion" | "Unique" | "Index")
                 || (engine == Engine::SqlServer && part.kind == "Exclusion")
+                // DuckDB's indexes are ART indexes, plain or unique; its primary key is a constraint, not an index here.
+                || (engine == Engine::DuckDb && (!matches!(part.kind.as_str(), "Index" | "Unique") || part.method != "ART"))
                 || !part.key_part.fits(TEXT_BYTES)
                 || part.predicate.as_ref().is_some_and(|value| !value.fits(TEXT_BYTES) || value.text.is_empty())
                 || part.details.split(", ").any(|detail| detail == "Partial") != part.predicate.is_some()
@@ -376,6 +381,72 @@ impl StructureText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replies of the real companion for DuckDB: a table with a generated column, NOT NULL, primary key, unique and check
+    /// constraints and a two-part ART index with an expression; a view with its definition; a table with a composite
+    /// primary key and a foreign key; a table with non-ASCII names. No engine section.
+    #[test]
+    fn duckdb_structures_pass_the_app_checks() {
+        use super::super::duckdb::captured;
+        #[derive(Deserialize)]
+        struct Reply {
+            structure: RelationStructure,
+        }
+        let parse = |reply: &str| serde_json::from_str::<Reply>(reply).unwrap().structure;
+        for (reply, kind) in [
+            (captured::STRUCTURE_ITEMS, "table"),
+            (captured::STRUCTURE_VIEW, "view"),
+            (captured::STRUCTURE_ORDERS, "table"),
+            (captured::STRUCTURE_UNICODE, "table"),
+        ] {
+            let structure = parse(reply);
+            let relation = structure.relation.clone();
+            assert_eq!(relation.kind, kind);
+            assert!(structure.valid_for(Engine::DuckDb, &relation), "{}", relation.name);
+            assert!(structure.is_complete(), "{}", relation.name);
+            assert!(structure.clickhouse.is_none() && structure.timescale.is_none());
+        }
+        let items = parse(captured::STRUCTURE_ITEMS);
+        let types: Vec<_> = items.columns.iter().map(|column| column.data_type.as_str()).collect();
+        assert_eq!(types, ["INTEGER", "VARCHAR", "DECIMAL(10,2)", "INTEGER"]);
+        assert!(items.columns.iter().any(|column| column.name == "twice" && column.generated));
+        assert_eq!(items.indexes.iter().map(|part| part.position).collect::<Vec<_>>(), [1, 2]);
+        // A composite primary key keeps its key order apart from the column order, and a foreign key is reported.
+        let orders = parse(captured::STRUCTURE_ORDERS);
+        let keys: Vec<_> = orders.columns.iter().map(|column| (column.name.as_str(), column.primary_key)).collect();
+        assert_eq!(keys, [("id", 2), ("item_id", 1)]);
+        let foreign = orders.constraints.iter().find(|constraint| constraint.kind == "Foreign key").expect("foreign key");
+        assert_eq!(foreign.definition.text, "FOREIGN KEY (item_id) REFERENCES items(id)");
+        // Names outside ASCII stay as stored.
+        let unicode = parse(captured::STRUCTURE_UNICODE);
+        assert_eq!((unicode.relation.schema.as_str(), unicode.relation.name.as_str()), ("şema", "Ürün"));
+        assert_eq!(unicode.columns[0].name, "Adı");
+        let relation = items.relation.clone();
+        // DuckDB's report never carries ClickHouse's section, hidden columns, exclusion constraints, or indexes other
+        // than plain or unique ART indexes; a view always has its definition.
+        let mut changed = items.clone();
+        changed.clickhouse = parse_clickhouse_details();
+        assert!(!changed.valid_for(Engine::DuckDb, &relation));
+        let mut changed = items.clone();
+        changed.columns[1].hidden = true;
+        assert!(!changed.valid_for(Engine::DuckDb, &relation));
+        let mut changed = items.clone();
+        changed.constraints[2].kind = "Exclusion".into();
+        assert!(!changed.valid_for(Engine::DuckDb, &relation));
+        let mut changed = items.clone();
+        changed.indexes[0].method = "btree".into();
+        assert!(!changed.valid_for(Engine::DuckDb, &relation));
+        let mut changed = items.clone();
+        changed.indexes[0].kind = "Primary".into();
+        assert!(!changed.valid_for(Engine::DuckDb, &relation));
+        let mut view = parse(captured::STRUCTURE_VIEW);
+        view.definition = None;
+        assert!(!view.valid_for(Engine::DuckDb, &view.relation.clone()));
+    }
+
+    fn parse_clickhouse_details() -> Option<ClickHouseDetails> {
+        Some(serde_json::from_str(r#"{"engine":"MergeTree","codecs":[]}"#).unwrap())
+    }
 
     /// Replies of the real companion against ClickHouse 25.8: a MergeTree table with MATERIALIZED and ALIAS columns, a
     /// partition key, a codec and a data-skipping index; a table without a sorting key; a view, a materialized view

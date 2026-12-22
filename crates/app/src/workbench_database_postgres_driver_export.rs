@@ -94,7 +94,7 @@ fn backup_request<'a>(endpoint: &'a Endpoint, password: &'a str, ca: Option<&'a 
     let operation = match endpoint.engine {
         Engine::Postgres => POSTGRES_BACKUP_OPERATION,
         Engine::Mysql => MYSQL_BACKUP_OPERATION,
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => return Err(ProbeError::BackupUnsupported),
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => return Err(ProbeError::BackupUnsupported),
     };
     Ok(Request::new(operation, endpoint, password, ca, None))
 }
@@ -421,6 +421,35 @@ mod tests {
             assert_eq!(request.validate_wire(), Ok(()));
         }
         assert_eq!(backup_request(&endpoint, "fixture-secret", None).err(), Some(ProbeError::BackupUnsupported));
+    }
+
+    /// DuckDB exports tables and views with the grid's rules, and query results, through the same builder, with no
+    /// password or CA; backups are refused.
+    #[test]
+    fn duckdb_export_requests_pass_its_wire_check() {
+        let endpoint = Endpoint::duckdb(std::path::Path::new("/data/shop.duckdb")).unwrap();
+        let browse = BrowseRequest {
+            filters: vec![BrowseFilter { column: "name".into(), value: "bir".into() }],
+            sorts: vec![BrowseSort { column: "big".into(), descending: true }],
+            search: Some("ok".into()),
+            ..BrowseRequest::default()
+        };
+        for kind in ["table", "view"] {
+            let relation = RemoteRelation { schema: "main".into(), name: "items".into(), kind: kind.into() };
+            for format in [ExportFormat::Csv, ExportFormat::JsonLines] {
+                for browse in [&browse, &BrowseRequest::default()] {
+                    let request = export_request(&endpoint, "", None, ExportSource::Relation { relation: &relation, browse }, format).unwrap();
+                    assert_eq!(request.validate_wire(), Ok(()), "{kind}");
+                }
+            }
+        }
+        let values = std::collections::BTreeMap::from([("key".into(), database::SqlParameter::Text("bir".into()))]);
+        for source in [ExportSource::Query("SELECT 1"), ExportSource::BoundQuery { sql: "SELECT id FROM items WHERE name = {{key}}", values: &values }] {
+            let request = export_request(&endpoint, "", None, source, ExportFormat::Csv).unwrap();
+            assert_eq!(request.validate_wire(), Ok(()));
+        }
+        assert_eq!(backup_request(&endpoint, "", None).err(), Some(ProbeError::BackupUnsupported));
+        assert!(super::super::super::remote_export::exports_every_relation(Engine::DuckDb));
     }
 
     /// CockroachDB exports tables, views and materialized views with the grid's rules, and query results, through the

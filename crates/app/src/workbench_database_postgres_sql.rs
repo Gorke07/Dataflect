@@ -288,6 +288,10 @@ fn dialect(engine: Engine) -> Option<database::SqlDialect> {
         // No ClickHouse dialect exists here. MySQL's is the closest: backtick and double-quoted names, backslash
         // escapes in quoted text, `#` comments. The companion checks the statement again with the same lexing.
         Engine::ClickHouse => Some(database::SqlDialect::Mysql),
+        // No DuckDB dialect exists here. PostgreSQL's is the closest: DuckDB's parser descends from PostgreSQL's, with
+        // double-quoted names, doubled quotes and no backslash escapes in quoted text, `--` and `/* */` comments and
+        // dollar quoting. The companion checks the statement again.
+        Engine::DuckDb => Some(database::SqlDialect::Postgres),
     }
 }
 
@@ -459,7 +463,8 @@ impl DatabasePage {
                 panel.child(content)
             })
             .when(editor.result.is_none() && editor.error.is_none() && editor.parameter_prompt.is_none(), |panel| {
-                let hint = if full_sql { t("Run SQL to see results.") } else { sql_server_query_scope() };
+                // DuckDB runs any read-only statement; the scope note describes SQL Server's single-SELECT reads.
+                let hint = if full_sql || session.endpoint.engine == Engine::DuckDb { t("Run SQL to see results.") } else { sql_server_query_scope() };
                 panel.child(div().p(px(10.)).text_color(c(p.text_muted)).child(hint))
             })
             .into_any_element()

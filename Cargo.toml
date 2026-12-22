@@ -13,6 +13,11 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# DuckDB's bundled C++ built without optimization makes a debug driver of about 200 MB that takes 300 ms to load,
+# and the driver starts for every request and every SSH hop (as KnownHostsCommand); optimized, it loads like the rest.
+[profile.dev.package.libduckdb-sys]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 4

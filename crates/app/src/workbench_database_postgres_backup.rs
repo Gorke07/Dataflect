@@ -83,7 +83,7 @@ impl DatabasePage {
         let (filename, extension) = match session.endpoint.engine {
             Engine::Postgres => ("postgres-backup.dump", "dump"),
             Engine::Mysql => ("mysql-backup.cydb", "cydb"),
-            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => return,
+            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => return,
         };
         let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
         self.choosing_file = true;
@@ -180,7 +180,7 @@ pub(super) fn recovery_tools_guidance(engine: Engine) -> &'static str {
         Engine::Mysql => t(
             "Install a matching client pair from one installation. MySQL 8.4 uses mysql and mysqldump. MariaDB 10.11, 11.4 and 11.8 use mariadb and mariadb-dump.",
         ),
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => t("Read-only"),
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb => t("Read-only"),
     }
 }
 

@@ -118,7 +118,7 @@ impl DatabasePage {
             if let Some(profile) = &session.profile {
                 labels.push(display_text(&profile.name));
             }
-            labels.push(display_text(&session.endpoint.database));
+            labels.push(display_text(session.endpoint.display_name()));
             labels.join(" · ")
         } else {
             self.catalog.as_ref().map_or_else(String::new, |catalog| format!("SQLite · {}", display_text(&file_label(&catalog.path))))

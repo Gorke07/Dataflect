@@ -105,12 +105,15 @@ impl DatabasePage {
             rows: copy_rows::chosen_rows(output.row_selection.rows(), cursor, preview.rows.len()),
             dialect: database::SqlDialect::Sqlite,
             relation,
+            sql_insert: true,
         })
     }
 
     /// Copy the selected rows (or the row at the cursor) of the active grid. Returns false when there is nothing to copy.
     pub(super) fn copy_grid_rows(&mut self, format: Format, cx: &mut Context<Self>) -> bool {
-        let Some(scope) = self.copy_scope().filter(|scope| !scope.rows.is_empty() && !scope.columns.is_empty()) else { return false };
+        let Some(scope) = self.copy_scope().filter(|scope| !scope.rows.is_empty() && !scope.columns.is_empty() && scope.formats().contains(&format)) else {
+            return false;
+        };
         let message = match scope.copy(format) {
             Ok(copied) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.text));
@@ -131,9 +134,9 @@ impl DatabasePage {
 
     /// Offer every copy format for the selected rows. Returns false when the active grid has no rows to copy.
     fn pick_copy_format(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(count) = self.copy_scope().map(|scope| scope.rows.len()).filter(|count| *count > 0) else { return false };
+        let Some((count, formats)) = self.copy_scope().map(|scope| (scope.rows.len(), scope.formats())).filter(|(count, _)| *count > 0) else { return false };
         let return_focus = window.focused(cx);
-        let items = Format::ALL.iter().map(|format| postgres::pick_item(format.label(), None)).collect();
+        let items = formats.iter().map(|format| postgres::pick_item(format.label(), None)).collect();
         let title = tn("Copy {} row as…", "Copy {} rows as…", count, &[]);
         let picker = cx.new(|cx| Picker::new(vec![Source::List { prefix: "", items }], &title, "", None, cx));
         self.set_postgres_picker_with_focus(
@@ -142,7 +145,7 @@ impl DatabasePage {
             move |page, _, pick, window, cx| {
                 let Pick::Item { source: 0, index } = pick else { return };
                 page.dismiss_postgres_picker(window, cx);
-                if let Some(format) = Format::ALL.get(index) {
+                if let Some(format) = formats.get(index) {
                     page.copy_grid_rows(*format, cx);
                 }
                 if let Some(focus) = &return_focus {
