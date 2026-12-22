@@ -27,6 +27,51 @@ pub(crate) struct RelationStructure {
     /// are dropped rather than refusing the report: they only add to it.
     #[serde(default, deserialize_with = "lenient")]
     pub(crate) timescale: Option<Timescale>,
+    /// ClickHouse's engine, keys and column codecs (ClickHouse only, always sent for it). Checked strictly: it
+    /// describes how the table stores and orders its rows, and the grid's paging relies on the sorting key.
+    #[serde(default)]
+    pub(crate) clickhouse: Option<ClickHouseDetails>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClickHouseDetails {
+    pub(crate) engine: String,
+    #[serde(default)]
+    pub(crate) engine_full: Option<StructureText>,
+    #[serde(default)]
+    pub(crate) sorting_key: Option<StructureText>,
+    #[serde(default)]
+    pub(crate) primary_key: Option<StructureText>,
+    #[serde(default)]
+    pub(crate) partition_key: Option<StructureText>,
+    #[serde(default)]
+    pub(crate) sampling_key: Option<StructureText>,
+    pub(crate) codecs: Vec<ClickHouseCodec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClickHouseCodec {
+    pub(crate) column: String,
+    pub(crate) codec: StructureText,
+}
+
+impl ClickHouseDetails {
+    fn valid_for(&self, structure: &RelationStructure) -> bool {
+        let text = |value: &Option<StructureText>| value.as_ref().is_none_or(|value| value.fits(TEXT_BYTES) && !value.text.is_empty());
+        let mut columns = HashSet::new();
+        short_text(&self.engine)
+            && self.engine.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && [&self.engine_full, &self.sorting_key, &self.primary_key, &self.partition_key, &self.sampling_key].into_iter().all(text)
+            && self.codecs.len() <= structure.columns.len()
+            && self.codecs.iter().all(|codec| {
+                columns.insert(&codec.column)
+                    && structure.columns.iter().any(|column| column.name == codec.column)
+                    && codec.codec.fits(TEXT_BYTES)
+                    && !codec.codec.text.is_empty()
+            })
+    }
 }
 
 /// An optional section read from any JSON value, or nothing when it does not parse.
@@ -163,8 +208,9 @@ pub(crate) struct StructureColumn {
     pub(crate) primary_key: usize,
     pub(crate) identity: bool,
     pub(crate) generated: bool,
-    /// A CockroachDB hidden column, such as the `rowid` key of a table created without a primary key: rows read with
-    /// `SELECT *` never include it. Only CockroachDB sends it.
+    /// A column rows read with `SELECT *` never include: a CockroachDB hidden column, such as the `rowid` key of a
+    /// table created without a primary key, or a ClickHouse MATERIALIZED, ALIAS or EPHEMERAL column. Only CockroachDB
+    /// and ClickHouse send it.
     #[serde(default)]
     pub(crate) hidden: bool,
 }
@@ -253,6 +299,9 @@ impl RelationStructure {
             || self.constraints.len() > ROWS
             || self.indexes.len() > ROWS
             || (engine == Engine::SqlServer && self.columns.is_empty())
+            // ClickHouse always describes its engine and keys, and no other engine has them.
+            || self.clickhouse.is_some() != (engine == Engine::ClickHouse)
+            || self.clickhouse.as_ref().is_some_and(|details| !details.valid_for(self))
         {
             return false;
         }
@@ -269,7 +318,7 @@ impl RelationStructure {
         self.columns.iter().all(|column| {
             valid_identifier_for_engine(engine, &column.name)
                 && names.insert(&column.name)
-                && (!column.hidden || engine == Engine::Cockroach)
+                && (!column.hidden || matches!(engine, Engine::Cockroach | Engine::ClickHouse))
                 && (if !engine.speaks_postgres() {
                     !column.data_type.is_empty() && column.data_type.len() <= TEXT_BYTES && !column.data_type.contains('\0')
                 } else {
@@ -327,6 +376,47 @@ impl StructureText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Replies of the real companion against ClickHouse 25.8: a MergeTree table with MATERIALIZED and ALIAS columns, a
+    /// partition key, a codec and a data-skipping index; a table without a sorting key; a view, a materialized view
+    /// and a dictionary.
+    #[test]
+    fn real_clickhouse_structures_pass_the_app_checks() {
+        use super::super::clickhouse::captured;
+        #[derive(Deserialize)]
+        struct Reply {
+            structure: RelationStructure,
+        }
+        for (reply, kind, engine) in [
+            (captured::STRUCTURE_ITEMS, "table", "MergeTree"),
+            (captured::STRUCTURE_HEAP, "table", "MergeTree"),
+            (captured::STRUCTURE_VIEW, "view", "View"),
+            (captured::STRUCTURE_MV, "materialized view", "MaterializedView"),
+            (captured::STRUCTURE_DICTIONARY, "dictionary", "Dictionary"),
+        ] {
+            let structure = serde_json::from_str::<Reply>(reply).unwrap().structure;
+            let relation = structure.relation.clone();
+            assert_eq!(relation.kind, kind);
+            assert!(structure.valid_for(Engine::ClickHouse, &relation), "{}", relation.name);
+            assert_eq!(structure.clickhouse.as_ref().map(|details| details.engine.as_str()), Some(engine));
+            assert!(structure.is_complete(), "{}", relation.name);
+            // ClickHouse's section is its alone, and it always comes with ClickHouse's reports.
+            assert!(!structure.valid_for(Engine::Mysql, &relation), "{}", relation.name);
+            let mut without = structure.clone();
+            without.clickhouse = None;
+            assert!(!without.valid_for(Engine::ClickHouse, &relation), "{}", relation.name);
+        }
+        let items = serde_json::from_str::<Reply>(captured::STRUCTURE_ITEMS).unwrap().structure;
+        let hidden: Vec<_> = items.columns.iter().filter(|column| column.hidden).map(|column| column.name.as_str()).collect();
+        assert_eq!(hidden, ["twice", "next"]);
+        let details = items.clickhouse.clone().unwrap();
+        assert_eq!(details.partition_key.map(|key| key.text).as_deref(), Some("toYYYYMM(day)"));
+        assert_eq!(details.codecs.len(), 1);
+        // A codec for a column the report does not list is refused.
+        let mut stray = items.clone();
+        stray.clickhouse.as_mut().unwrap().codecs[0].column = "missing".into();
+        assert!(!stray.valid_for(Engine::ClickHouse, &items.relation));
+    }
 
     /// Replies of the real companion against CockroachDB v25.4: a generated column with prefix and inverted indexes, a
     /// table keyed by its hidden `rowid`, and a materialized view.
@@ -537,6 +627,7 @@ mod tests {
             constraints_truncated: false,
             indexes_truncated: false,
             timescale: None,
+            clickhouse: None,
         };
         assert!(structure.valid_for(Engine::SqlServer, &relation));
         assert!(!structure.is_complete());

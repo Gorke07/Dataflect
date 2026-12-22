@@ -92,6 +92,9 @@ pub async fn run(source: &Source, format: Format, rows: Rows<'_>) -> Result<(), 
     if source.engine == "sqlserver" {
         return crate::sqlserver_export::run(source, format, rows).await;
     }
+    if source.engine == "clickhouse" {
+        return crate::clickhouse::export(source, format, rows).await;
+    }
     // CockroachDB exports through the PostgreSQL code, which picks its object list and columns
     // (`browse::relation_select`); its values arrive in the PostgreSQL wire formats.
     if !matches!(source.engine.as_str(), "postgres" | "cockroach") {

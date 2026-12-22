@@ -69,7 +69,9 @@ impl Action {
 impl DatabasePage {
     fn toggle_postgres_diagram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.available_structure(cx) else { return };
-        let Some(relation) = session.data.selected.as_ref().filter(|relation| relation.kind == "table") else { return };
+        let Some(relation) = session.data.selected.as_ref().filter(|relation| relation.kind == "table" && session.endpoint.engine.has_relationships()) else {
+            return;
+        };
         let structure = &session.data.structure;
         if structure.comparison.is_some() || !structure.snapshot.as_ref().is_some_and(|snapshot| &snapshot.relation == relation) {
             return;
@@ -278,7 +280,9 @@ impl DatabasePage {
             .when(comparing, |row| row.child(self.structure_button(session, Action::Back, available, p, cx)))
             .child(self.structure_button(session, Action::Refresh, available && session.data.selected.is_some(), p, cx))
             .when(show_compare && !diagram_open, |row| row.child(self.structure_button(session, Action::Compare, available && can_compare, p, cx)))
-            .when(!comparing && has_table, |row| row.child(self.structure_button(session, Action::Diagram, available, p, cx)))
+            .when(!comparing && has_table && session.endpoint.engine.has_relationships(), |row| {
+                row.child(self.structure_button(session, Action::Diagram, available, p, cx))
+            })
     }
 
     fn structure_button(&self, session: &Session, action: Action, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {

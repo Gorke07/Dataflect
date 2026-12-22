@@ -599,6 +599,7 @@ Click or Tab to toggle · Enter to apply
 Click to remove this filter	
 Click to sort using current values. Order stays fixed during live updates.	
 Click: details · Double-click: open · Right-click: actions	
+ClickHouse orders and indexes rows by the primary key but does not keep its values unique.	
 Client certificate profiles use read-only connections.	
 Client protocol	
 Clipboard image is empty or exceeds the 32 MiB limit	
@@ -637,6 +638,7 @@ Closing a terminal ends the programs running in it.
 Closing the window loses everything since the last save.	
 CockroachDB asked to retry the transaction because of contention. Nothing was changed. Run it again.	
 Code	
+Compression codec	
 Continuous aggregate	
 Dataflect Runtime is missing from this build.	
 Dataflect already has Full Disk Access.	
@@ -985,6 +987,14 @@ Could not look for tests: {}
 Could not minify: {}	
 Could not open the Antigravity account: {}	
 Could not open the SSH connection. Check the bastion address, trusted host key and authentication.	
+Dictionary	
+New ClickHouse connection…	
+Partition key	
+Sampling key	
+Sorting key	
+Table engine	
+The server did not answer as ClickHouse. Check the host and port of the ClickHouse HTTPS interface, usually 8443.	
+This ClickHouse release is not supported. Connect to ClickHouse 25.8.	
 Trust and connect	
 Unknown SSH host key	
 {} (hop {}) at {} presented a host key that is not on file. {} key fingerprint: {}. Compare it with the fingerprint from the server's administrator, through a channel you trust, before you trust it. Dataflect saves trusted keys in its own file and never changes ~/.ssh/known_hosts.	

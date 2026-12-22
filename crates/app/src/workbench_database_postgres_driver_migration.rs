@@ -67,8 +67,8 @@ impl MigrationStep {
                 steps.windows(2).all(|pair| pair[0].table <= pair[1].table)
                     && steps.iter().all(|step| step.add_default.is_none() && columns.insert((step.table.to_lowercase(), step.column.to_lowercase())))
             }
-            // CockroachDB has no migrations: its companion refuses them.
-            Engine::Cockroach => false,
+            // CockroachDB and ClickHouse have no migrations: their companion paths refuse them.
+            Engine::Cockroach | Engine::ClickHouse => false,
         }
     }
 
@@ -234,7 +234,7 @@ pub(in super::super) fn review_migration(
         return Err(ProbeError::Cancelled.into());
     }
     let engine = target.endpoint.engine;
-    if engine == Engine::Cockroach {
+    if matches!(engine, Engine::Cockroach | Engine::ClickHouse) {
         return Err(ProbeError::Rejected.into());
     }
     let expected = expected_statements(engine, steps, target.schema)?;
@@ -252,7 +252,7 @@ pub(in super::super) fn review_migration(
         digest,
         sql: match engine {
             Engine::Postgres => postgres_column_script(&expected),
-            Engine::Mysql | Engine::SqlServer | Engine::Cockroach => expected.join("\n"),
+            Engine::Mysql | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => expected.join("\n"),
         },
         started: AtomicBool::new(false),
     })

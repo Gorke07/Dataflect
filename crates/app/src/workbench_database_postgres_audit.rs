@@ -513,6 +513,7 @@ fn fingerprint(endpoint: &Endpoint) -> String {
         Engine::Mysql => "mysql",
         Engine::SqlServer => "sqlserver",
         Engine::Cockroach => "cockroach",
+        Engine::ClickHouse => "clickhouse",
     };
     let mut digest = Context::new(&SHA256);
     digest.update(b"codeyard-database-audit-endpoint-v1");

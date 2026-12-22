@@ -749,7 +749,9 @@ impl DatabasePage {
                     // CockroachDB reads PostgreSQL SQL.
                     Engine::Postgres | Engine::Cockroach => SqlDialect::Postgres,
                     Engine::Mysql => SqlDialect::Mysql,
-                    Engine::SqlServer => return,
+                    // Not offered for either (`pick_postgres_data_action`). MySQL's draft would not run on ClickHouse:
+                    // `CAST(NULL AS CHAR)` throws there, so a search over a Nullable column would fail.
+                    Engine::SqlServer | Engine::ClickHouse => return,
                 };
                 let Some((sql, bindings)) = select_draft(dialect, &relation.schema, &relation.name, columns, visible, &intent.applied) else { return };
                 self.new_postgres_sql(target.identity, window, cx);

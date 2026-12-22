@@ -241,7 +241,7 @@ impl TablePair<'_> {
             return match current.engine {
                 Engine::Postgres => self.postgres_index_statements(),
                 Engine::Mysql => self.mysql_index_statement(),
-                Engine::SqlServer | Engine::Cockroach => Err(ManualReason::OtherChanges),
+                Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => Err(ManualReason::OtherChanges),
             };
         }
         if !source.columns.starts_with(&target.columns) {
@@ -272,7 +272,7 @@ impl TablePair<'_> {
             Engine::Postgres => "",
             Engine::Mysql => " NULL DEFAULT NULL",
             Engine::SqlServer => " NULL",
-            Engine::Cockroach => return Err(ManualReason::OtherChanges),
+            Engine::Cockroach | Engine::ClickHouse => return Err(ManualReason::OtherChanges),
         };
         let witnesses = MigrationStep::valid_count(added.len()).then(|| (source_proof.witness(), target_proof.witness()));
         added
@@ -298,7 +298,7 @@ impl TablePair<'_> {
                         Engine::Postgres => true,
                         Engine::Mysql => kind == AppendType::MysqlInteger && backfill_default.is_none(),
                         Engine::SqlServer => backfill_default.is_none(),
-                        Engine::Cockroach => false,
+                        Engine::Cockroach | Engine::ClickHouse => false,
                     })
                     .map(|(source_witness, target_witness)| MigrationStep {
                         table: table_name.clone(),
@@ -314,7 +314,7 @@ impl TablePair<'_> {
                         Engine::Mysql => step.sql(engine, &current.schema_name).is_some(),
                         // The review compares the driver's statements with these byte for byte.
                         Engine::SqlServer => step.sql(engine, &current.schema_name).as_ref() == Some(&sql),
-                        Engine::Cockroach => false,
+                        Engine::Cockroach | Engine::ClickHouse => false,
                     });
                 Ok(Statement {
                     table: table_name.clone(),
@@ -544,7 +544,7 @@ pub(super) fn quote_identifier(engine: Engine, name: &str) -> Option<String> {
         return None;
     }
     let (open, close) = match engine {
-        Engine::Mysql => ('`', '`'),
+        Engine::Mysql | Engine::ClickHouse => ('`', '`'),
         Engine::SqlServer => ('[', ']'),
         Engine::Postgres | Engine::Cockroach => ('"', '"'),
     };

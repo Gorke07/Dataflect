@@ -237,6 +237,8 @@ fn accepts_only_closed_native_read_failure_codes_and_envelopes() {
         ("engine_mismatch", ProbeError::ReadIssue(ReadIssue::EngineMismatch)),
         ("unsupported_server_version", ProbeError::ReadIssue(ReadIssue::UnsupportedServerVersion)),
         ("transaction_retry", ProbeError::ReadIssue(ReadIssue::TransactionRetry)),
+        ("not_clickhouse", ProbeError::ReadIssue(ReadIssue::NotClickHouse)),
+        ("unsupported_clickhouse_version", ProbeError::ReadIssue(ReadIssue::UnsupportedClickHouseVersion)),
     ] {
         let receipt = format!(r#"{{"native_read_issue":{{"code":"{code}"}}}}"#);
         assert_eq!(parse(receipt.as_bytes()), Err(expected));

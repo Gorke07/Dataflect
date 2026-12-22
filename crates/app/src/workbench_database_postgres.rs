@@ -160,6 +160,11 @@ enum Engine {
     /// relationships, queries, plans and exports. Every write, recovery, import, transfer and comparison path is
     /// refused for it, in the companion and here (`validate_wire`).
     Cockroach,
+    /// ClickHouse, over its HTTPS interface. It has a read-only workspace: browsing, structure, queries, plans and
+    /// exports; it has no foreign keys, so no relationships. Every other path is refused for it, in the companion and
+    /// here (`validate_wire`).
+    #[serde(rename = "clickhouse")]
+    ClickHouse,
 }
 
 impl Engine {
@@ -169,6 +174,8 @@ impl Engine {
             Self::Mysql => Some(super::recovery_jobs_store::Engine::Mysql),
             // CockroachDB has its own BACKUP and RESTORE, which pg_dump cannot stand in for.
             Self::SqlServer | Self::Cockroach => None,
+            // ClickHouse has its own BACKUP and RESTORE, and the companion only reads it.
+            Self::ClickHouse => None,
         }
     }
 
@@ -182,12 +189,19 @@ impl Engine {
         matches!(self, Self::Postgres | Self::Cockroach)
     }
 
+    /// Whether the engine has foreign keys for the companion to read: the relationships diagram and following a
+    /// foreign key are offered only then. ClickHouse has none.
+    fn has_relationships(self) -> bool {
+        !matches!(self, Self::ClickHouse)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::Mysql => "MySQL / MariaDB",
             Self::SqlServer => "SQL Server",
             Self::Cockroach => "CockroachDB",
+            Self::ClickHouse => "ClickHouse",
         }
     }
 
@@ -197,6 +211,8 @@ impl Engine {
             Self::Mysql => 3306,
             Self::SqlServer => 1433,
             Self::Cockroach => 26257,
+            // ClickHouse's HTTPS interface; the companion never speaks its plain HTTP or native ports.
+            Self::ClickHouse => 8443,
         }
     }
 }
@@ -446,7 +462,8 @@ impl PostgresPreview {
             .map(|relation| relation.schema.clone())
             .or_else(|| session.catalog.relations.first().map(|relation| relation.schema.clone()))
             .unwrap_or_else(|| match endpoint.engine {
-                Engine::Mysql => endpoint.database.clone(),
+                // Unreachable for ClickHouse: `supports_schema_snapshot` refuses it above.
+                Engine::Mysql | Engine::ClickHouse => endpoint.database.clone(),
                 Engine::SqlServer => "dbo".into(),
                 Engine::Postgres | Engine::Cockroach => "public".into(),
             });
@@ -488,8 +505,8 @@ impl PostgresPreview {
             Engine::Postgres => database::SqlDialect::Postgres,
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
-            // Designs become DDL a workspace applies; CockroachDB has no write path here.
-            Engine::Cockroach => return None,
+            // Designs become DDL a workspace applies; CockroachDB and ClickHouse have no write path here.
+            Engine::Cockroach | Engine::ClickHouse => return None,
         };
         let schema = session
             .data
@@ -717,8 +734,8 @@ impl PostgresPreview {
     pub(super) fn write_access_label(&self) -> &'static str {
         if self.client_identity_active() {
             t("Read-only")
-        } else if self.session.as_ref().is_some_and(|session| session.endpoint.engine == Engine::Cockroach) {
-            // CockroachDB connections only read: no policy or environment can enable writes.
+        } else if self.session.as_ref().is_some_and(|session| matches!(session.endpoint.engine, Engine::Cockroach | Engine::ClickHouse)) {
+            // CockroachDB and ClickHouse connections only read: no policy or environment can enable writes.
             t("Read-only")
         } else if self.editing_armed() {
             t("Staged edits enabled")
@@ -936,7 +953,7 @@ impl DatabasePage {
     }
 
     fn prompt_database_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach];
+        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach, Engine::ClickHouse];
         let mut items: Vec<_> = engines.iter().map(|engine| pick_item(engine.label(), None)).collect();
         let recovery = (!self.postgres.connected()).then_some(items.len());
         if recovery.is_some() {
@@ -1426,6 +1443,9 @@ fn completion_matcher(endpoint: &Endpoint, tables: &[PostgresCompletionRelation]
         Engine::SqlServer => PostgresCompletion::for_sql_server(tables),
         // CockroachDB reads PostgreSQL SQL; it has no TimescaleDB.
         Engine::Cockroach => PostgresCompletion::new(tables, false),
+        // ClickHouse resolves unqualified names in the profile's database, as MySQL does, and quotes names with
+        // backticks; MySQL's completion is the closest.
+        Engine::ClickHouse => PostgresCompletion::for_mysql(&endpoint.database, tables),
     }
 }
 

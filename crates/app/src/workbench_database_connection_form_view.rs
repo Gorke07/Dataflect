@@ -459,11 +459,12 @@ fn setting_row(label: &'static str, status: Option<&'static str>, button: Option
         }))
 }
 
-const ENGINES: [(Engine, &str); 4] = [
+const ENGINES: [(Engine, &str); 5] = [
     (Engine::Postgres, "database-connection-form-engine-postgres"),
     (Engine::Mysql, "database-connection-form-engine-mysql"),
     (Engine::SqlServer, "database-connection-form-engine-sqlserver"),
     (Engine::Cockroach, "database-connection-form-engine-cockroach"),
+    (Engine::ClickHouse, "database-connection-form-engine-clickhouse"),
 ];
 
 #[derive(IntoElement)]

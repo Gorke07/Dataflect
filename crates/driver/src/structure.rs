@@ -30,6 +30,9 @@ pub struct Structure {
     /// TimescaleDB details of a hypertable or continuous aggregate; never sent for other relations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) timescale: Option<crate::timescale::Timescale>,
+    /// ClickHouse's engine, keys and codecs; never sent for other engines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) clickhouse: Option<crate::clickhouse::Details>,
 }
 
 /// `structureText`.
@@ -49,8 +52,9 @@ pub(crate) struct StructureColumn {
     pub(crate) primary_key: i64,
     pub(crate) identity: bool,
     pub(crate) generated: bool,
-    /// A CockroachDB hidden column, such as the `rowid` key of a table created without a primary key: `SELECT *`
-    /// leaves it out. Never sent for PostgreSQL, which has none.
+    /// A column `SELECT *` leaves out: a CockroachDB hidden column, such as the `rowid` key of a table created without
+    /// a primary key, or a ClickHouse MATERIALIZED, ALIAS or EPHEMERAL column. Never sent for PostgreSQL, which has
+    /// none.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) hidden: bool,
 }
@@ -160,6 +164,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             constraints_truncated: false,
             indexes_truncated: false,
             timescale: None,
+            clickhouse: None,
         };
         if object.kind == "table" || object.kind == "foreign table" {
             let statement = format!("{} LIMIT {}", if cockroach { crate::cockroach::CONSTRAINTS } else { sql::CONSTRAINTS }, ROW_LIMIT + 1);
@@ -307,6 +312,7 @@ pub async fn relation_structure_mysql(source: &Source, object: &Object) -> Resul
             constraints_truncated: false,
             indexes_truncated: false,
             timescale: None,
+            clickhouse: None,
         };
         verify_mysql_columns(conn, object, &structure.columns).await?;
         if object.kind == "view" {

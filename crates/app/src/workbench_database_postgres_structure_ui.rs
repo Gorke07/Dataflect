@@ -49,7 +49,9 @@ pub(super) fn render(
     let scroll = navigation.scroll.clone();
     let definition = snapshot.definition.as_ref().filter(|value| !value.text.is_empty());
     let kind = snapshot.relation.kind.as_str();
-    let has_constraint_section = matches!(kind, "table" | "foreign table");
+    // ClickHouse keeps its CHECK constraints only in a table's CREATE statement, which the companion does not read: an
+    // empty list there would claim there are none.
+    let has_constraint_section = matches!(kind, "table" | "foreign table") && engine != Engine::ClickHouse;
     let has_index_section = matches!(kind, "table" | "materialized view");
     let definition_unavailable = matches!(kind, "view" | "materialized view") && definition.is_none();
     div()
@@ -122,6 +124,7 @@ pub(super) fn render(
                         panel
                             .child(columns(engine, snapshot, p))
                             .children(snapshot.timescale.as_ref().map(|details| timescale(details, p)))
+                            .children(snapshot.clickhouse.as_ref().map(|details| clickhouse(details, p)))
                             .when(has_constraint_section, |panel| panel.child(constraints(snapshot, p)))
                             .when(has_index_section, |panel| panel.child(indexes(snapshot, p)))
                             .children(definition.map(|definition| render_definition(definition, p)))
@@ -139,7 +142,7 @@ pub(super) fn render(
 
 pub(in super::super) fn column_identity_label(engine: Engine) -> &'static str {
     match engine {
-        Engine::Postgres | Engine::SqlServer | Engine::Cockroach => t("Identity"),
+        Engine::Postgres | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => t("Identity"),
         Engine::Mysql => "AUTO_INCREMENT",
     }
 }
@@ -162,7 +165,8 @@ fn columns(engine: Engine, snapshot: &driver::RelationStructure, p: &Palette) ->
             if column.generated {
                 attributes.push(t("Generated").into());
             }
-            // CockroachDB's hidden columns, such as `rowid`, are not in the data grid; say why.
+            // CockroachDB's hidden columns, such as `rowid`, and ClickHouse's MATERIALIZED, ALIAS and EPHEMERAL columns
+            // are not in the data grid; say why.
             if column.hidden {
                 attributes.push(t("Hidden").into());
             }
@@ -171,6 +175,45 @@ fn columns(engine: Engine, snapshot: &driver::RelationStructure, p: &Palette) ->
         }))
         .children(snapshot.columns.is_empty().then(|| section_note("postgres-structure-columns-empty", t("No columns reported."), p)))
         .children(snapshot.columns_truncated.then(|| section_note("postgres-structure-columns-incomplete", t("Column list is incomplete."), p)))
+}
+
+/// ClickHouse's own description of a relation: its table engine, the keys that order, index, partition and sample
+/// its rows, and the compression codec of each column that has one.
+fn clickhouse(details: &driver::ClickHouseDetails, p: &Palette) -> gpui::Div {
+    let mut section = section("postgres-structure-clickhouse", "ClickHouse").child(record(
+        "postgres-structure-clickhouse-engine".into(),
+        t("Table engine").into(),
+        display_text(&details.engine),
+        details.engine_full.as_ref().map(metadata_sql),
+        p,
+    ));
+    let keys = [
+        ("postgres-structure-clickhouse-sorting-key", t("Sorting key"), &details.sorting_key),
+        ("postgres-structure-clickhouse-primary-key", t("Primary key"), &details.primary_key),
+        ("postgres-structure-clickhouse-partition-key", t("Partition key"), &details.partition_key),
+        ("postgres-structure-clickhouse-sampling-key", t("Sampling key"), &details.sampling_key),
+    ];
+    for (id, label, value) in keys {
+        if let Some(value) = value {
+            section = section.child(record(id.into(), label.into(), metadata_sql(value), None, p));
+        }
+    }
+    for (index, codec) in details.codecs.iter().enumerate() {
+        section = section.child(record(
+            format!("postgres-structure-clickhouse-codec-{index}"),
+            display_text(&codec.column),
+            t("Compression codec").into(),
+            Some(metadata_sql(&codec.codec)),
+            p,
+        ));
+    }
+    section.children(details.primary_key.is_some().then(|| {
+        section_note(
+            "postgres-structure-clickhouse-primary-key-note",
+            t("ClickHouse orders and indexes rows by the primary key but does not keep its values unique."),
+            p,
+        )
+    }))
 }
 
 /// A job's procedure as a reader knows it.

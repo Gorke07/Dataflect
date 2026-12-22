@@ -85,6 +85,12 @@ enum FormAction {
     CancelVerification,
 }
 
+/// The database a new connection starts with: ClickHouse's own `default` database, which every server has and
+/// where it resolves unqualified names; other engines have no such name, so the user types one.
+fn default_database(engine: Engine) -> &'static str {
+    if engine == Engine::ClickHouse { "default" } else { "" }
+}
+
 impl ConnectionForm {
     fn new(engine: Engine, cx: &mut Context<DatabasePage>) -> Self {
         let field = |cx: &mut Context<DatabasePage>, placeholder: &str, value: &str| {
@@ -98,7 +104,7 @@ impl ConnectionForm {
             field(cx, t("Optional unless saving"), ""),
             field(cx, "localhost", ""),
             field(cx, "", &engine.port().to_string()),
-            field(cx, "", ""),
+            field(cx, "", default_database(engine)),
             field(cx, "", ""),
         ];
         let fields_changed = [&name, &host, &port, &database, &user].map(|field| cx.observe(field, |_, _, cx| cx.notify()));
@@ -167,6 +173,9 @@ impl ConnectionForm {
             self.remember = false;
         }
         self.port.update(cx, |field, cx| field.set_text(&engine.port().to_string(), cx));
+        if self.database.read(cx).text().trim().is_empty() {
+            self.database.update(cx, |field, cx| field.set_text(default_database(engine), cx));
+        }
     }
 
     /// Spread a connection URL pasted into the Host field over the form. The password moves to the masked password

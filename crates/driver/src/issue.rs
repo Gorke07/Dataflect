@@ -21,6 +21,11 @@ pub enum Issue {
     /// CockroachDB aborted the transaction so that it can be retried (SQLSTATE 40001, `restart transaction`), as its
     /// serializable transactions do under contention. Nothing is retried here: the user runs the request again.
     TransactionRetry,
+    /// The endpoint of a ClickHouse profile did not answer as ClickHouse's HTTPS interface: another server, or not HTTP
+    /// at all.
+    NotClickHouse,
+    /// A ClickHouse server outside the release line the driver was verified against (25.8 LTS).
+    UnsupportedClickHouseVersion,
     /// An SSH bastion failure, which the Go driver replies with as `ssh_issue` and its text instead of a read issue.
     Ssh(crate::ssh::SshIssue),
 }
@@ -39,6 +44,8 @@ impl Issue {
             Self::EngineMismatch => "engine_mismatch",
             Self::UnsupportedServerVersion => "unsupported_server_version",
             Self::TransactionRetry => "transaction_retry",
+            Self::NotClickHouse => "not_clickhouse",
+            Self::UnsupportedClickHouseVersion => "unsupported_clickhouse_version",
             Self::Ssh(crate::ssh::SshIssue::TlsRequired) => "tls_failed",
             Self::Ssh(_) => "connection_failed",
         }

@@ -62,7 +62,7 @@ impl Notice {
             Self::RecoveryStatus { message, .. } => message,
             Self::RecoveryCertificateRequired(Engine::Postgres) => t("Add a CA certificate to use PostgreSQL backup and restore on Windows."),
             Self::RecoveryCertificateRequired(Engine::Mysql) => t("Add a CA certificate to use MySQL or MariaDB backup and restore."),
-            Self::RecoveryCertificateRequired(Engine::SqlServer | Engine::Cockroach) => t("Read-only"),
+            Self::RecoveryCertificateRequired(Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse) => t("Read-only"),
             Self::Imported(message) | Self::ImportIssue(message) | Self::RowsCopied(message) => message,
             Self::Failed(error) => match error {
                 driver::ProbeError::Unavailable => t("The database driver is missing from this Dataflect build."),

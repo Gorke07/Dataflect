@@ -108,7 +108,7 @@ impl DatabasePage {
         let message = match engine {
             Engine::Postgres => t("Use lowercase letters, digits and underscores. Restore only backups from a trusted source."),
             Engine::Mysql => t("Use lowercase letters and digits. Restore only backups from a trusted source."),
-            Engine::SqlServer | Engine::Cockroach => return,
+            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => return,
         };
         let picker = cx.new(|cx| Picker::new(vec![input], &title, "", None, cx).with_message(message));
         self.set_postgres_picker(
@@ -161,7 +161,7 @@ impl DatabasePage {
         let effect = match target.engine {
             Engine::Postgres => t("PostgreSQL will execute statements from this archive in the new database."),
             Engine::Mysql => t("Dataflect will recreate the tables and load the archived rows in the new database."),
-            Engine::SqlServer | Engine::Cockroach => return,
+            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => return,
         };
         let details = [
             tf("Destination {}", &[&ssh::address_label(&target)]),
@@ -277,7 +277,7 @@ fn issue_label(engine: Engine, issue: Issue) -> &'static str {
         Issue::Permissions => match engine {
             Engine::Postgres => t("Restore requires a dedicated PostgreSQL login with CREATEDB and no elevated role privileges."),
             Engine::Mysql => t("Restore requires a dedicated login with exact grants on the maintenance and new databases."),
-            Engine::SqlServer | Engine::Cockroach => t("Read-only"),
+            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => t("Read-only"),
         },
         Issue::ReviewChanged => t("The backup or destination changed. Review the restore again."),
         Issue::Unsupported => t("The archive contains objects or statements outside the supported restore scope."),

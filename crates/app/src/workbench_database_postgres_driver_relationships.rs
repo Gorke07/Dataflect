@@ -42,7 +42,7 @@ pub(in super::super) fn relationships(
     relation: &RemoteRelation,
     cancellation: &QueryCancellation,
 ) -> Result<Graph, ProbeError> {
-    if !valid_relation(endpoint.engine, relation) || endpoint.engine == Engine::SqlServer && relation.kind != "table" {
+    if !endpoint.engine.has_relationships() || !valid_relation(endpoint.engine, relation) || endpoint.engine == Engine::SqlServer && relation.kind != "table" {
         return Err(ProbeError::Rejected);
     }
     let reply: Reply = run(Request::new("object-relationships", &endpoint, &password, ca, Some(relation)), cancellation, RESPONSE_BYTES)?;
@@ -156,6 +156,17 @@ mod tests {
         assert_eq!(graph.edges()[0].name.as_deref(), Some("orders_item_id_fkey"));
         let snapshot = serde_json::from_str::<Reply>(super::super::cockroach::captured::RELATIONSHIPS_ORDERS).unwrap().snapshot;
         assert!(snapshot.graph(Engine::Postgres, &focal).is_none(), "a CockroachDB reply never answers a PostgreSQL request");
+    }
+
+    /// ClickHouse has no foreign keys: the app never asks for them, before the companion starts.
+    #[test]
+    fn clickhouse_has_no_relationships_to_ask_for() {
+        let endpoint = Endpoint::parse_for(Engine::ClickHouse, "reader@ch.example default").unwrap();
+        let relation = RemoteRelation { schema: "app".into(), name: "items".into(), kind: "table".into() };
+        let refused = relationships(endpoint, "fixture-only".into(), None, &relation, &QueryCancellation::default());
+        assert_eq!(refused.err(), Some(ProbeError::Rejected));
+        assert!(!Engine::ClickHouse.has_relationships());
+        assert!([Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach].into_iter().all(Engine::has_relationships));
     }
 
     #[test]

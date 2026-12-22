@@ -285,6 +285,9 @@ fn dialect(engine: Engine) -> Option<database::SqlDialect> {
         Engine::Mysql => Some(database::SqlDialect::Mysql),
         Engine::SqlServer => Some(database::SqlDialect::SqlServer),
         Engine::Cockroach => Some(database::SqlDialect::Postgres),
+        // No ClickHouse dialect exists here. MySQL's is the closest: backtick and double-quoted names, backslash
+        // escapes in quoted text, `#` comments. The companion checks the statement again with the same lexing.
+        Engine::ClickHouse => Some(database::SqlDialect::Mysql),
     }
 }
 

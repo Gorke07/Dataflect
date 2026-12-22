@@ -365,6 +365,7 @@ fn remote_kind_label(kind: &str) -> &'static str {
         "view" => t("View"),
         "materialized view" => t("Materialized view"),
         "foreign table" => t("Foreign table"),
+        "dictionary" => t("Dictionary"),
         _ => t("Table"),
     }
 }

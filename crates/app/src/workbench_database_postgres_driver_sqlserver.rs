@@ -56,6 +56,10 @@ impl Request<'_> {
         if self.source.engine == "cockroach" {
             return self.validate_cockroach_wire();
         }
+        // ClickHouse has its own fixed surface: reads only (`driver_clickhouse.rs`).
+        if self.source.engine == "clickhouse" {
+            return self.validate_clickhouse_wire();
+        }
         if self.source.engine != "sqlserver" {
             return Ok(());
         }

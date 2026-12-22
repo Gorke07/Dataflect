@@ -6233,3 +6233,13 @@ New CockroachDB connection…	Yeni CockroachDB bağlantısı…
 The server is a different database engine than this connection names. Choose CockroachDB for a CockroachDB server and PostgreSQL for a PostgreSQL server.	Sunucu, bu bağlantının belirttiğinden farklı bir veritabanı motoru. CockroachDB sunucusu için CockroachDB'yi, PostgreSQL sunucusu için PostgreSQL'i seçin.
 This CockroachDB release is not supported. Connect to CockroachDB v25.	Bu CockroachDB sürümü desteklenmiyor. CockroachDB v25'e bağlanın.
 CockroachDB asked to retry the transaction because of contention. Nothing was changed. Run it again.	CockroachDB, çakışma nedeniyle işlemin yeniden denenmesini istedi. Hiçbir şey değiştirilmedi. Yeniden çalıştırın.
+New ClickHouse connection…	Yeni ClickHouse bağlantısı…
+The server did not answer as ClickHouse. Check the host and port of the ClickHouse HTTPS interface, usually 8443.	Sunucu ClickHouse olarak yanıt vermedi. ClickHouse HTTPS arayüzünün ana makinesini ve bağlantı noktasını (genellikle 8443) denetleyin.
+This ClickHouse release is not supported. Connect to ClickHouse 25.8.	Bu ClickHouse sürümü desteklenmiyor. ClickHouse 25.8'e bağlanın.
+Dictionary	Sözlük
+Table engine	Tablo motoru
+Sorting key	Sıralama anahtarı
+Partition key	Bölümleme anahtarı
+Sampling key	Örnekleme anahtarı
+Compression codec	Sıkıştırma kodeki
+ClickHouse orders and indexes rows by the primary key but does not keep its values unique.	ClickHouse satırları birincil anahtara göre sıralar ve dizinler, ancak değerlerinin benzersiz kalmasını sağlamaz.

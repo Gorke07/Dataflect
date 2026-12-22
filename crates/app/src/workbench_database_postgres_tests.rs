@@ -6,6 +6,9 @@ pub(super) mod sqlserver;
 #[path = "workbench_database_postgres_cockroach_tests.rs"]
 mod cockroach;
 
+#[path = "workbench_database_postgres_clickhouse_tests.rs"]
+mod clickhouse;
+
 #[test]
 fn postgres_connection_test_parses_hosts_without_accepting_dsn_options() {
     let endpoint = Endpoint::parse("me@example.org@db.example.com inventory").unwrap();

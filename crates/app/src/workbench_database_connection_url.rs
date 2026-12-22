@@ -24,6 +24,9 @@ pub(super) fn parse(text: &str) -> Option<ConnectionUrl> {
         "cockroachdb" | "cockroach" => Engine::Cockroach,
         "mysql" | "mariadb" => Engine::Mysql,
         "sqlserver" | "mssql" => Engine::SqlServer,
+        // Dataflect reads ClickHouse only over its HTTPS interface, whichever of the two schemes names it; a URL's port
+        // for the native or plain HTTP interface fails the TLS handshake instead of downgrading.
+        "clickhouse" | "clickhouses" => Engine::ClickHouse,
         _ => return None,
     };
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
@@ -124,6 +127,20 @@ mod tests {
         assert_eq!(parse("COCKROACH://crdb.example/app").unwrap().engine, Engine::Cockroach);
         // A PostgreSQL URL names PostgreSQL even when its port is CockroachDB's.
         assert_eq!(parse("postgresql://crdb.example:26257/app").unwrap().engine, Engine::Postgres);
+        let url = parse("clickhouses://reader:p%23ss@ch.example:8443/default?secure=true").unwrap();
+        assert_eq!(
+            url,
+            ConnectionUrl {
+                engine: Engine::ClickHouse,
+                host: "ch.example".into(),
+                port: Some(8443),
+                database: Some("default".into()),
+                user: Some("reader".into()),
+                password: Some("p#ss".into()),
+            }
+        );
+        let plain = parse("ClickHouse://ch.example/analytics").unwrap();
+        assert_eq!((plain.engine, plain.port, plain.database.as_deref()), (Engine::ClickHouse, None, Some("analytics")));
     }
 
     #[gpui::test]

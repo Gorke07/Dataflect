@@ -26,6 +26,9 @@ pub(super) mod sql_server;
 
 #[path = "workbench_database_postgres_driver_cockroach.rs"]
 pub(super) mod cockroach;
+
+#[path = "workbench_database_postgres_driver_clickhouse.rs"]
+pub(super) mod clickhouse;
 use sql_server::valid_sql_server_identifier;
 
 #[path = "workbench_database_postgres_driver_recovery_cancel.rs"]
@@ -38,7 +41,7 @@ pub(super) use edits::{ApplyError, ReviewedUpdate, UpdateDraft, WriteEnvironment
 
 #[path = "workbench_database_postgres_driver_structure.rs"]
 mod structure;
-pub(super) use structure::{RelationStructure, StructureText, Timescale, structure};
+pub(super) use structure::{ClickHouseDetails, RelationStructure, StructureText, Timescale, structure};
 
 #[path = "workbench_database_postgres_driver_schema.rs"]
 pub(super) mod schema;
@@ -125,6 +128,7 @@ impl RemoteCatalog {
                 "view" => crate::i18n::t("View"),
                 "materialized view" => crate::i18n::t("Materialized view"),
                 "foreign table" => crate::i18n::t("Foreign table"),
+                "dictionary" => crate::i18n::t("Dictionary"),
                 _ => crate::i18n::t("Table"),
             },
         }
@@ -191,6 +195,12 @@ pub(super) enum ReadIssue {
     UnsupportedServerVersion,
     /// CockroachDB aborted the read so it could be retried, as its serializable transactions do under contention.
     TransactionRetry,
+    /// The endpoint of a ClickHouse connection did not answer as ClickHouse's HTTPS interface.
+    #[serde(rename = "not_clickhouse")]
+    NotClickHouse,
+    /// A ClickHouse release outside the line the companion was verified against.
+    #[serde(rename = "unsupported_clickhouse_version")]
+    UnsupportedClickHouseVersion,
 }
 
 impl ReadIssue {
@@ -218,6 +228,8 @@ impl ReadIssue {
             ),
             Self::UnsupportedServerVersion => t("This CockroachDB release is not supported. Connect to CockroachDB v25."),
             Self::TransactionRetry => t("CockroachDB asked to retry the transaction because of contention. Nothing was changed. Run it again."),
+            Self::NotClickHouse => t("The server did not answer as ClickHouse. Check the host and port of the ClickHouse HTTPS interface, usually 8443."),
+            Self::UnsupportedClickHouseVersion => t("This ClickHouse release is not supported. Connect to ClickHouse 25.8."),
         }
     }
 }
@@ -380,8 +392,8 @@ pub(super) fn session_activity(endpoint: &Endpoint, password: &str, ca: Option<&
     let (operation, columns): (_, &[&str]) = match endpoint.engine {
         Engine::Postgres => ("native-postgres-session-activity", &["Session ID", "State", "State age (s)", "Wait / stage", "Blocking sessions"]),
         Engine::Mysql => ("session-activity", &["Session ID", "State", "State age (s)", "Wait / stage"]),
-        // CockroachDB session activity is not offered: its companion refuses it.
-        Engine::SqlServer | Engine::Cockroach => return Err(ProbeError::Rejected),
+        // CockroachDB and ClickHouse session activity is not offered: their companion paths refuse it.
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse => return Err(ProbeError::Rejected),
     };
     let reply: GridReply = run(Request::new(operation, endpoint, password, ca, None), cancellation, GRID_RESPONSE_BYTES)?;
     if reply.grid.columns != columns || reply.grid.hidden_columns != 0 {
@@ -970,6 +982,7 @@ impl<'a> Request<'a> {
                 Engine::Mysql => "mysql",
                 Engine::SqlServer => "sqlserver",
                 Engine::Cockroach => "cockroach",
+                Engine::ClickHouse => "clickhouse",
             },
             host: &endpoint.host,
             port: endpoint.port,
@@ -1206,7 +1219,8 @@ impl CatalogReply {
 fn valid_relation(engine: Engine, relation: &RemoteRelation) -> bool {
     (matches!(relation.kind.as_str(), "table" | "view")
         || engine == Engine::Postgres && matches!(relation.kind.as_str(), "materialized view" | "foreign table")
-        || engine == Engine::Cockroach && relation.kind == "materialized view")
+        || engine == Engine::Cockroach && relation.kind == "materialized view"
+        || engine == Engine::ClickHouse && matches!(relation.kind.as_str(), "materialized view" | "dictionary"))
         && valid_identifier_for_engine(engine, &relation.schema)
         && valid_identifier_for_engine(engine, &relation.name)
 }

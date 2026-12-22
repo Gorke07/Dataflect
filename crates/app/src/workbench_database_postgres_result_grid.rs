@@ -381,6 +381,7 @@ impl DatabasePage {
         }
         self.postgres.session.as_ref().filter(|session| {
             key.is_current(session)
+                && session.endpoint.engine.has_relationships()
                 && session.can_open_sql()
                 && !session.data.edit.has_pending()
                 && session.data.selected.as_ref().is_some_and(|relation| relation.kind == "table")
@@ -400,6 +401,8 @@ impl DatabasePage {
             Engine::Postgres | Engine::Cockroach => database::SqlDialect::Postgres,
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
+            // Unreachable: `postgres_foreign_key_source` refuses ClickHouse, which has no foreign keys.
+            Engine::ClickHouse => return,
         };
         let (id, token) = self.postgres.start_work(WorkKind::ReadingStructure);
         let task = cx.background_spawn(async move {
@@ -503,7 +506,8 @@ impl DatabasePage {
         let dialect = match session.endpoint.engine {
             // Copied rows become PostgreSQL text, which CockroachDB reads.
             Engine::Postgres | Engine::Cockroach => database::SqlDialect::Postgres,
-            Engine::Mysql => database::SqlDialect::Mysql,
+            // ClickHouse reads MySQL's literals: doubled or backslash-escaped quotes, X'..' bytes, backtick names.
+            Engine::Mysql | Engine::ClickHouse => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
         };
         let (preview, widths, navigation, relation) = if session.sql_active() {
