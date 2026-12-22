@@ -39,6 +39,11 @@ impl Intent {
 impl Selection {
     fn title(&self) -> &'static str {
         match self {
+            // A MongoDB grid's search box is its filter document.
+            Self::Relation { relation, browse } if driver::mongodb::KINDS.contains(&relation.kind.as_str()) && browse.search.is_some() => {
+                t("Export all matching documents")
+            }
+            Self::Relation { relation, .. } if driver::mongodb::KINDS.contains(&relation.kind.as_str()) => t("Export all documents"),
             Self::Relation { browse, .. } if browse.search.is_some() || !browse.filters.is_empty() => t("Export all matching rows"),
             // A Redis key: its whole value, every element.
             Self::Relation { relation, .. } if driver::redis::KINDS.contains(&relation.kind.as_str()) => t("Export the whole key"),
@@ -228,8 +233,8 @@ impl DatabasePage {
 mod tests;
 
 /// Whether the companion exports views and materialized views (and ClickHouse dictionaries) as well as tables:
-/// PostgreSQL, MySQL, CockroachDB, ClickHouse and DuckDB (tables and views) do, and Redis exports every key it lists;
-/// SQL Server exports tables only.
+/// PostgreSQL, MySQL, CockroachDB, ClickHouse and DuckDB (tables and views) do, Redis exports every key it lists and
+/// MongoDB every collection, view and time series collection; SQL Server exports tables only.
 pub(super) fn exports_every_relation(engine: Engine) -> bool {
-    engine.supports_full_workspace() || matches!(engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis)
+    engine.supports_full_workspace() || matches!(engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb)
 }

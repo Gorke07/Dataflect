@@ -101,6 +101,9 @@ pub async fn run(source: &Source, format: Format, rows: Rows<'_>) -> Result<(), 
     if source.engine == "redis" {
         return crate::redis::export(source, format, rows).await;
     }
+    if source.engine == "mongodb" {
+        return crate::mongo::export(source, format, rows).await;
+    }
     // CockroachDB exports through the PostgreSQL code, which picks its object list and columns
     // (`browse::relation_select`); its values arrive in the PostgreSQL wire formats.
     if !matches!(source.engine.as_str(), "postgres" | "cockroach") {

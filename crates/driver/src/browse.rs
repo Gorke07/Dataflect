@@ -12,12 +12,12 @@ pub(crate) const OBJECT_LIMIT: usize = 1000;
 /// Rows in one page of an opened object (`pageSize`).
 pub(crate) const PAGE_SIZE: usize = 50;
 /// The last page an opened object can show (`maxBrowsePage`).
-const MAX_PAGE: u64 = 1_000_000;
+pub(crate) const MAX_PAGE: u64 = 1_000_000;
 /// The longest time a cursor may carry, in bytes.
 const CURSOR_TIME_LIMIT: usize = 128;
 /// Row filters and sort columns per request (`dataFilterLimit`, `dataSortLimit`).
 const FILTER_LIMIT: usize = 5;
-const SORT_LIMIT: usize = 5;
+pub(crate) const SORT_LIMIT: usize = 5;
 /// The longest filter or search value, in bytes (`dataFilterTermLimit`).
 const TERM_LIMIT: usize = 256;
 /// The longest column name a browse request may name (`sqlIdentifierLimit`).

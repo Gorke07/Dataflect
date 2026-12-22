@@ -50,7 +50,8 @@ pub(super) fn render(
     let definition = snapshot.definition.as_ref().filter(|value| !value.text.is_empty());
     let kind = snapshot.relation.kind.as_str();
     let has_constraint_section = has_constraint_section(engine, kind);
-    let has_index_section = matches!(kind, "table" | "materialized view");
+    // A MongoDB collection and time series collection have indexes; a view has none of its own.
+    let has_index_section = matches!(kind, "table" | "materialized view") || engine == Engine::MongoDb && kind != "view";
     let definition_unavailable = matches!(kind, "view" | "materialized view") && definition.is_none();
     div()
         .id("postgres-structure")
@@ -124,6 +125,7 @@ pub(super) fn render(
                             .children(snapshot.timescale.as_ref().map(|details| timescale(details, p)))
                             .children(snapshot.clickhouse.as_ref().map(|details| clickhouse(details, p)))
                             .children(snapshot.redis.as_ref().map(|details| redis(details, kind, p)))
+                            .children(snapshot.mongodb.as_ref().map(|details| mongodb(details, p)))
                             .when(has_constraint_section, |panel| panel.child(constraints(snapshot, p)))
                             .when(has_index_section, |panel| panel.child(indexes(snapshot, p)))
                             .children(definition.map(|definition| render_definition(definition, p)))
@@ -143,12 +145,12 @@ pub(super) fn render(
 /// CREATE statement, which the companion does not read: an empty list there would claim there are none. DuckDB reports
 /// its constraints, so its tables show them like PostgreSQL's.
 fn has_constraint_section(engine: Engine, kind: &str) -> bool {
-    matches!(kind, "table" | "foreign table") && !matches!(engine, Engine::ClickHouse | Engine::Redis)
+    matches!(kind, "table" | "foreign table") && !matches!(engine, Engine::ClickHouse | Engine::Redis | Engine::MongoDb)
 }
 
 pub(in super::super) fn column_identity_label(engine: Engine) -> &'static str {
     match engine {
-        Engine::Postgres | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => t("Identity"),
+        Engine::Postgres | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => t("Identity"),
         Engine::Mysql => "AUTO_INCREMENT",
     }
 }
@@ -161,11 +163,18 @@ fn columns(engine: Engine, snapshot: &driver::RelationStructure, p: &Palette) ->
     section("postgres-structure-columns", t("Columns"))
         .children(snapshot.columns.iter().enumerate().map(|(index, column)| {
             let mut attributes = vec![display_text(&column.data_type)];
+            // A MongoDB field's types come with how often the sample showed each, and how many documents had it.
+            let field = snapshot.mongodb.as_ref().and_then(|details| details.fields.get(index).map(|field| (field, details.sampled)));
+            if let Some((field, sampled)) = field {
+                let types = field.types.iter().map(|entry| format!("{} ×{}", display_text(&entry.name), entry.count)).collect::<Vec<_>>();
+                attributes = vec![types.join(", "), tf("In {} of {} sampled documents", &[&field.count, &sampled])];
+            }
             if column.primary_key > 0 {
                 attributes.push(tf("Primary key {}", &[&column.primary_key]));
             }
-            // A Redis key's grid columns are not SQL columns: nullability means nothing there.
-            if engine != Engine::Redis {
+            // A Redis key's grid columns and a MongoDB document's fields are not SQL columns: nullability means nothing
+            // there (a MongoDB field's presence is counted above).
+            if !engine.has_console() {
                 attributes.push(if column.nullable { t("Nullable").into() } else { "NOT NULL".into() });
             }
             if column.identity {
@@ -252,6 +261,61 @@ fn redis(details: &driver::RedisDetails, kind: &str, p: &Palette) -> gpui::Div {
     if let Some(length) = details.length {
         let detail = if kind == "string" { bytes(length) } else { tn("{} element", "{} elements", count(length), &[]) };
         section = section.child(record("postgres-structure-redis-length".into(), t("Length").into(), detail, None, p));
+    }
+    section
+}
+
+/// MongoDB's own description of a collection: its type, estimated count and sample, and the options it was created
+/// with: capped size, time series fields, document expiry, validator, or a view's source and pipeline.
+fn mongodb(details: &driver::MongoDetails, p: &Palette) -> gpui::Div {
+    let kind = match details.collection_type.as_str() {
+        "view" => t("View"),
+        "timeseries" => t("Time series collection"),
+        _ => t("Collection"),
+    };
+    let mut section = section("postgres-structure-mongodb", "MongoDB").child(record(
+        "postgres-structure-mongodb-type".into(),
+        t("Collection type").into(),
+        kind.into(),
+        None,
+        p,
+    ));
+    // `MongoDetails::valid_for` admits no negative count, so each fits a `usize` on the 64-bit targets the app builds for.
+    let count = |value: i64| usize::try_from(value).unwrap_or(usize::MAX);
+    if let Some(estimated) = details.estimated_count {
+        let value = tn("{} document", "{} documents", count(estimated), &[]);
+        section = section.child(record("postgres-structure-mongodb-count".into(), t("Estimated count").into(), value, None, p));
+    }
+    let sampled = tn("{} document", "{} documents", details.sampled as usize, &[]);
+    section = section.child(record("postgres-structure-mongodb-sampled".into(), t("Fields sampled from").into(), sampled, None, p));
+    if let Some(capped) = &details.capped {
+        let mut value = tn("{} byte", "{} bytes", count(capped.size), &[]);
+        if let Some(max) = capped.max {
+            value = format!("{value} · {}", tn("at most {} document", "at most {} documents", count(max), &[]));
+        }
+        section = section.child(record("postgres-structure-mongodb-capped".into(), t("Capped").into(), value, None, p));
+    }
+    if let Some(series) = &details.timeseries {
+        section = section.child(record("postgres-structure-mongodb-time-field".into(), t("Time field").into(), display_text(&series.time_field), None, p));
+        if let Some(meta) = &series.meta_field {
+            section = section.child(record("postgres-structure-mongodb-meta-field".into(), t("Meta field").into(), display_text(meta), None, p));
+        }
+        if let Some(granularity) = &series.granularity {
+            section = section.child(record("postgres-structure-mongodb-granularity".into(), t("Granularity").into(), display_text(granularity), None, p));
+        }
+    }
+    if let Some(seconds) = details.expire_after_seconds {
+        let value = tn("{} second", "{} seconds", count(seconds), &[]);
+        section = section.child(record("postgres-structure-mongodb-expire".into(), t("Documents expire after").into(), value, None, p));
+    }
+    if let Some(validator) = &details.validator {
+        let rules = [&details.validation_level, &details.validation_action].into_iter().flatten().map(|text| display_text(text)).collect::<Vec<_>>();
+        let value = if rules.is_empty() { t("Validator").to_owned() } else { rules.join(" · ") };
+        section = section.child(record("postgres-structure-mongodb-validator".into(), t("Validation").into(), value, Some(metadata_sql(validator)), p));
+    }
+    if let Some(source) = &details.view_on {
+        let pipeline = details.pipeline.as_ref().map(metadata_sql);
+        section = section.child(record("postgres-structure-mongodb-view".into(), t("View of").into(), display_text(source), pipeline, p));
     }
     section
 }
@@ -626,5 +690,6 @@ mod tests {
         assert!(!has_constraint_section(Engine::DuckDb, "view"));
         assert!(!has_constraint_section(Engine::ClickHouse, "table"));
         assert!(!has_constraint_section(Engine::Redis, "hash"));
+        assert!(!has_constraint_section(Engine::MongoDb, "collection"));
     }
 }

@@ -206,7 +206,9 @@ fn general(form: &ConnectionForm, validation: &FieldValidation, actions: &Action
     let name = field("database-connection-form-name", t("Connection name"), &form.name, validation.name);
     let host = field("database-connection-form-host", t("Host"), &form.host, validation.host);
     let port = field("database-connection-form-port", t("Port"), &form.port, validation.port);
-    let database = field("database-connection-form-database", t("Database"), &form.database, validation.database);
+    // A MongoDB profile's database is where its user is defined, and the console's default database.
+    let database_label = if form.engine == Engine::MongoDb { t("Authentication database") } else { t("Database") };
+    let database = field("database-connection-form-database", database_label, &form.database, validation.database);
     let user = field("database-connection-form-user", t("Username"), &form.user, validation.user);
     let status = if form.password.is_some() { t("Password entered") } else { t("No password entered") };
     div()
@@ -459,13 +461,14 @@ fn setting_row(label: &'static str, status: Option<&'static str>, button: Option
         }))
 }
 
-const ENGINES: [(Engine, &str); 6] = [
+const ENGINES: [(Engine, &str); 7] = [
     (Engine::Postgres, "database-connection-form-engine-postgres"),
     (Engine::Mysql, "database-connection-form-engine-mysql"),
     (Engine::SqlServer, "database-connection-form-engine-sqlserver"),
     (Engine::Cockroach, "database-connection-form-engine-cockroach"),
     (Engine::ClickHouse, "database-connection-form-engine-clickhouse"),
     (Engine::Redis, "database-connection-form-engine-redis"),
+    (Engine::MongoDb, "database-connection-form-engine-mongodb"),
 ];
 
 #[derive(IntoElement)]

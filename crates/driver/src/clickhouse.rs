@@ -820,6 +820,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             timescale: None,
             clickhouse: None,
             redis: None,
+            mongodb: None,
         };
         if object.kind == "table" {
             for (position, part) in key.iter().enumerate() {

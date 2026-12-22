@@ -369,14 +369,18 @@ impl Session {
     pub(super) fn can_disarm_active_edits(&self) -> bool {
         match self.endpoint.engine {
             Engine::Postgres => !self.has_pending_edits(),
-            Engine::Mysql | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => !self.data.edit.has_pending(),
+            Engine::Mysql | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => {
+                !self.data.edit.has_pending()
+            }
         }
     }
 
     pub(super) fn disarm_active_edits(&mut self) {
         match self.endpoint.engine {
             Engine::Postgres => self.disarm_edits(),
-            Engine::Mysql | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => self.data.edit.armed = false,
+            Engine::Mysql | Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => {
+                self.data.edit.armed = false
+            }
         }
     }
 

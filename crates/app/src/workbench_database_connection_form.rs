@@ -92,6 +92,9 @@ fn default_database(engine: Engine) -> &'static str {
     match engine {
         Engine::ClickHouse => "default",
         Engine::Redis => "0",
+        // MongoDB's `admin`, where server-wide users are defined: the profile's database is the authentication
+        // database (`authSource`).
+        Engine::MongoDb => "admin",
         _ => "",
     }
 }

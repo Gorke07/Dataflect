@@ -36,6 +36,9 @@ pub struct Structure {
     /// A Redis key's type, encoding, expiry, memory and length; never sent for other engines.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) redis: Option<crate::redis::Details>,
+    /// A MongoDB collection's sampled fields, options and estimated count; never sent for other engines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mongodb: Option<crate::mongo::Details>,
 }
 
 /// `structureText`.
@@ -169,6 +172,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             timescale: None,
             clickhouse: None,
             redis: None,
+            mongodb: None,
         };
         if object.kind == "table" || object.kind == "foreign table" {
             let statement = format!("{} LIMIT {}", if cockroach { crate::cockroach::CONSTRAINTS } else { sql::CONSTRAINTS }, ROW_LIMIT + 1);
@@ -318,6 +322,7 @@ pub async fn relation_structure_mysql(source: &Source, object: &Object) -> Resul
             timescale: None,
             clickhouse: None,
             redis: None,
+            mongodb: None,
         };
         verify_mysql_columns(conn, object, &structure.columns).await?;
         if object.kind == "view" {

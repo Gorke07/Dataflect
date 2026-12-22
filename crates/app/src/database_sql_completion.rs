@@ -50,6 +50,17 @@ pub(crate) struct PostgresCompletion {
     sql_server: Option<Vec<PostgresCompletionRelation>>,
     /// A Redis console: the command names it offers for a line's first word, and nothing else (no SQL).
     redis: Option<&'static [&'static str]>,
+    /// A MongoDB console: the names it offers, and nothing else (no SQL).
+    mongodb: Option<MongoNames>,
+}
+
+/// What a MongoDB console completes: method names after a `.`, command names inside a quoted first key, and stage and
+/// operator names for a word starting with `$`.
+#[derive(Clone, Copy)]
+pub(crate) struct MongoNames {
+    pub(crate) methods: &'static [&'static str],
+    pub(crate) commands: &'static [&'static str],
+    pub(crate) operators: &'static [&'static str],
 }
 
 impl PostgresCompletion {
@@ -61,7 +72,14 @@ impl PostgresCompletion {
         if timescale {
             items.extend(timescale_function_candidates().map(|(label, insert_text)| CodeSuggestion { label, insert_text }));
         }
-        Self { dialect: SqlDialect::Postgres, state: scoped_state(state, items, SqlDialect::Postgres, '"'), mysql_prefix: None, sql_server: None, redis: None }
+        Self {
+            dialect: SqlDialect::Postgres,
+            state: scoped_state(state, items, SqlDialect::Postgres, '"'),
+            mysql_prefix: None,
+            sql_server: None,
+            redis: None,
+            mongodb: None,
+        }
     }
 
     pub(crate) fn for_mysql(database: &str, catalog: &[PostgresCompletionRelation]) -> Self {
@@ -70,21 +88,51 @@ impl PostgresCompletion {
         let schema = mysql_schema(database, catalog);
         let items = catalog.iter().filter(|table| Some(table.schema.as_str()) == schema).flat_map(|table| server_candidates(table, '`')).collect::<Vec<_>>();
         let mysql_prefix = schema.map(|schema| format!("{}.", quote(schema, '`')));
-        Self { dialect: SqlDialect::Mysql, state: scoped_state(state, items, SqlDialect::Mysql, '`'), mysql_prefix, sql_server: None, redis: None }
+        Self {
+            dialect: SqlDialect::Mysql,
+            state: scoped_state(state, items, SqlDialect::Mysql, '`'),
+            mysql_prefix,
+            sql_server: None,
+            redis: None,
+            mongodb: None,
+        }
     }
 
     pub(crate) fn for_sql_server(catalog: &[PostgresCompletionRelation]) -> Self {
-        Self { dialect: SqlDialect::SqlServer, state: CompletionState::for_document(), mysql_prefix: None, sql_server: Some(catalog.to_vec()), redis: None }
+        Self {
+            dialect: SqlDialect::SqlServer,
+            state: CompletionState::for_document(),
+            mysql_prefix: None,
+            sql_server: Some(catalog.to_vec()),
+            redis: None,
+            mongodb: None,
+        }
     }
 
     /// A Redis console line: `commands` complete its first word. Redis has no SQL, so no SQL fix or catalog applies.
     pub(crate) fn for_redis(commands: &'static [&'static str]) -> Self {
-        Self { dialect: SqlDialect::Postgres, state: CompletionState::for_document(), mysql_prefix: None, sql_server: None, redis: Some(commands) }
+        Self {
+            dialect: SqlDialect::Postgres,
+            state: CompletionState::for_document(),
+            mysql_prefix: None,
+            sql_server: None,
+            redis: Some(commands),
+            mongodb: None,
+        }
+    }
+
+    /// A MongoDB console text (`mongo_console.rs` in the companion). MongoDB has no SQL, so no SQL fix or catalog
+    /// applies.
+    pub(crate) fn for_mongodb(names: MongoNames) -> Self {
+        Self { dialect: SqlDialect::Postgres, state: CompletionState::for_document(), mysql_prefix: None, sql_server: None, redis: None, mongodb: Some(names) }
     }
 
     pub(crate) fn suggestions(&self, sql: &str, caret: usize, explicit: bool) -> Vec<Suggestion> {
         if let Some(commands) = self.redis {
             return redis_suggestions(commands, sql, caret, explicit);
+        }
+        if let Some(names) = self.mongodb {
+            return mongodb_suggestions(names, sql, caret, explicit);
         }
         if let Some(fix) = null_fix(sql, caret, self.dialect) {
             return vec![fix];
@@ -113,6 +161,34 @@ fn redis_suggestions(commands: &[&str], line: &str, caret: usize, explicit: bool
     commands
         .iter()
         .filter(|&&name| name.len() >= word.len() && name.as_bytes()[..word.len()].eq_ignore_ascii_case(word.as_bytes()) && &line[start..end] != name)
+        .map(|name| Suggestion { start, end, label: (*name).to_owned(), insertion: (*name).to_owned() })
+        .collect()
+}
+
+/// The names that continue the word before the caret: a `$` word offers stages and operators, a word after a `.`
+/// offers methods, and a word right after a `"` offers command names. A word is letters, digits, `_` and a leading
+/// `$`. Without `explicit` an empty word offers nothing.
+fn mongodb_suggestions(names: MongoNames, text: &str, caret: usize, explicit: bool) -> Vec<Suggestion> {
+    let Some(before) = text.get(..caret) else { return Vec::new() };
+    let part = |char: char| char.is_ascii_alphanumeric() || char == '_' || char == '$';
+    let start = before.char_indices().rev().take_while(|(_, char)| part(*char)).last().map_or(caret, |(index, _)| index);
+    let word = &before[start..];
+    if word.is_empty() && !explicit || word[1.min(word.len())..].contains('$') {
+        return Vec::new();
+    }
+    let end = caret + text[caret..].find(|char: char| !part(char)).unwrap_or(text.len() - caret);
+    let candidates: &[&str] = if word.starts_with('$') {
+        names.operators
+    } else {
+        match before[..start].chars().next_back() {
+            Some('.') => names.methods,
+            Some('"') => names.commands,
+            _ => return Vec::new(),
+        }
+    };
+    candidates
+        .iter()
+        .filter(|&&name| name.len() > word.len() && name.starts_with(word) || word.is_empty())
         .map(|name| Suggestion { start, end, label: (*name).to_owned(), insertion: (*name).to_owned() })
         .collect()
 }
@@ -221,6 +297,29 @@ fn quote(name: &str, delimiter: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mongodb_texts_complete_methods_commands_and_operators() {
+        let mongodb = PostgresCompletion::for_mongodb(MongoNames {
+            methods: &["find", "findOne", "getSiblingDB"],
+            commands: &["find", "listIndexes"],
+            operators: &["$group", "$gt", "$gte", "$match"],
+        });
+        let labels = |text: &str, caret: usize, explicit: bool| mongodb.suggestions(text, caret, explicit).into_iter().map(|s| s.label).collect::<Vec<_>>();
+        assert_eq!(labels("db.users.fi", 11, false), ["find", "findOne"]);
+        assert_eq!(labels("db.get", 6, false), ["getSiblingDB"]);
+        assert_eq!(labels(r#"db.c.find({"age": {"$g"#, 22, false), ["$group", "$gt", "$gte"]);
+        assert_eq!(labels(r#"{"li"#, 4, false), ["listIndexes"]);
+        let replaced = mongodb.suggestions("db.c.fi({})", 6, false);
+        assert_eq!((replaced[0].start, replaced[0].end), (5, 7));
+        // Plain words, SQL, an empty word and a full name get nothing; an explicit request after a dot lists methods.
+        assert!(labels("SELECT", 6, false).is_empty());
+        assert!(labels("db.c.", 5, false).is_empty());
+        assert_eq!(labels("db.c.", 5, true).len(), 3);
+        assert!(labels("x = NULL", 8, true).is_empty());
+        assert_eq!(labels("db.c.find", 9, false), ["findOne"]);
+        assert!(labels("$gte", 4, false).is_empty());
+    }
 
     #[test]
     fn redis_lines_complete_their_command_name_only() {

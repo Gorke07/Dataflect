@@ -6278,3 +6278,41 @@ Not every key is listed. Search all databases by part of a key name, or open an 
 No matching keys	Eşleşen anahtar yok
 No readable key matches this exact name.	Bu tam adla eşleşen okunabilir bir anahtar yok.
 No keys	Anahtar yok
+New MongoDB connection…	Yeni MongoDB bağlantısı…
+Authentication database	Kimlik doğrulama veritabanı
+The server did not answer as MongoDB. Dataflect reads MongoDB's own server, not FerretDB or other compatible servers.	Sunucu MongoDB olarak yanıt vermedi. Dataflect, FerretDB veya diğer uyumlu sunucuları değil, MongoDB'nin kendi sunucusunu okur.
+This MongoDB server is not supported. Connect to MongoDB 7.0 or 8 directly, not through mongos or to an arbiter. Amazon DocumentDB and Azure Cosmos DB are not supported.	Bu MongoDB sunucusu desteklenmiyor. mongos üzerinden veya bir hakem (arbiter) düğümüne değil, doğrudan MongoDB 7.0 ya da 8 sunucusuna bağlanın. Amazon DocumentDB ve Azure Cosmos DB desteklenmez.
+Dataflect runs only MongoDB reads: find, aggregate without $out or $merge, counts, distinct values, indexes and statistics. Writes, JavaScript ($where, $function) and administration commands are not run.	Dataflect yalnızca MongoDB okumalarını çalıştırır: find, $out veya $merge içermeyen aggregate, sayımlar, ayrık değerler, dizinler ve istatistikler. Yazma, JavaScript ($where, $function) ve yönetim komutları çalıştırılmaz.
+Enter one command such as db.users.find({"age": {"$gte": 30}}), or a JSON command document. Arguments are Extended JSON with quoted keys, not JavaScript.	db.users.find({"age": {"$gte": 30}}) gibi tek bir komut veya bir JSON komut belgesi girin. Bağımsız değişkenler JavaScript değil, anahtarları tırnaklı Extended JSON'dur.
+Run one read, such as db.users.find({"age": {"$gte": 30}}) or db.users.aggregate([...]), or a JSON command document. Arguments are Extended JSON. It runs in the connection's database unless db.getSiblingDB("name") names another.	db.users.find({"age": {"$gte": 30}}) veya db.users.aggregate([...]) gibi tek bir okuma ya da bir JSON komut belgesi çalıştırın. Bağımsız değişkenler Extended JSON'dur. db.getSiblingDB("ad") başka bir veritabanı belirtmedikçe bağlantının veritabanında çalışır.
+Not every collection is listed. Search all databases by part of a collection name, or open an exact database.collection name, such as app.users.	Her koleksiyon listelenmedi. Tüm veritabanlarında koleksiyon adının bir parçasıyla arayın veya app.users gibi tam bir veritabanı.koleksiyon adı açın.
+No collections	Koleksiyon yok
+JSON filter…	JSON filtresi…
+JSON filter {}	JSON filtresi {}
+Clear JSON filter	JSON filtresini temizle
+Ascending · Sort by column	Artan · Sütuna göre sırala
+Filter documents…	Belgeleri filtrele…
+Apply JSON filter	JSON filtresini uygula
+Enter a filter document in Extended JSON, such as {"age": {"$gte": 30}}. Only reading operators run. Leave blank to clear the filter.	{"age": {"$gte": 30}} gibi Extended JSON biçiminde bir filtre belgesi girin. Yalnızca okuma işleçleri çalışır. Filtreyi temizlemek için boş bırakın.
+Enter one JSON object with quoted keys, such as {"name": "Ada"}.	{"name": "Ada"} gibi anahtarları tırnaklı tek bir JSON nesnesi girin.
+Remove the NUL character: a filter document cannot contain one.	NUL karakterini kaldırın: bir filtre belgesi bu karakteri içeremez.
+Shorten the filter to {} bytes or fewer; it is {} bytes now.	Filtreyi {} bayt veya daha kısa olacak şekilde kısaltın; şu anda {} bayt.
+Export all documents	Tüm belgeleri dışa aktar
+Export all matching documents	Eşleşen tüm belgeleri dışa aktar
+Collection	Koleksiyon
+Time series collection	Zaman serisi koleksiyonu
+Collection type	Koleksiyon türü
+Estimated count	Tahmini sayı
+{} document|{} documents	{} belge
+Fields sampled from	Alanların örneklendiği
+In {} of {} sampled documents	Örneklenen {1} belgenin {0} tanesinde
+Capped	Sınırlı (capped)
+at most {} document|at most {} documents	en çok {} belge
+Time field	Zaman alanı
+Meta field	Meta alanı
+Granularity	Ayrıntı düzeyi
+Documents expire after	Belgelerin süresi dolma zamanı
+{} second|{} seconds	{} saniye
+Validation	Doğrulama
+Validator	Doğrulayıcı
+View of	Kaynağı

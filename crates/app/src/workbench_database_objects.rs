@@ -30,11 +30,17 @@ impl DatabasePage {
             let relations = session.catalog.relations.clone();
             // Redis's list may leave keys out before reaching its limit (`CatalogReply::with_limit`): say so, and an
             // empty list, in its words.
-            let hint = match (session.endpoint.engine.is_key_value(), session.catalog.more, relations.is_empty()) {
-                (true, true, _) => {
+            // MongoDB's may leave out databases the login cannot list.
+            let engine = session.endpoint.engine;
+            let hint = match (engine.is_key_value(), engine.is_document(), session.catalog.more, relations.is_empty()) {
+                (true, _, true, _) => {
                     Some(t("Not every key is listed. Search all databases by part of a key name, or open an exact database.key name, such as 0.user:1."))
                 }
-                (true, false, true) => Some(t("No keys")),
+                (true, _, false, true) => Some(t("No keys")),
+                (_, true, true, _) => Some(t(
+                    "Not every collection is listed. Search all databases by part of a collection name, or open an exact database.collection name, such as app.users.",
+                )),
+                (_, true, false, true) => Some(t("No collections")),
                 _ => None,
             };
             let picker = object_picker_with_hint(
@@ -142,9 +148,18 @@ impl DatabasePage {
         let query_revision = picker.read(cx).query_revision();
         let scope = self.object_search_scope();
         let query = picker.read(cx).query().trim().to_owned();
-        let keys = self.postgres.session.as_ref().is_some_and(|session| session.endpoint.engine.is_key_value());
+        let engine = self.postgres.session.as_ref().map(|session| session.endpoint.engine);
+        let keys = engine.is_some_and(Engine::is_key_value);
         // A Redis key is looked up exactly only as `database.key`; other text with a dot, such as `user.1`, is a search.
-        let qualified = qualified_parts(&query).filter(|(schema, _)| !keys || driver::redis::valid_database(schema));
+        // A MongoDB database name has no dot, so everything after the first one is the collection's (`app.logs.2024`).
+        let qualified = if engine.is_some_and(Engine::is_document) {
+            query
+                .split_once('.')
+                .filter(|(schema, name)| driver::mongodb::valid_database(schema) && driver::mongodb::valid_collection(name))
+                .map(|(schema, name)| (schema.to_owned(), name.to_owned()))
+        } else {
+            qualified_parts(&query).filter(|(schema, _)| !keys || driver::redis::valid_database(schema))
+        };
         let exact = qualified.is_some();
         if !exact && (query.is_empty() || query.len() > 1024 || query.contains('\0')) {
             picker.update(cx, |p, cx| p.set_query_message(&format!("{scope} · {}", t("Enter a search of up to 1,024 bytes.")), cx));

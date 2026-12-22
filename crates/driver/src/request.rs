@@ -270,7 +270,8 @@ impl Request {
                     || self.native_cockroach()
                     || self.native_clickhouse()
                     || self.native_duckdb()
-                    || self.native_redis())
+                    || self.native_redis()
+                    || self.native_mongodb())
                     && self.no_fields()
             }
             "connection-diagnostics" => self.native_sqlserver() && self.no_fields(),
@@ -281,7 +282,8 @@ impl Request {
                     || self.native_cockroach()
                     || self.native_clickhouse()
                     || self.native_duckdb()
-                    || self.native_redis())
+                    || self.native_redis()
+                    || self.native_mongodb())
                     && self.no_fields()
             }
             "native-schema-names" => (self.native_postgres() || self.native_mysql() || self.native_sqlserver()) && self.no_fields(),
@@ -300,6 +302,17 @@ impl Request {
             "query" | "explain" if self.source.engine == "redis" => {
                 self.native_redis()
                     && self.operation == "query"
+                    && self.sql.is_some()
+                    && self.object.is_none()
+                    && self.browse.is_none()
+                    && self.schema_name.is_none()
+                    && self.parameters.is_none()
+                    && self.sql_cursor.is_none()
+                    && self.sql_span.is_none()
+            }
+            // A MongoDB console command (`mongo_console.rs`) or its plan: the whole text, no parameters and no cursor.
+            "query" | "explain" if self.source.engine == "mongodb" => {
+                self.native_mongodb()
                     && self.sql.is_some()
                     && self.object.is_none()
                     && self.browse.is_none()
@@ -345,6 +358,19 @@ impl Request {
                         _ => false,
                     }
             }
+            // A MongoDB export: an object's documents with the grid's filter and sorts, or a console command's result,
+            // without parameters.
+            "native-export-csv" | "native-export-jsonl" if self.source.engine == "mongodb" => {
+                self.native_mongodb()
+                    && self.schema_name.is_none()
+                    && self.sql_script.is_none()
+                    && self.parameters.is_none()
+                    && match (&self.sql, &self.object) {
+                        (Some(_), None) => self.browse.is_none(),
+                        (None, Some(_)) => true,
+                        _ => false,
+                    }
+            }
             "native-export-csv" | "native-export-jsonl" => {
                 (self.native_postgres()
                     || self.native_mysql()
@@ -375,7 +401,8 @@ impl Request {
                     || self.native_cockroach()
                     || self.native_clickhouse()
                     || self.native_duckdb()
-                    || self.native_redis())
+                    || self.native_redis()
+                    || self.native_mongodb())
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -390,6 +417,7 @@ impl Request {
                     || self.native_clickhouse()
                     || self.native_duckdb()
                     || self.native_redis() && self.object_search.is_some()
+                    || self.native_mongodb() && self.object_search.is_some()
                     || self.native_sqlserver() && self.object_search.is_some())
                     && self.sql.is_none()
                     && self.browse.is_none()
@@ -403,7 +431,8 @@ impl Request {
                     || self.native_mysql()
                     || self.native_sqlserver()
                     || self.native_cockroach()
-                    || (self.native_clickhouse() || self.native_duckdb() || self.native_redis()) && self.operation == "relation-structure")
+                    || (self.native_clickhouse() || self.native_duckdb() || self.native_redis() || self.native_mongodb())
+                        && self.operation == "relation-structure")
                     && self.sql.is_none()
                     && self.browse.is_none()
                     && self.schema_name.is_none()
@@ -451,7 +480,8 @@ impl Request {
                     || self.native_cockroach()
                     || self.native_clickhouse()
                     || self.native_duckdb()
-                    || self.native_redis())
+                    || self.native_redis()
+                    || self.native_mongodb())
                     && self.sql.is_none()
                     && self.schema_name.is_none()
                     && self.object.is_some()
@@ -543,6 +573,12 @@ impl Request {
     /// Only the operations whose arms name this are admitted; Redis has no completion catalog, plan or relationships.
     fn native_redis(&self) -> bool {
         crate::redis::valid_source(&self.source)
+    }
+
+    /// The read path of MongoDB (`mongo::valid_source`): a read-only profile over verified TLS, straight to one server.
+    /// Only the operations whose arms name this are admitted; MongoDB has no completion catalog or relationships.
+    fn native_mongodb(&self) -> bool {
+        crate::mongo::valid_source(&self.source)
     }
 }
 
@@ -742,6 +778,9 @@ pub async fn run(request: &Request) -> Reply {
     }
     if request.source.engine == "redis" {
         return run_redis(request).await;
+    }
+    if request.source.engine == "mongodb" {
+        return run_mongodb(request).await;
     }
     match request.operation.as_str() {
         "verify-profile" => match if request.source.engine == "mysql" {
@@ -1233,6 +1272,55 @@ async fn run_redis(request: &Request) -> Reply {
     }
 }
 
+async fn run_mongodb(request: &Request) -> Reply {
+    let source = &request.source;
+    let object = || request.object.clone().unwrap_or_default();
+    match request.operation.as_str() {
+        "verify-profile" => match crate::mongo::verify_profile(source).await {
+            Ok(()) => Reply { profile_verified: true, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "query" | "explain" => {
+            let text = crate::postgres::QueryText {
+                sql: request.sql.as_deref().unwrap_or_default(),
+                cursor: request.sql_cursor,
+                span: request.sql_span,
+                parameters: request.parameters.as_ref(),
+            };
+            match crate::mongo::run_query(source, &text, request.operation == "explain").await {
+                Ok(crate::postgres::Answer::Preview { grid, elapsed_ms, span }) => {
+                    Reply { grid: Some(grid), query_elapsed_ms: Some(elapsed_ms), sql_span: span, ..Reply::default() }
+                }
+                // The console has no parameters to ask for.
+                Ok(crate::postgres::Answer::Required { .. }) => Reply::read_issue(Issue::Failed),
+                Err(issue) => Reply::read_issue(issue),
+            }
+        }
+        "objects" => match crate::mongo::list_objects(source).await {
+            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "lookup-object" => match crate::mongo::lookup_object(source, &object()).await {
+            Ok(objects) => Reply { objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "search-objects" => match crate::mongo::search_objects(source, &request.object_search.clone().unwrap_or_default()).await {
+            Ok((objects, more_objects)) => Reply { objects, more_objects, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "open-object" => match crate::mongo::open_object(source, &object(), request.browse.as_ref()).await {
+            Ok((grid, time_order)) => Reply { grid: Some(grid), time_order, ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        "relation-structure" => match crate::mongo::relation_structure(source, &object()).await {
+            Ok(structure) => Reply { structure: Some(structure), ..Reply::default() },
+            Err(issue) => Reply::read_issue(issue),
+        },
+        // `covered` admits nothing else for MongoDB.
+        _ => Reply::invalid(),
+    }
+}
+
 /// Go's strict request objects (`decodeUniqueJSONObject` with `decodeRestoreValue`): each key once and no null
 /// value, in the request and in its connection.
 /// Whether `input` is JSON without repeated keys or nulls at any depth.
@@ -1567,6 +1655,75 @@ mod tests {
             // A search names its text.
             ("search-objects", redis, ""),
             ("query", redis, ""),
+        ];
+        for (operation, source, extra) in refused {
+            assert!(!parses(operation, source, extra), "{operation} {extra}");
+        }
+    }
+
+    #[test]
+    fn mongodb_answers_only_its_reads() {
+        let mongodb = r#""source":{"engine":"mongodb","host":"db.example","port":27017,"database":"admin","user":"reader","password":"p","read_only":true}"#;
+        let body = |operation: &str, source: &str, extra: &str| format!(r#"{{"operation":"{operation}",{source}{extra}}}"#);
+        let parses = |operation: &str, source: &str, extra: &str| Request::parse(operation, body(operation, source, extra).as_bytes()).is_some();
+        let collection = r#","object":{"schema":"app","name":"people","kind":"collection"}"#;
+        let filtered = r#","object":{"schema":"app","name":"people","kind":"collection"},"browse":{"filters":[],"sorts":[{"column":"age","descending":true}],"page":0,"search":"{\"age\": 1}"}"#;
+        let admitted: [(&str, &str); 13] = [
+            ("verify-profile", ""),
+            ("objects", ""),
+            ("query", r#","sql":"db.people.find({})""#),
+            ("explain", r#","sql":"db.people.find({})""#),
+            ("lookup-object", r#","object":{"schema":"app","name":"people","kind":""}"#),
+            ("search-objects", r#","object_search":{"query":"peo","schema":null,"after":null}"#),
+            ("open-object", collection),
+            (
+                "open-object",
+                r#","object":{"schema":"app","name":"people","kind":"collection"},"browse":{"filters":[],"sorts":[],"page":2,"after":{"time":"1","skip":0}}"#,
+            ),
+            ("open-object", filtered),
+            ("relation-structure", collection),
+            ("native-export-csv", collection),
+            ("native-export-csv", filtered),
+            ("native-export-jsonl", r#","sql":"db.people.find({})""#),
+        ];
+        for (operation, extra) in admitted {
+            assert!(parses(operation, mongodb, extra), "{operation} {extra}");
+            // Writes, SSH hops, client certificates and plaintext were not verified against MongoDB.
+            for (from, to) in [
+                ("\"read_only\":true", "\"read_only\":false"),
+                ("\"read_only\":true", "\"read_only\":true,\"ssh_bastion\":\"jump\""),
+                ("\"read_only\":true", "\"read_only\":true,\"client_certificate_pem\":\"x\""),
+                ("\"read_only\":true", "\"read_only\":true,\"local_plaintext\":true"),
+                ("\"read_only\":true", "\"read_only\":true,\"mysql_session_time_zone\":\"+00:00\""),
+            ] {
+                assert!(!parses(operation, &mongodb.replace(from, to), extra), "{operation} {to}");
+            }
+        }
+        let writable = mongodb.replace("\"read_only\":true", "\"read_only\":false");
+        let refused: [(&str, &str, &str); 20] = [
+            // MongoDB has no completion catalog, relationships, scripts, snapshots or session views here.
+            ("sql-catalog", mongodb, ""),
+            ("object-relationships", mongodb, collection),
+            ("native-schema-names", mongodb, ""),
+            ("native-schema-snapshot", mongodb, r#","schema_name":"app""#),
+            ("native-data-snapshot", mongodb, collection),
+            ("native-data-scan", mongodb, r#","object":{"schema":"app","name":"people","kind":"collection"},"native_data_scan":{"limit":1}"#),
+            ("native-query-script", mongodb, r#","sql":"db.c.find()","sql_script":[{"start":0,"end":11}]"#),
+            ("diagnose-query", mongodb, r#","sql":"db.c.find()""#),
+            ("session-activity", mongodb, ""),
+            ("connection-diagnostics", mongodb, ""),
+            ("native-data-transfer", mongodb, ""),
+            ("plan", &writable, r#","object":{"schema":"app","name":"people","kind":"collection"},"changes":[],"write_environment":"development""#),
+            ("native-sql-write-review", &writable, r#","sql":"db.c.insertOne({})""#),
+            // No parameters, cursors or statement spans.
+            ("query", mongodb, r#","sql":"db.c.find()","parameters":{"a":{"kind":"text","text":"x"}}"#),
+            ("query", mongodb, r#","sql":"db.c.find()","sql_cursor":1"#),
+            ("explain", mongodb, r#","sql":"db.c.find()","sql_span":{"start":0,"end":11}"#),
+            ("native-export-jsonl", mongodb, r#","sql":"db.c.find()","parameters":{"a":{"kind":"text","text":"x"}}"#),
+            ("native-export-jsonl", mongodb, r#","sql":"db.c.find()","browse":{"filters":[],"sorts":[],"page":0}"#),
+            // A search names its text, and a query its command.
+            ("search-objects", mongodb, ""),
+            ("query", mongodb, ""),
         ];
         for (operation, source, extra) in refused {
             assert!(!parses(operation, source, extra), "{operation} {extra}");

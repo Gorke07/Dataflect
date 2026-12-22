@@ -32,6 +32,8 @@ pub(super) mod clickhouse;
 
 #[path = "workbench_database_postgres_driver_duckdb.rs"]
 pub(super) mod duckdb;
+#[path = "workbench_database_postgres_driver_mongodb.rs"]
+pub(super) mod mongodb;
 #[path = "workbench_database_postgres_driver_redis.rs"]
 pub(super) mod redis;
 use sql_server::valid_sql_server_identifier;
@@ -46,7 +48,7 @@ pub(super) use edits::{ApplyError, ReviewedUpdate, UpdateDraft, WriteEnvironment
 
 #[path = "workbench_database_postgres_driver_structure.rs"]
 mod structure;
-pub(super) use structure::{ClickHouseDetails, RedisDetails, RelationStructure, StructureText, Timescale, structure};
+pub(super) use structure::{ClickHouseDetails, MongoDetails, RedisDetails, RelationStructure, StructureText, Timescale, structure};
 
 #[path = "workbench_database_postgres_driver_schema.rs"]
 pub(super) mod schema;
@@ -135,6 +137,9 @@ impl RemoteCatalog {
                 "foreign table" => crate::i18n::t("Foreign table"),
                 "dictionary" => crate::i18n::t("Dictionary"),
                 kind if redis::KINDS.contains(&kind) => redis_kind_label(kind),
+                // MongoDB's kinds; "view" is shared with the relational engines above.
+                "collection" => crate::i18n::t("Collection"),
+                "time series" => crate::i18n::t("Time series collection"),
                 _ => crate::i18n::t("Table"),
             },
         }
@@ -255,6 +260,20 @@ pub(super) enum ReadIssue {
     /// Redis, so it never arrives on the wire.
     #[serde(skip_deserializing)]
     RedisCommandSyntax,
+    /// The endpoint of a MongoDB connection answered the protocol but is not MongoDB's own server (FerretDB or another
+    /// imitation).
+    #[serde(rename = "not_mongodb")]
+    NotMongoDb,
+    /// A MongoDB server outside the releases the companion reads (7.0 and 8.x), or a router (mongos) or arbiter.
+    #[serde(rename = "unsupported_mongodb_server")]
+    UnsupportedMongoDbServer,
+    /// A console command, stage or operator outside the companion's read-only allowlist.
+    #[serde(rename = "mongodb_command_refused")]
+    MongoDbCommandRefused,
+    /// The companion could not read the console text or filter as MongoDB's, or the server could not parse it. The
+    /// companion sends the shared `syntax_error`; `run_reporting` names it for MongoDB, so it never arrives on the wire.
+    #[serde(skip_deserializing)]
+    MongoDbSyntax,
 }
 
 impl ReadIssue {
@@ -299,6 +318,16 @@ impl ReadIssue {
                 "Dataflect runs only Redis commands that read, and only when the server also marks them read-only. Writes, scripts, transactions and administration commands are not run.",
             ),
             Self::RedisCommandSyntax => t("Enter one Redis command with its arguments. Quote arguments with spaces, and close every quote."),
+            Self::NotMongoDb => t("The server did not answer as MongoDB. Dataflect reads MongoDB's own server, not FerretDB or other compatible servers."),
+            Self::UnsupportedMongoDbServer => t(
+                "This MongoDB server is not supported. Connect to MongoDB 7.0 or 8 directly, not through mongos or to an arbiter. Amazon DocumentDB and Azure Cosmos DB are not supported.",
+            ),
+            Self::MongoDbCommandRefused => t(
+                "Dataflect runs only MongoDB reads: find, aggregate without $out or $merge, counts, distinct values, indexes and statistics. Writes, JavaScript ($where, $function) and administration commands are not run.",
+            ),
+            Self::MongoDbSyntax => t(
+                "Enter one command such as db.users.find({\"age\": {\"$gte\": 30}}), or a JSON command document. Arguments are Extended JSON with quoted keys, not JavaScript.",
+            ),
         }
     }
 }
@@ -401,6 +430,7 @@ pub(super) fn lookup_object(
     if !valid_identifier_for_engine(endpoint.engine, &schema)
         || !valid_identifier_for_engine(endpoint.engine, &name)
         || endpoint.engine == Engine::Redis && !(redis::valid_database(&schema) && redis::valid_key_name(&name))
+        || endpoint.engine == Engine::MongoDb && !(mongodb::valid_database(&schema) && mongodb::valid_collection(&name))
     {
         return Err(ProbeError::Rejected);
     }
@@ -465,7 +495,7 @@ pub(super) fn session_activity(endpoint: &Endpoint, password: &str, ca: Option<&
         Engine::Postgres => ("native-postgres-session-activity", &["Session ID", "State", "State age (s)", "Wait / stage", "Blocking sessions"]),
         Engine::Mysql => ("session-activity", &["Session ID", "State", "State age (s)", "Wait / stage"]),
         // CockroachDB, ClickHouse, DuckDB and Redis session activity is not offered: their companion paths refuse it.
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return Err(ProbeError::Rejected),
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => return Err(ProbeError::Rejected),
     };
     let reply: GridReply = run(Request::new(operation, endpoint, password, ca, None), cancellation, GRID_RESPONSE_BYTES)?;
     if reply.grid.columns != columns || reply.grid.hidden_columns != 0 {
@@ -608,11 +638,18 @@ pub(super) fn browse_object_ordered(
     Ok((preview, time_order))
 }
 
-/// Only PostgreSQL reads a hypertable newest first, only without sorts, and a cursor only comes with more rows. The
-/// time column may be past the columns the grid shows; its header then has no arrow.
+/// Only PostgreSQL reads a hypertable newest first, and MongoDB a collection by ascending `_id`; only without sorts,
+/// and a cursor only comes with more rows. The time column may be past the columns the grid shows; its header then has
+/// no arrow.
 fn checked_time_order(engine: Engine, browse: &BrowseRequest, preview: &Preview, order: Option<TimeOrder>) -> Result<Option<TimeOrder>, ProbeError> {
     match order {
-        Some(order) if engine != Engine::Postgres || !browse.sorts.is_empty() || order.next.is_some() && !preview.more_rows => Err(ProbeError::InvalidResponse),
+        Some(order)
+            if !(engine == Engine::Postgres || engine == Engine::MongoDb && order.column == "_id")
+                || !browse.sorts.is_empty()
+                || order.next.is_some() && !preview.more_rows =>
+        {
+            Err(ProbeError::InvalidResponse)
+        }
         order => Ok(order),
     }
 }
@@ -759,12 +796,15 @@ fn run_reporting<T: DeserializeOwned>(
     request.validate_wire()?;
     let local_file = request.source.engine == "duckdb";
     let redis = request.source.engine == "redis";
+    let mongodb = request.source.engine == "mongodb";
     let response = run_with_driver_reporting(&driver_path()?, request, cancellation, PROBE_TIMEOUT, response_bytes, script_started)
         .map_err(DriverRunError::probe_error)?;
     parse_response(&response, response_bytes).map_err(|error| match error {
         error if local_file => duckdb_issue(error),
         // Redis's console reads commands, not SQL: the shared syntax error would speak of SQL.
         ProbeError::ReadIssue(ReadIssue::SyntaxError) if redis => ProbeError::ReadIssue(ReadIssue::RedisCommandSyntax),
+        // So would MongoDB's: its console and filters read Extended JSON.
+        ProbeError::ReadIssue(ReadIssue::SyntaxError) if mongodb => ProbeError::ReadIssue(ReadIssue::MongoDbSyntax),
         error => error,
     })
 }
@@ -1089,6 +1129,7 @@ impl<'a> Request<'a> {
                 Engine::ClickHouse => "clickhouse",
                 Engine::DuckDb => "duckdb",
                 Engine::Redis => "redis",
+                Engine::MongoDb => "mongodb",
             },
             path: endpoint.path(),
             host: &endpoint.host,
@@ -1299,7 +1340,8 @@ impl CatalogReply {
     fn with_limit(self, engine: Engine, limit: usize) -> Result<RemoteCatalog, ProbeError> {
         // Redis's list says it is not the whole keyspace also when keys were left out for their type, their name or the
         // login's key patterns, or when its SCAN budget ran out: `more_objects` may come with fewer than the limit.
-        if self.objects.len() > limit || self.more_objects && self.objects.len() != limit && engine != Engine::Redis {
+        // MongoDB's likewise when a database could not be listed or a namespace was of a type it does not read.
+        if self.objects.len() > limit || self.more_objects && self.objects.len() != limit && !matches!(engine, Engine::Redis | Engine::MongoDb) {
             return Err(ProbeError::InvalidResponse);
         }
         let mut seen = HashSet::with_capacity(self.objects.len());
@@ -1329,6 +1371,10 @@ fn valid_relation(engine: Engine, relation: &RemoteRelation) -> bool {
     // Redis's objects are keys, not relations: a key type, a database number and a key name.
     if engine == Engine::Redis {
         return redis::valid_key(relation);
+    }
+    // MongoDB's are collections, views and time series collections of a database.
+    if engine == Engine::MongoDb {
+        return mongodb::valid_namespace(relation);
     }
     (matches!(relation.kind.as_str(), "table" | "view")
         || engine == Engine::Postgres && matches!(relation.kind.as_str(), "materialized view" | "foreign table")

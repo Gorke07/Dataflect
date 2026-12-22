@@ -29,8 +29,8 @@ impl DatabasePage {
         let (work, token) = self.postgres.start_work(WorkKind::RefreshingSchema);
         let task = cx.background_spawn(async move {
             let objects = driver::objects(endpoint.clone(), password.clone(), ca.as_deref(), &token)?;
-            // Redis has no SQL catalog: its console completes the allowlisted command names (`completion_matcher`).
-            let completion = if endpoint.engine == Engine::Redis {
+            // Redis and MongoDB have no SQL catalog: their consoles complete names the app holds (`completion_matcher`).
+            let completion = if endpoint.engine.has_console() {
                 Ok(driver::SqlCatalog { tables: Vec::new(), truncated: false, timescale: false })
             } else {
                 driver::sql_catalog(endpoint, password, ca.as_deref(), priority.as_ref(), &token)

@@ -13,8 +13,9 @@ pub(super) struct ConnectionUrl {
 }
 
 /// Parse a single-host connection URL. Query parameters (`sslmode=…`) are ignored: TLS and other options have their
-/// own controls, and guessing them from a URL could silently weaken the connection. Anything else returns `None`, so
-/// ordinary host names are left alone.
+/// own controls, and guessing them from a URL could silently weaken the connection. MongoDB's are read instead
+/// ([`mongodb_database`]): its URL names the authentication database there, and an option Dataflect cannot honour
+/// refuses the URL rather than being dropped. Anything else returns `None`, so ordinary host names are left alone.
 pub(super) fn parse(text: &str) -> Option<ConnectionUrl> {
     let (scheme, rest) = text.trim().split_once("://")?;
     let engine = match scheme.to_ascii_lowercase().as_str() {
@@ -30,8 +31,12 @@ pub(super) fn parse(text: &str) -> Option<ConnectionUrl> {
         // Dataflect reads Redis only with verified TLS, as every other server engine: `redis://` does not downgrade to
         // plain TCP, and a server listening without TLS on the URL's port fails the handshake instead.
         "redis" | "rediss" => Engine::Redis,
+        // `mongodb+srv://` is refused: its hosts and options come from DNS SRV and TXT records, which Dataflect does
+        // not resolve, and its servers form a replica set rather than one server.
+        "mongodb" => Engine::MongoDb,
         _ => return None,
     };
+    let query = rest.split('#').next().unwrap_or_default().split_once('?').map(|(_, query)| query);
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     let (userinfo, address) = match authority.rsplit_once('@') {
@@ -61,10 +66,41 @@ pub(super) fn parse(text: &str) -> Option<ConnectionUrl> {
         },
         None => (None, None),
     };
-    let database = Some(decode(path)?).filter(|database| !database.is_empty());
+    let mut database = Some(decode(path)?).filter(|database| !database.is_empty());
+    if engine == Engine::MongoDb {
+        database = mongodb_database(database, query.unwrap_or_default())?;
+    }
     // `user:@host` names no password, so a password entered earlier is kept.
     let password = password.filter(|password| !password.is_empty());
     Some(ConnectionUrl { engine, host: decode(host)?, port, database, user: user.filter(|user| !user.is_empty()), password })
+}
+
+/// The authentication database a MongoDB URL names, from its `authSource` option or else its path (`/defaultauthdb`), or
+/// `None` for the whole URL when an option asks for something Dataflect does not do: TLS off or unverified, a replica
+/// set or other topology, another login mechanism, a read preference or concern other than the ones it uses, or any
+/// option it does not know. `retryWrites` and `w` only concern writes, which Dataflect never makes, so they are read
+/// and dropped; `appName` is always Dataflect's.
+///
+/// A profile has one database, where its user is defined, so `authSource` wins over the path: the path's database
+/// stays reachable from the console with `db.getSiblingDB("name")`.
+fn mongodb_database(path: Option<String>, query: &str) -> Option<Option<String>> {
+    let mut database = path;
+    for option in query.split('&').filter(|option| !option.is_empty()) {
+        let (key, value) = option.split_once('=')?;
+        let value = decode(value)?;
+        let truth = |accepted: &str| value.eq_ignore_ascii_case(accepted);
+        match decode(key)?.to_ascii_lowercase().as_str() {
+            "authsource" if !value.is_empty() => database = Some(value),
+            "tls" | "ssl" | "directconnection" if truth("true") => {}
+            "authmechanism" if truth("SCRAM-SHA-256") || truth("SCRAM-SHA-1") => {}
+            "readpreference" if truth("primary") => {}
+            "readconcernlevel" if truth("local") => {}
+            "retrywrites" if truth("true") || truth("false") => {}
+            "w" | "appname" => {}
+            _ => return None,
+        }
+    }
+    Some(database)
 }
 
 /// Percent-decode one URL component; invalid escapes or bytes that are not UTF-8 reject the whole URL.
@@ -159,6 +195,48 @@ mod tests {
         // redis-cli's `:password@` form names no user: the form keeps Redis's `default`. Both schemes mean TLS.
         let url = parse("redis://:secret@cache.example").unwrap();
         assert_eq!((url.engine, url.port, url.database, url.user, url.password.as_deref()), (Engine::Redis, None, None, None, Some("secret")));
+    }
+
+    #[test]
+    fn reads_mongodb_urls_and_refuses_options_dataflect_cannot_honour() {
+        let url = parse("mongodb://reader:p%40ss@db.example:27018/app?tls=true&authSource=app&retryWrites=true&w=majority&appName=Compass").unwrap();
+        assert_eq!(
+            url,
+            ConnectionUrl {
+                engine: Engine::MongoDb,
+                host: "db.example".into(),
+                port: Some(27018),
+                database: Some("app".into()),
+                user: Some("reader".into()),
+                password: Some("p@ss".into()),
+            }
+        );
+        // The authentication database may come from `authSource` alone.
+        let url = parse("MongoDB://reader@db.example/?authSource=admin&authMechanism=SCRAM-SHA-256&directConnection=true").unwrap();
+        assert_eq!((url.engine, url.port, url.database.as_deref()), (Engine::MongoDb, None, Some("admin")));
+        assert_eq!(parse("mongodb://db.example").unwrap().database, None);
+        // The login's database is the profile's, whatever database the path names.
+        assert_eq!(parse("mongodb://reader@db.example/app?authSource=admin").unwrap().database.as_deref(), Some("admin"));
+        assert_eq!(parse("mongodb://db.example/?readPreference=primary&readConcernLevel=local&ssl=TRUE").unwrap().database, None);
+        for refused in [
+            "mongodb+srv://reader@cluster0.example.mongodb.net/app",
+            "mongodb://a.example,b.example/app",
+            "mongodb://db.example/app?tls=false",
+            "mongodb://db.example/app?ssl=false",
+            "mongodb://db.example/app?tlsInsecure=true",
+            "mongodb://db.example/app?tlsAllowInvalidCertificates=true",
+            "mongodb://db.example/app?replicaSet=rs0",
+            "mongodb://db.example/app?directConnection=false",
+            "mongodb://db.example/?authSource=",
+            "mongodb://db.example/app?authMechanism=MONGODB-X509",
+            "mongodb://db.example/app?authMechanism=PLAIN",
+            "mongodb://db.example/app?readPreference=secondary",
+            "mongodb://db.example/app?compressors=zstd",
+            "mongodb://db.example/app?connectTimeoutMS=1000",
+            "mongodb://db.example/app?tls",
+        ] {
+            assert_eq!(parse(refused), None, "{refused}");
+        }
     }
 
     #[gpui::test]

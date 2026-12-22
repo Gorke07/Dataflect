@@ -53,10 +53,12 @@ enum Toolbar {
 }
 
 impl Toolbar {
-    fn label(self) -> (&'static str, &'static str) {
+    /// The button's id and label; on a MongoDB grid (`document`) the search box is a JSON filter.
+    fn label(self, document: bool) -> (&'static str, &'static str) {
         match self {
             Self::Previous => ("postgres-page-previous", t("Previous page")),
             Self::Next => ("postgres-page-next", t("Next page")),
+            Self::Search if document => ("postgres-browse-search", t("JSON filter…")),
             Self::Search => ("postgres-browse-search", t("Search rows…")),
             Self::Columns => ("postgres-browse-columns", t("Columns…")),
             Self::Filter => ("postgres-browse-filter", t("Filter…")),
@@ -119,6 +121,38 @@ impl BrowseIntent {
     }
 }
 
+/// The grid rules a server engine offers. Redis's key values have none. MongoDB's search box holds a JSON filter
+/// document and its columns sort, but a column filter (`contains`) has no meaning for documents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rules {
+    search: bool,
+    sort: bool,
+    filter: bool,
+}
+
+fn rules_for(engine: Engine) -> Rules {
+    if engine.is_key_value() {
+        Rules { search: false, sort: false, filter: false }
+    } else if engine.is_document() {
+        Rules { search: true, sort: true, filter: false }
+    } else {
+        Rules { search: true, sort: true, filter: true }
+    }
+}
+
+/// The last page the companion reads for `request`: Redis reads only so many pages of a value; MongoDB skips at most
+/// `mongodb::SKIP_LAST_PAGE` pages of a sorted grid, a view or a time series collection, and pages a collection by its
+/// `_id` cursor without a limit.
+fn last_page(engine: Engine, request: &BrowseRequest) -> usize {
+    if engine.is_key_value() {
+        driver::redis::LAST_PAGE
+    } else if engine.is_document() && (!request.sorts.is_empty() || request.time_order.is_none()) {
+        driver::mongodb::SKIP_LAST_PAGE
+    } else {
+        MAX_PAGE
+    }
+}
+
 pub(super) fn toolbar(
     target: Target,
     engine: Engine,
@@ -130,12 +164,13 @@ pub(super) fn toolbar(
 ) -> impl IntoElement {
     let request = &state.request;
     // A Redis key's value is read page by page as the server holds it: it cannot be searched, sorted or filtered there,
-    // and the companion reads only so many pages of it.
-    let rules = !engine.is_key_value();
-    let last_page = if rules { MAX_PAGE } else { driver::redis::LAST_PAGE };
+    // and the companion reads only so many pages of it. MongoDB filters with a JSON document and sorts, nothing more.
+    let rules = rules_for(engine);
+    let last_page = last_page(engine, request);
     let page = tf("Page {}", &[&(request.page + 1)]);
     let toolbar = div().id("postgres-browse-toolbar").flex().flex_col().flex_none().gap(px(4.)).px(px(8.)).py(px(2.)).border_b_1().border_color(c(p.border));
-    let mut button = |action, enabled| browse_button(target, state, action, available && enabled, p, cx).into_any_element();
+    let document = engine.is_document();
+    let mut button = |action, enabled| browse_button(target, document, state, action, available && enabled, p, cx).into_any_element();
     toolbar
         .child(
             div()
@@ -154,12 +189,10 @@ pub(super) fn toolbar(
                         .child(page),
                 )
                 .child(button(Toolbar::Next, preview.more_rows && request.page < last_page))
-                .when(rules, |bar| bar.child(button(Toolbar::Search, !preview.columns.is_empty() || request.search.is_some())))
+                .when(rules.search, |bar| bar.child(button(Toolbar::Search, !preview.columns.is_empty() || request.search.is_some())))
                 .child(button(Toolbar::Columns, preview.columns.len() > 1))
-                .when(rules, |bar| {
-                    bar.child(button(Toolbar::Sort, !preview.columns.is_empty() || !request.sorts.is_empty()))
-                        .child(button(Toolbar::Filter, !preview.columns.is_empty() || !request.filters.is_empty()))
-                }),
+                .when(rules.sort, |bar| bar.child(button(Toolbar::Sort, !preview.columns.is_empty() || !request.sorts.is_empty())))
+                .when(rules.filter, |bar| bar.child(button(Toolbar::Filter, !preview.columns.is_empty() || !request.filters.is_empty()))),
         )
         .when(request.search.is_some() || !request.filters.is_empty() || !request.sorts.is_empty(), |bar| {
             let mut remove = |kind: &str, index: usize, label: &str, rule: Option<usize>| {
@@ -169,8 +202,10 @@ pub(super) fn toolbar(
                 available.then(|| remove_rule_button(format!("postgres-browse-{kind}-remove-{index}"), label, p, cx, remove))
             };
             let search = request.search.as_deref().map(|term| {
-                let button = remove("search", 0, t("Clear search"), None);
-                summary("search", 0, search_label(term)).items_center().children(button)
+                let (label, clear) =
+                    if engine.is_document() { (filter_document_label(term), t("Clear JSON filter")) } else { (search_label(term), t("Clear search")) };
+                let button = remove("search", 0, clear, None);
+                summary("search", 0, label).items_center().children(button)
             });
             let filters: Vec<_> = request
                 .filters
@@ -249,8 +284,16 @@ pub(in crate::workbench::database_glue) fn remove_rule_button(
         .into_any_element()
 }
 
-fn browse_button(target: Target, state: &State, action: Toolbar, enabled: bool, p: &Palette, cx: &mut Context<DatabasePage>) -> impl IntoElement {
-    let (id, label) = action.label();
+fn browse_button(
+    target: Target,
+    document: bool,
+    state: &State,
+    action: Toolbar,
+    enabled: bool,
+    p: &Palette,
+    cx: &mut Context<DatabasePage>,
+) -> impl IntoElement {
+    let (id, label) = action.label(document);
     let glyph = match action {
         Toolbar::Refresh => "refresh-cw",
         Toolbar::Previous => "arrow-left",
@@ -313,6 +356,7 @@ fn browse_button(target: Target, state: &State, action: Toolbar, enabled: bool, 
 
 pub(super) fn header(
     target: Target,
+    engine: Engine,
     state: &State,
     column: (usize, &str, f32),
     available: bool,
@@ -327,22 +371,31 @@ pub(super) fn header(
     let sort = state.request.sorts.iter().enumerate().find(|(_, sort)| sort.column == name);
     let enabled = available && (sort.is_some() || state.request.sorts.len() < MAX_SORTS);
     let key = format!("postgres-browse-column-{index}");
-    // A hypertable opened without sorts is read newest first by its time column.
+    // A hypertable opened without sorts is read newest first by its time column; a MongoDB collection in ascending
+    // `_id` order.
     let newest = sort.is_none() && state.request.time_column() == Some(name);
+    let ascending = engine.is_document();
     let title = sort.map_or_else(
-        || if newest { format!("{safe_name} ↓") } else { safe_name.clone() },
+        || if newest { format!("{safe_name} {}", if ascending { "↑" } else { "↓" }) } else { safe_name.clone() },
         |(order, sort)| {
             let arrow = if sort.descending { "↓" } else { "↑" };
             if state.request.sorts.len() == 1 { format!("{safe_name} {arrow}") } else { format!("{safe_name} {arrow}{}", order + 1) }
         },
     );
     let description = sort.map_or_else(
-        || if newest { t("Newest first · Sort by column") } else { t("Sort by column") }.to_owned(),
+        || {
+            match (newest, ascending) {
+                (true, true) => t("Ascending · Sort by column"),
+                (true, false) => t("Newest first · Sort by column"),
+                (false, _) => t("Sort by column"),
+            }
+            .to_owned()
+        },
         |(order, sort)| tf("Sort priority {} · {}", &[&(order + 1), &direction_label(sort.descending)]),
     );
     let intent = BrowseIntent { target: BrowseTarget::Server(target), applied: state.request.clone(), focus: focus.clone() };
     let filter_key = format!("postgres-filter-column-{index}");
-    let filter = if available {
+    let filter = if available && rules_for(engine).filter {
         let filter_intent = BrowseIntent { focus: state.filter_columns[index].clone(), ..intent.clone() };
         column_filter_button(&filter_key, name, filter_intent, p, cx)
     } else {
@@ -568,10 +621,15 @@ impl DatabasePage {
             return;
         }
         let Some(preview) = intent.preview(self, cx) else { return };
-        // A Redis key's value has no rules and only so many pages (`toolbar`); shortcuts must not reach them either.
-        let key_value =
-            matches!(intent.target, BrowseTarget::Server(_)) && self.postgres.session.as_ref().is_some_and(|session| session.endpoint.engine.is_key_value());
-        let last_page = if key_value { driver::redis::LAST_PAGE } else { MAX_PAGE };
+        // A Redis key's value has no rules and only so many pages, and a MongoDB grid has no column filters (`toolbar`);
+        // shortcuts must not reach them either.
+        let server_engine = match intent.target {
+            BrowseTarget::Server(_) => self.postgres.session.as_ref().map(|session| session.endpoint.engine),
+            BrowseTarget::Sqlite(_) => None,
+        };
+        let rules = server_engine.map_or(Rules { search: true, sort: true, filter: true }, rules_for);
+        let document = server_engine.is_some_and(Engine::is_document);
+        let last_page = server_engine.map_or(MAX_PAGE, |engine| last_page(engine, &intent.applied));
         match action {
             Toolbar::Previous if intent.applied.page > 0 => {
                 let request = intent.applied.previous_page();
@@ -581,10 +639,11 @@ impl DatabasePage {
                 let request = intent.applied.next_page();
                 intent.submit(self, request, window, cx);
             }
-            Toolbar::Filter if !key_value => self.choose_browse_rule(intent, Edit::Filter, window, cx),
-            Toolbar::Search if !key_value => self.edit_browse_search(intent, window, cx),
+            Toolbar::Filter if rules.filter => self.choose_browse_rule(intent, Edit::Filter, window, cx),
+            Toolbar::Search if rules.search && document => self.edit_document_filter(intent, window, cx),
+            Toolbar::Search if rules.search => self.edit_browse_search(intent, window, cx),
             Toolbar::Columns => self.edit_browse_columns(intent, ColumnEdit::Visibility, window, cx),
-            Toolbar::Sort if !key_value => self.choose_browse_rule(intent, Edit::Sort, window, cx),
+            Toolbar::Sort if rules.sort => self.choose_browse_rule(intent, Edit::Sort, window, cx),
             Toolbar::Refresh => {
                 if let BrowseTarget::Server(target) = intent.target {
                     self.request_postgres_browse(target.identity, target.tab_id, intent.applied, window, cx);
@@ -770,7 +829,7 @@ impl DatabasePage {
                     // Not offered for these (`pick_postgres_data_action`). MySQL's draft would not run on ClickHouse:
                     // `CAST(NULL AS CHAR)` throws there, so a search over a Nullable column would fail. DuckDB's draft
                     // was never verified against its casts and collations, so it is not offered either.
-                    Engine::SqlServer | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return,
+                    Engine::SqlServer | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => return,
                 };
                 let Some((sql, bindings)) = select_draft(dialect, &relation.schema, &relation.name, columns, visible, &intent.applied) else { return };
                 self.new_postgres_sql(target.identity, window, cx);
@@ -803,6 +862,37 @@ impl DatabasePage {
                 page.dismiss_browse_picker(intent, window);
                 if search != intent.applied.search {
                     intent.submit(page, BrowseRequest { page: 0, search, ..intent.applied.clone() }, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// MongoDB's search box: a filter document in Extended JSON, which the companion parses and checks again.
+    fn edit_document_filter(&mut self, intent: BrowseIntent, window: &mut Window, cx: &mut Context<Self>) {
+        let value = intent.applied.search.as_deref().unwrap_or_default();
+        let picker = cx.new(|cx| {
+            Picker::new(vec![Source::Input { verb: t("Apply JSON filter"), kind: InputKind::Text }], t("Filter documents…"), value, None, cx).with_message(t(
+                "Enter a filter document in Extended JSON, such as {\"age\": {\"$gte\": 30}}. Only reading operators run. Leave blank to clear the filter.",
+            ))
+        });
+        self.browse_picker(
+            picker,
+            intent,
+            |page, intent, pick, picker, window, cx| {
+                if pick != Pick::Input {
+                    return;
+                }
+                let value = picker.read(cx).query().trim();
+                if let Some(problem) = driver::mongodb::rejected_filter_document(value) {
+                    picker.update(cx, |picker, cx| picker.set_message(problem, cx));
+                    return;
+                }
+                let search = (!value.is_empty()).then(|| value.to_owned());
+                page.dismiss_browse_picker(intent, window);
+                if search != intent.applied.search {
+                    intent.submit(page, BrowseRequest { page: 0, search, cursors: Vec::new(), time_order: None, ..intent.applied.clone() }, window, cx);
                 }
             },
             window,
@@ -1126,6 +1216,11 @@ fn filter_label(filter: &BrowseFilter) -> String {
 
 pub(in crate::workbench::database_glue) fn search_label(term: &str) -> String {
     tf("Search for “{}”", &[&brief(term)])
+}
+
+/// A MongoDB grid's JSON filter, as its chip names it.
+pub(in crate::workbench::database_glue) fn filter_document_label(document: &str) -> String {
+    tf("JSON filter {}", &[&brief(document)])
 }
 
 fn select_draft(

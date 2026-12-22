@@ -958,7 +958,7 @@ fn render_migration_preview(prepared: Option<&PreparedMigration>, p: &Palette) -
         Engine::Mysql => t("Each statement can commit independently in MySQL and MariaDB."),
         Engine::SqlServer => t("Applying runs all planned SQL Server changes in one transaction."),
         // Unreachable: CockroachDB, ClickHouse, DuckDB and Redis have no schema comparison.
-        Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => t("Read-only"),
+        Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => t("Read-only"),
     };
     panel
         .child(report_note("postgres-migration-direction", t("Review the changes before running this SQL on the target connection.").into(), p))
@@ -1314,7 +1314,7 @@ mod tests {
                                 "ALTER TABLE `cmp_target`.`migration_signed_defaults` ADD COLUMN `units` INT NOT NULL DEFAULT 0;",
                                 "ALTER TABLE `cmp_target`.`migration_signed_defaults` ADD COLUMN `credit` BIGINT NOT NULL DEFAULT -9223372036854775808;",
                             ],
-                            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => panic!("{engine:?} is outside the migration fixture"),
+                            Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => panic!("{engine:?} is outside the migration fixture"),
                         };
                         assert_eq!(
                             additions.iter().map(|statement| statement.sql.as_str()).collect::<Vec<_>>(),

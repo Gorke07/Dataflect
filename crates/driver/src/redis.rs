@@ -1090,6 +1090,7 @@ pub async fn relation_structure(source: &Source, object: &Object) -> Result<Stru
             timescale: None,
             clickhouse: None,
             redis: Some(Details { redis_type: kind.redis_type().to_owned(), encoding, ttl_ms, memory_bytes, length }),
+            mongodb: None,
         })
     })
     .await

@@ -1028,6 +1028,44 @@ Run one Redis command that reads, such as HGETALL key or LRANGE key 0 99. It run
 Export the whole key	
 Not every key is listed. Search all databases by part of a key name, or open an exact database.key name, such as 0.user:1.	
 No keys	
+New MongoDB connection…	
+Authentication database	
+The server did not answer as MongoDB. Dataflect reads MongoDB's own server, not FerretDB or other compatible servers.	
+This MongoDB server is not supported. Connect to MongoDB 7.0 or 8 directly, not through mongos or to an arbiter. Amazon DocumentDB and Azure Cosmos DB are not supported.	
+Dataflect runs only MongoDB reads: find, aggregate without $out or $merge, counts, distinct values, indexes and statistics. Writes, JavaScript ($where, $function) and administration commands are not run.	
+Enter one command such as db.users.find({"age": {"$gte": 30}}), or a JSON command document. Arguments are Extended JSON with quoted keys, not JavaScript.	
+Run one read, such as db.users.find({"age": {"$gte": 30}}) or db.users.aggregate([...]), or a JSON command document. Arguments are Extended JSON. It runs in the connection's database unless db.getSiblingDB("name") names another.	
+Not every collection is listed. Search all databases by part of a collection name, or open an exact database.collection name, such as app.users.	
+No collections	
+JSON filter…	
+JSON filter {}	
+Clear JSON filter	
+Ascending · Sort by column	
+Filter documents…	
+Apply JSON filter	
+Enter a filter document in Extended JSON, such as {"age": {"$gte": 30}}. Only reading operators run. Leave blank to clear the filter.	
+Enter one JSON object with quoted keys, such as {"name": "Ada"}.	
+Remove the NUL character: a filter document cannot contain one.	
+Shorten the filter to {} bytes or fewer; it is {} bytes now.	
+Export all documents	
+Export all matching documents	
+Collection	
+Time series collection	
+Collection type	
+Estimated count	
+{} document|{} documents	
+Fields sampled from	
+In {} of {} sampled documents	
+Capped	
+at most {} document|at most {} documents	
+Time field	
+Meta field	
+Granularity	
+Documents expire after	
+{} second|{} seconds	
+Validation	
+Validator	
+View of	
 No matching keys	
 No readable key matches this exact name.	
 Trust and connect	

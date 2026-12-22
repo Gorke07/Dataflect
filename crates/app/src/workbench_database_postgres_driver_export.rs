@@ -94,7 +94,9 @@ fn backup_request<'a>(endpoint: &'a Endpoint, password: &'a str, ca: Option<&'a 
     let operation = match endpoint.engine {
         Engine::Postgres => POSTGRES_BACKUP_OPERATION,
         Engine::Mysql => MYSQL_BACKUP_OPERATION,
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return Err(ProbeError::BackupUnsupported),
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => {
+            return Err(ProbeError::BackupUnsupported);
+        }
     };
     Ok(Request::new(operation, endpoint, password, ca, None))
 }

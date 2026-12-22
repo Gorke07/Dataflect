@@ -187,7 +187,9 @@ fn run(target: &Target<'_>, file: File, review: Option<&Review>, cancellation: &
     let (cli, review_operation, apply_operation) = match target.endpoint.engine {
         Engine::Postgres => ("--native-postgres-restore", "native-postgres-restore-review", "native-postgres-restore-apply"),
         Engine::Mysql => ("--native-mysql-restore", "native-mysql-restore-review", "native-mysql-restore-apply"),
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return Err(before(ProbeError::Rejected)),
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => {
+            return Err(before(ProbeError::Rejected));
+        }
     };
     let operation = if review.is_some() { apply_operation } else { review_operation };
     let mut source = Request::new(operation, target.endpoint, target.password, target.ca, None).source;

@@ -33,6 +33,10 @@ allow = [
     "BSL-1.0",
     "MPL-2.0",
 ]
+# `webpki-roots` (the Mozilla root list as data) comes with the MongoDB driver's rustls backend and cannot be left
+# out with any TLS feature but OpenSSL's. Dataflect always passes the profile's CA, so the list is compiled but not
+# used. CDLA-Permissive-2.0 is a permissive data licence (THIRD_PARTY_NOTICES.md); it is allowed for this crate only.
+exceptions = [{ allow = ["CDLA-Permissive-2.0"], name = "webpki-roots" }]
 confidence-threshold = 0.9
 
 [bans]

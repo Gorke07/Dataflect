@@ -35,6 +35,127 @@ pub(crate) struct RelationStructure {
     /// is the whole description of a key, which has no constraints, indexes or definition.
     #[serde(default)]
     pub(crate) redis: Option<RedisDetails>,
+    /// A MongoDB collection's sampled fields, options and estimated count (MongoDB only, always sent for it). Checked
+    /// strictly: with the indexes it is the whole description of a collection, which has no constraints or
+    /// definition.
+    #[serde(default)]
+    pub(crate) mongodb: Option<MongoDetails>,
+}
+
+/// MongoDB's own description of a collection, view or time series collection (`relation-structure` for MongoDB).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MongoDetails {
+    /// What `listCollections` answers: `collection`, `view` or `timeseries`.
+    #[serde(rename = "type")]
+    pub(crate) collection_type: String,
+    /// The count from the collection's metadata; only for a collection.
+    #[serde(default)]
+    pub(crate) estimated_count: Option<i64>,
+    /// The documents `$sample` read for `fields` (at most 100).
+    pub(crate) sampled: u32,
+    pub(crate) fields: Vec<MongoField>,
+    #[serde(default)]
+    pub(crate) capped: Option<MongoCapped>,
+    #[serde(default)]
+    pub(crate) timeseries: Option<MongoTimeSeries>,
+    #[serde(default)]
+    pub(crate) expire_after_seconds: Option<i64>,
+    #[serde(default)]
+    pub(crate) validator: Option<StructureText>,
+    #[serde(default)]
+    pub(crate) validation_level: Option<String>,
+    #[serde(default)]
+    pub(crate) validation_action: Option<String>,
+    /// A view's source collection and pipeline.
+    #[serde(default)]
+    pub(crate) view_on: Option<String>,
+    #[serde(default)]
+    pub(crate) pipeline: Option<StructureText>,
+}
+
+/// A top-level field of the sample: in how many documents it appeared, and with which BSON types how often.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MongoField {
+    pub(crate) name: String,
+    pub(crate) count: u32,
+    pub(crate) types: Vec<MongoTypeCount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MongoTypeCount {
+    #[serde(rename = "type")]
+    pub(crate) name: String,
+    pub(crate) count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MongoCapped {
+    pub(crate) size: i64,
+    #[serde(default)]
+    pub(crate) max: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MongoTimeSeries {
+    pub(crate) time_field: String,
+    #[serde(default)]
+    pub(crate) meta_field: Option<String>,
+    #[serde(default)]
+    pub(crate) granularity: Option<String>,
+}
+
+/// The documents the companion samples for a structure.
+const MONGODB_SAMPLE: u32 = 100;
+
+impl MongoDetails {
+    fn valid_for(&self, structure: &RelationStructure) -> bool {
+        let kind = structure.relation.kind.as_str();
+        let server_type = match kind {
+            "collection" => "collection",
+            "view" => "view",
+            "time series" => "timeseries",
+            _ => return false,
+        };
+        let name = |text: &str| valid_identifier(text);
+        self.collection_type == server_type
+            && self.estimated_count.is_some() == (kind == "collection")
+            && self.estimated_count.is_none_or(|count| count >= 0)
+            && self.sampled <= MONGODB_SAMPLE
+            && self.fields.len() <= ROWS
+            && self.fields.iter().all(|field| {
+                name(&field.name)
+                    && (1..=self.sampled).contains(&field.count)
+                    && !field.types.is_empty()
+                    && field.types.iter().all(|entry| short_text(&entry.name) && entry.count > 0)
+                    && field.types.iter().map(|entry| u64::from(entry.count)).sum::<u64>() == u64::from(field.count)
+            })
+            // The structure's columns are the sampled fields, in the same order.
+            && structure.columns.len() == self.fields.len()
+            && structure.columns.iter().zip(&self.fields).all(|(column, field)| column.name == field.name && column.default.is_none() && !column.hidden)
+            && self.capped.as_ref().is_none_or(|capped| kind == "collection" && capped.size >= 0 && capped.max.is_none_or(|max| max > 0))
+            && self.timeseries.is_some() == (kind == "time series")
+            && self.timeseries.as_ref().is_none_or(|series| {
+                name(&series.time_field) && series.meta_field.as_deref().is_none_or(name) && series.granularity.as_deref().is_none_or(short_text)
+            })
+            && self.expire_after_seconds.is_none_or(|seconds| seconds >= 0)
+            && self.validator.as_ref().is_none_or(|validator| validator.fits(TEXT_BYTES) && !validator.text.is_empty())
+            && [&self.validation_level, &self.validation_action].into_iter().all(|text| text.as_deref().is_none_or(short_text))
+            && self.view_on.is_some() == (kind == "view")
+            && self.view_on.as_deref().is_none_or(name)
+            && self.pipeline.is_some() == (kind == "view")
+            && self.pipeline.as_ref().is_none_or(|pipeline| pipeline.fits(TEXT_BYTES) && !pipeline.text.is_empty())
+            && structure.constraints.is_empty()
+            && !structure.constraints_truncated
+            && structure.definition.is_none()
+            // A view has no indexes of its own.
+            && (kind != "view" || structure.indexes.is_empty() && !structure.indexes_truncated)
+            && structure.indexes.iter().all(|part| matches!(part.kind.as_str(), "Unique" | "Index"))
+    }
 }
 
 /// Redis's own description of a key (`relation-structure` for Redis).
@@ -364,11 +485,16 @@ impl RelationStructure {
             // Redis always describes its key, and no other engine sends that description.
             || self.redis.is_some() != (engine == Engine::Redis)
             || self.redis.as_ref().is_some_and(|details| !details.valid_for(self))
+            // MongoDB always describes its collection, and no other engine sends that description.
+            || self.mongodb.is_some() != (engine == Engine::MongoDb)
+            || self.mongodb.as_ref().is_some_and(|details| !details.valid_for(self))
         {
             return false;
         }
+        // A MongoDB collection or time series collection has indexes like a table.
+        let indexed = matches!(kind, "table" | "materialized view") || engine == Engine::MongoDb && matches!(kind, "collection" | "time series");
         if (!matches!(kind, "table" | "foreign table") && (!self.constraints.is_empty() || self.constraints_truncated))
-            || (!matches!(kind, "table" | "materialized view") && (!self.indexes.is_empty() || self.indexes_truncated))
+            || (!indexed && (!self.indexes.is_empty() || self.indexes_truncated))
             || (self.definition.is_some() && !view)
             // DuckDB keeps every view's SELECT, so a DuckDB report without one is not what the companion sends.
             || ((engine.speaks_postgres() || engine == Engine::DuckDb) && view && self.definition.is_none())
@@ -542,6 +668,65 @@ mod tests {
         let details = changed.redis.as_mut().unwrap();
         (details.ttl_ms, details.encoding, details.memory_bytes) = (Some(3_600_000), None, None);
         assert!(changed.valid_for(Engine::Redis, &relation));
+    }
+
+    /// The real companion's reports of MongoDB collections pass: heterogeneous fields with their types, indexes, a
+    /// view and its pipeline, a time series and a capped collection, a validated empty collection. A report without
+    /// MongoDB's section, from another engine, or whose fields and columns disagree does not.
+    #[test]
+    fn real_mongodb_structures_pass_the_app_checks() {
+        use super::super::mongodb::captured;
+        #[derive(Deserialize)]
+        struct Reply {
+            structure: RelationStructure,
+        }
+        let parse = |text: &str| serde_json::from_str::<Reply>(text).unwrap().structure;
+        let people = parse(captured::STRUCTURE_PEOPLE);
+        let relation = people.relation.clone();
+        assert!(people.valid_for(Engine::MongoDb, &relation));
+        let details = people.mongodb.as_ref().unwrap();
+        assert_eq!((details.collection_type.as_str(), details.estimated_count, details.sampled), ("collection", Some(4), 4));
+        let age = details.fields.iter().find(|field| field.name == "age").unwrap();
+        assert_eq!(age.types.iter().map(|entry| (entry.name.as_str(), entry.count)).collect::<Vec<_>>(), [("int", 2), ("null", 1)]);
+        assert!(people.indexes.iter().any(|part| part.name == "email_1" && part.kind == "Unique" && part.details == "sparse"));
+        assert!(!people.valid_for(Engine::Postgres, &relation));
+        for (text, kind) in [
+            (captured::STRUCTURE_VIEW, "view"),
+            (captured::STRUCTURE_METRICS, "time series"),
+            (captured::STRUCTURE_LOG, "collection"),
+            (captured::STRUCTURE_VALIDATED, "collection"),
+        ] {
+            let structure = parse(text);
+            assert_eq!(structure.relation.kind, kind);
+            assert!(structure.valid_for(Engine::MongoDb, &structure.relation.clone()), "{text}");
+        }
+        assert_eq!(parse(captured::STRUCTURE_LOG).mongodb.unwrap().capped, Some(MongoCapped { size: 65536, max: Some(100) }));
+        let view = parse(captured::STRUCTURE_VIEW);
+        assert_eq!(view.mongodb.as_ref().unwrap().view_on.as_deref(), Some("people"));
+        let mut changed = people.clone();
+        changed.mongodb = None;
+        assert!(!changed.valid_for(Engine::MongoDb, &relation));
+        let mut changed = people.clone();
+        changed.columns[1].name = "other".into();
+        assert!(!changed.valid_for(Engine::MongoDb, &relation), "columns are the sampled fields");
+        let mut changed = people.clone();
+        changed.mongodb.as_mut().unwrap().fields[2].count = 9;
+        assert!(!changed.valid_for(Engine::MongoDb, &relation), "a field is in at most every sampled document");
+        let mut changed = people.clone();
+        changed.mongodb.as_mut().unwrap().estimated_count = None;
+        assert!(!changed.valid_for(Engine::MongoDb, &relation));
+        let mut changed = people.clone();
+        changed.indexes[0].kind = "Primary".into();
+        assert!(!changed.valid_for(Engine::MongoDb, &relation));
+        let mut changed = people;
+        changed.mongodb.as_mut().unwrap().view_on = Some("people".into());
+        assert!(!changed.valid_for(Engine::MongoDb, &relation), "only a view has a source");
+        let mut changed = view.clone();
+        changed.indexes = parse(captured::STRUCTURE_LOG).indexes;
+        assert!(!changed.valid_for(Engine::MongoDb, &view.relation), "a view has no indexes of its own");
+        let mut changed = view;
+        changed.relation.kind = "collection".into();
+        assert!(!changed.valid_for(Engine::MongoDb, &changed.relation.clone()), "a view's description is not a collection's");
     }
 
     fn parse_clickhouse_details() -> Option<ClickHouseDetails> {
@@ -800,6 +985,7 @@ mod tests {
             timescale: None,
             clickhouse: None,
             redis: None,
+            mongodb: None,
         };
         assert!(structure.valid_for(Engine::SqlServer, &relation));
         assert!(!structure.is_complete());

@@ -1076,6 +1076,7 @@ pub(crate) async fn relation_structure(source: &Source, object: &crate::browse::
             timescale: None,
             clickhouse: None,
             redis: None,
+            mongodb: None,
         };
         arguments.push(("object_id", tds::Param::Int(object_id)));
         if object.kind == "view" {

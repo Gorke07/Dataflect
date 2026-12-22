@@ -34,6 +34,10 @@ curve25519-dalek = "5"
 # compiled in, nothing is downloaded or linked from the system; `json` adds the statically linked JSON extension, so
 # JSON columns read without loading an extension.
 duckdb = { version = "1.20001.0", default-features = false, features = ["bundled", "json"] }
+# MongoDB, read only (`mongo.rs`). No default features: TLS through rustls only (no OpenSSL), BSON 3, and none of
+# compression, DNS SRV (`mongodb+srv`), in-use encryption or cloud authentication. The crate's rustls backend brings its
+# own aws-lc provider; the driver's other TLS keeps ring.
+mongodb = { version = "3.11.0", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Shell"] }

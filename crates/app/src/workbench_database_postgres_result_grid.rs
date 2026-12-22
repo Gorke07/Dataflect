@@ -92,7 +92,7 @@ impl DatabasePage {
             left += width;
             // A Redis key's grid has no server-side sort or filter to offer in its headers.
             let (content, heading) = if view == WorkspaceView::Data && !session.endpoint.engine.is_key_value() {
-                postgres_browse::header(target, &session.data.browse, (column, name, width), can_browse, p, cx)
+                postgres_browse::header(target, session.endpoint.engine, &session.data.browse, (column, name, width), can_browse, p, cx)
             } else {
                 let heading = display_text(name);
                 (grid_cell_sized(heading.clone(), false, width, p).into_any_element(), heading)
@@ -403,7 +403,7 @@ impl DatabasePage {
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
             // Unreachable: `postgres_foreign_key_source` refuses ClickHouse, DuckDB and Redis, which have no relationships here.
-            Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return,
+            Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => return,
         };
         let (id, token) = self.postgres.start_work(WorkKind::ReadingStructure);
         let task = cx.background_spawn(async move {
@@ -512,9 +512,9 @@ impl DatabasePage {
             Engine::SqlServer => database::SqlDialect::SqlServer,
             // DuckDB reads PostgreSQL's names and text; SQL INSERT statements are not offered for it (`sql_insert`).
             // Redis has no SQL at all: rows copy as text, CSV or JSON only.
-            Engine::DuckDb | Engine::Redis => database::SqlDialect::Postgres,
+            Engine::DuckDb | Engine::Redis | Engine::MongoDb => database::SqlDialect::Postgres,
         };
-        let sql_insert = !matches!(session.endpoint.engine, Engine::DuckDb | Engine::Redis);
+        let sql_insert = !matches!(session.endpoint.engine, Engine::DuckDb | Engine::Redis | Engine::MongoDb);
         let (preview, widths, navigation, relation) = if session.sql_active() {
             let result = session.sql.result.as_ref().filter(|_| session.sql.has_query_result())?.active();
             (&result.preview, &result.widths, &session.sql.grid, None)

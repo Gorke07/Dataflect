@@ -5,7 +5,7 @@ field of each crate's `Cargo.toml`. `cargo deny check` (see `deny.toml`) enforce
 allowed licence. This list covers all target platforms, including crates that a given build does not compile.
 Crates marked vendored live in `vendor/`.
 
-855 crates.
+888 crates.
 
 | Crate | Version | Licence | |
 | --- | --- | --- | --- |
@@ -75,6 +75,8 @@ Crates marked vendored live in `vendor/`.
 | av-scenechange | 0.14.1 | MIT |  |
 | av1-grain | 0.2.5 | BSD-2-Clause |  |
 | avif-serialize | 0.8.9 | BSD-3-Clause |  |
+| aws-lc-rs | 1.20.0 | ISC AND (Apache-2.0 OR ISC) |  |
+| aws-lc-sys | 0.48.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |  |
 | backtrace | 0.3.77 | MIT OR Apache-2.0 |  |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |  |
 | base64 | 0.23.1 | MIT OR Apache-2.0 |  |
@@ -85,6 +87,7 @@ Crates marked vendored live in `vendor/`.
 | bitflags | 1.3.2 | MIT/Apache-2.0 |  |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |  |
 | bitstream-io | 4.10.0 | MIT/Apache-2.0 |  |
+| bitvec | 1.1.1 | MIT |  |
 | blade-graphics | 0.7.1 | MIT |  |
 | blade-macros | 0.3.0 | MIT |  |
 | blade-util | 0.3.0 | MIT |  |
@@ -96,6 +99,7 @@ Crates marked vendored live in `vendor/`.
 | block2 | 0.6.2 | MIT |  |
 | blocking | 1.7.0 | Apache-2.0 OR MIT |  |
 | borrow-or-share | 0.2.4 | MIT-0 |  |
+| bson | 3.1.0 | MIT |  |
 | bstr | 1.14.0 | MIT OR Apache-2.0 |  |
 | built | 0.8.1 | MIT |  |
 | bumpalo | 3.20.4 | MIT OR Apache-2.0 |  |
@@ -119,6 +123,7 @@ Crates marked vendored live in `vendor/`.
 | chrono | 0.4.46 | MIT OR Apache-2.0 |  |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |  |
 | clang-sys | 1.9.1 | Apache-2.0 |  |
+| cmake | 0.1.58 | MIT OR Apache-2.0 |  |
 | cmov | 0.5.4 | Apache-2.0 OR MIT |  |
 | cobs | 0.3.0 | MIT OR Apache-2.0 |  |
 | cocoa | 0.25.0 | MIT OR Apache-2.0 |  |
@@ -166,11 +171,16 @@ Crates marked vendored live in `vendor/`.
 | ctutils | 0.4.9 | Apache-2.0 OR MIT |  |
 | curve25519-dalek | 5.1.0 | BSD-3-Clause |  |
 | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 |  |
+| darling | 0.24.1 | MIT |  |
+| darling_core | 0.24.1 | MIT |  |
+| darling_macro | 0.24.1 | MIT |  |
 | data-encoding | 2.11.1 | MIT |  |
 | data-url | 0.3.2 | MIT OR Apache-2.0 |  |
 | deflate64 | 0.1.12 | MIT |  |
 | der-parser | 10.0.0 | MIT OR Apache-2.0 |  |
 | deranged | 0.5.9 | MIT OR Apache-2.0 |  |
+| derive-syn-parse | 0.2.0 | MIT OR Apache-2.0 |  |
+| derive-where | 1.7.0 | MIT OR Apache-2.0 |  |
 | derive_more | 0.99.20 | MIT |  |
 | digest | 0.10.7 | MIT OR Apache-2.0 |  |
 | digest | 0.11.3 | MIT OR Apache-2.0 |  |
@@ -242,6 +252,7 @@ Crates marked vendored live in `vendor/`.
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |  |
 | fraction | 0.17.1 | MIT OR Apache-2.0 |  |
 | freetype-sys | 0.20.1 | MIT |  |
+| funty | 2.0.0 | MIT |  |
 | futf | 0.1.5 | MIT / Apache-2.0 |  |
 | futures | 0.3.34 | MIT OR Apache-2.0 |  |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 |  |
@@ -319,6 +330,7 @@ Crates marked vendored live in `vendor/`.
 | icu_properties | 2.4.0 | Unicode-3.0 |  |
 | icu_properties_data | 2.4.0 | Unicode-3.0 |  |
 | icu_provider | 2.4.0 | Unicode-3.0 |  |
+| ident_case | 1.0.1 | MIT/Apache-2.0 |  |
 | idna | 1.1.0 | MIT OR Apache-2.0 |  |
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT |  |
 | image | 0.25.10 | MIT OR Apache-2.0 |  |
@@ -378,6 +390,10 @@ Crates marked vendored live in `vendor/`.
 | lyon_path | 1.0.19 | MIT OR Apache-2.0 |  |
 | lyon_tessellation | 1.0.23 | MIT OR Apache-2.0 |  |
 | mac | 0.1.1 | MIT/Apache-2.0 |  |
+| macro_magic | 0.5.1 | MIT |  |
+| macro_magic_core | 0.5.1 | MIT |  |
+| macro_magic_core_macros | 0.5.1 | MIT |  |
+| macro_magic_macros | 0.5.1 | MIT |  |
 | malloc_buf | 0.0.6 | MIT |  |
 | maybe-rayon | 0.1.1 | MIT |  |
 | md-5 | 0.10.6 | MIT OR Apache-2.0 |  |
@@ -395,6 +411,10 @@ Crates marked vendored live in `vendor/`.
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |  |
 | mint | 0.5.9 | MIT |  |
 | mio | 1.2.6 | MIT |  |
+| mongocrypt | 0.4.0 | Apache-2.0 |  |
+| mongocrypt-sys | 0.1.6+1.18.2 | Apache-2.0 |  |
+| mongodb | 3.11.0 | Apache-2.0 |  |
+| mongodb-internal-macros | 3.11.0 | Apache-2.0 |  |
 | moxcms | 0.8.2 | BSD-3-Clause OR Apache-2.0 |  |
 | multiversion | 0.8.1 | MIT OR Apache-2.0 |  |
 | multiversion-macros | 0.8.1 | MIT OR Apache-2.0 |  |
@@ -462,6 +482,7 @@ Crates marked vendored live in `vendor/`.
 | pathfinder_geometry | 0.5.1 | MIT/Apache-2.0 |  |
 | pathfinder_simd | 0.5.7 | MIT OR Apache-2.0 |  |
 | pbkdf2 | 0.12.2 | MIT OR Apache-2.0 |  |
+| pbkdf2 | 0.13.0 | MIT OR Apache-2.0 |  |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |  |
 | phf | 0.13.1 | MIT |  |
 | phf_shared | 0.13.1 | MIT |  |
@@ -502,6 +523,7 @@ Crates marked vendored live in `vendor/`.
 | quote | 1.0.47 | MIT OR Apache-2.0 |  |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |  |
 | r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |  |
+| radium | 0.7.0 | MIT |  |
 | rand | 0.10.5 | MIT OR Apache-2.0 |  |
 | rand | 0.8.8 | MIT OR Apache-2.0 |  |
 | rand | 0.9.5 | MIT OR Apache-2.0 |  |
@@ -543,6 +565,7 @@ Crates marked vendored live in `vendor/`.
 | rustc-hash | 1.1.0 | Apache-2.0/MIT |  |
 | rustc-hash | 2.1.5 | Apache-2.0 OR MIT |  |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 |  |
+| rustc_version_runtime | 0.3.0 | MIT |  |
 | rusticata-macros | 4.1.0 | MIT/Apache-2.0 |  |
 | rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |
@@ -569,6 +592,7 @@ Crates marked vendored live in `vendor/`.
 | self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only |  |
 | semver | 1.0.28 | MIT OR Apache-2.0 |  |
 | serde | 1.0.230 | MIT OR Apache-2.0 |  |
+| serde_bytes | 0.11.19 | MIT OR Apache-2.0 |  |
 | serde_core | 1.0.230 | MIT OR Apache-2.0 |  |
 | serde_derive | 1.0.230 | MIT OR Apache-2.0 |  |
 | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 |  |
@@ -579,6 +603,8 @@ Crates marked vendored live in `vendor/`.
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |  |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 |  |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 |  |
+| serde_with | 3.25.0 | MIT OR Apache-2.0 |  |
+| serde_with_macros | 3.25.0 | MIT OR Apache-2.0 |  |
 | sha1 | 0.11.0 | MIT OR Apache-2.0 |  |
 | sha1_smol | 1.0.1 | BSD-3-Clause |  |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |  |
@@ -609,6 +635,7 @@ Crates marked vendored live in `vendor/`.
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 |  |
 | strict-num | 0.1.1 | MIT |  |
 | stringprep | 0.1.5 | MIT/Apache-2.0 |  |
+| strsim | 0.11.1 | MIT |  |
 | strum | 0.26.3 | MIT |  |
 | strum | 0.27.2 | MIT |  |
 | strum | 0.28.0 | MIT |  |
@@ -639,7 +666,9 @@ Crates marked vendored live in `vendor/`.
 | system-configuration-sys | 0.6.0 | MIT OR Apache-2.0 |  |
 | taffy | 0.9.2 | MIT |  |
 | take-until | 0.2.0 | MIT |  |
+| take_mut | 0.2.2 | MIT |  |
 | tao-core-video-sys | 0.2.0 | MIT |  |
+| tap | 1.0.1 | MIT |  |
 | tar | 0.4.47 | MIT OR Apache-2.0 |  |
 | target-features | 0.1.6 | MIT OR Apache-2.0 |  |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |  |
@@ -683,6 +712,8 @@ Crates marked vendored live in `vendor/`.
 | ttf-parser | 0.20.0 | MIT OR Apache-2.0 |  |
 | ttf-parser | 0.21.1 | MIT OR Apache-2.0 |  |
 | ttf-parser | 0.25.1 | MIT OR Apache-2.0 |  |
+| typed-builder | 0.22.0 | MIT OR Apache-2.0 |  |
+| typed-builder-macro | 0.22.0 | MIT OR Apache-2.0 |  |
 | typeid | 1.0.3 | MIT OR Apache-2.0 |  |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |  |
 | uds_windows | 1.2.1 | MIT |  |
@@ -741,6 +772,7 @@ Crates marked vendored live in `vendor/`.
 | wayland-sys | 0.31.11 | MIT |  |
 | web-sys | 0.3.107 | MIT OR Apache-2.0 |  |
 | web-time | 1.1.0 | MIT OR Apache-2.0 |  |
+| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |  |
 | weezl | 0.1.12 | MIT OR Apache-2.0 |  |
 | which | 6.0.3 | MIT |  |
 | whoami | 2.1.3 | Apache-2.0 OR BSL-1.0 OR MIT |  |
@@ -816,6 +848,7 @@ Crates marked vendored live in `vendor/`.
 | wio | 0.2.2 | MIT/Apache-2.0 |  |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |  |
 | writeable | 0.6.4 | Unicode-3.0 |  |
+| wyz | 0.5.1 | MIT |  |
 | x11 | 2.21.0 | MIT |  |
 | x11-clipboard | 0.9.3 | MIT |  |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 |  |

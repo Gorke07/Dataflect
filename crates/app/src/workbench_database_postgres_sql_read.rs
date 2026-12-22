@@ -178,6 +178,8 @@ impl DatabasePage {
                             sql_server_query_scope()
                         } else if session.endpoint.engine == Engine::Redis && rejected {
                             redis_query_scope()
+                        } else if session.endpoint.engine == Engine::MongoDb && rejected {
+                            mongodb_query_scope()
                         } else if rejected {
                             t("The server rejected the statement. Check the SQL and connection permissions.")
                         } else {

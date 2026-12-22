@@ -6,11 +6,12 @@ that is not ours and ships in the repository or in a release build.
 ## Rust dependencies
 
 Every third-party crate in `Cargo.lock`, with its version and SPDX licence expression, is in `THIRD_PARTY_CRATES.md`
-(855 crates; the three vendored ones are marked). Regenerate it with `scripts/crate-licenses.py` after a dependency change.
+(888 crates; the three vendored ones are marked). Regenerate it with `scripts/crate-licenses.py` after a dependency change.
 It is generated from the `license` field of each crate's `Cargo.toml`
 and covers all target platforms. `deny.toml` only allows these licences: MIT, MIT-0, Apache-2.0
 (also with the LLVM exception), BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, Unlicense, CC0-1.0, 0BSD, BSL-1.0
-and MPL-2.0. `cargo deny check` runs in CI and before each release.
+and MPL-2.0, and CDLA-Permissive-2.0 for `webpki-roots` alone (below). `cargo deny check` runs in CI and before each
+release.
 
 The table lists the licence expression each crate declares; it does not reproduce each crate's own licence file. The
 crates' licence files, with their copyright lines, are in the packages on crates.io (and in `vendor/` for the three
@@ -28,6 +29,22 @@ each crate package (confirmed for `nucleo-matcher` and `spellbook`; the `license
 - [spellbook](https://github.com/helix-editor/spellbook), the spell-check engine.
 - [dwrote](https://github.com/servo/dwrote-rs), [option-ext](https://github.com/soc/option-ext) and
   [cbindgen](https://github.com/mozilla/cbindgen).
+
+### MongoDB driver
+
+The database driver (`crates/driver`) reads MongoDB through the official
+[`mongodb`](https://github.com/mongodb/mongo-rust-driver) 3.11.0 and [`bson`](https://github.com/mongodb/bson-rust) 3.1.0
+crates (Apache-2.0), used unmodified. Their TLS backend brings two crates with notices of their own:
+
+- [`aws-lc-rs`](https://github.com/aws/aws-lc-rs) 1.20.0 and `aws-lc-sys` 0.48.0, rustls's cryptography provider for the
+  MongoDB connection. `aws-lc-sys` compiles the AWS-LC C library (derived from BoringSSL and OpenSSL) into the driver
+  binary; its declared licence is `ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND
+  (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)`, and the full texts with their copyright lines are the
+  `LICENSE` file and the `aws-lc/LICENSE` file in the crate package.
+- [`webpki-roots`](https://github.com/rustls/webpki-roots) 1.0.12, the Mozilla root certificate list, under
+  CDLA-Permissive-2.0 (Community Data License Agreement – Permissive, version 2.0). It is compiled in because the
+  crate's rustls backend requires it, but Dataflect never uses it: a MongoDB connection is verified against the
+  profile's CA only.
 
 ## Icons
 

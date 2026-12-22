@@ -182,8 +182,8 @@ impl Editor {
 
     fn read_input(&self, engine: Engine, cx: &App) -> Result<Option<ReadInput>, ()> {
         let field = self.field.read(cx);
-        if engine == Engine::Redis {
-            return Ok(redis_input(field));
+        if engine.has_console() {
+            return Ok(console_input(field));
         }
         let Some(scope) = sql_scope::resolve(field, dialect(engine).ok_or(())?)? else { return Ok(None) };
         let (range, at_cursor) = match scope {
@@ -278,9 +278,10 @@ impl Editor {
     }
 }
 
-/// A Redis console line: the selection, or the whole editor, without the blanks around it. Redis reads commands, not
-/// SQL, so no SQL statement is looked for; the companion splits the line and refuses anything but one command.
-fn redis_input(field: &TextField) -> Option<ReadInput> {
+/// A console command (Redis's line, MongoDB's command): the selection, or the whole editor, without the blanks around
+/// it. Neither reads SQL, so no SQL statement is looked for; the companion reads the text and refuses anything but one
+/// command.
+fn console_input(field: &TextField) -> Option<ReadInput> {
     let draft = field.text();
     let outer = field.partial_code_selection().unwrap_or(0..draft.len());
     let text = draft.get(outer.clone())?;
@@ -289,15 +290,21 @@ fn redis_input(field: &TextField) -> Option<ReadInput> {
     (start < end).then(|| ReadInput { draft: draft.to_owned(), range: start..end, at_cursor: false })
 }
 
-/// What runs the editor's input: Redis runs a command line, the other engines a statement.
+/// What runs the editor's input: Redis and MongoDB run a console command, the other engines a statement.
 fn run_label(engine: Engine, field: &TextField) -> &'static str {
-    if engine != Engine::Redis {
+    if !engine.has_console() {
         sql_scope::run_label(Some(field))
     } else if field.partial_code_selection().is_some() {
         t("Run selection")
     } else {
         t("Run command")
     }
+}
+
+fn mongodb_query_scope() -> &'static str {
+    t(
+        "Run one read, such as db.users.find({\"age\": {\"$gte\": 30}}) or db.users.aggregate([...]), or a JSON command document. Arguments are Extended JSON. It runs in the connection's database unless db.getSiblingDB(\"name\") names another.",
+    )
 }
 
 fn redis_query_scope() -> &'static str {
@@ -321,8 +328,9 @@ fn dialect(engine: Engine) -> Option<database::SqlDialect> {
         // double-quoted names, doubled quotes and no backslash escapes in quoted text, `--` and `/* */` comments and
         // dollar quoting. The companion checks the statement again.
         Engine::DuckDb => Some(database::SqlDialect::Postgres),
-        // Redis reads console commands, not SQL: its editor never lexes SQL (`read_redis_input`).
-        Engine::Redis => None,
+        // Redis and MongoDB read console commands, not SQL: their editors never lex SQL (`read_redis_input`,
+        // `read_console_input`).
+        Engine::Redis | Engine::MongoDb => None,
     }
 }
 
@@ -386,8 +394,8 @@ impl DatabasePage {
             let result = results.active();
             if result.statement == draft.trim() {
                 result.mode.title()
-            } else if session.endpoint.engine == Engine::Redis {
-                // A console line has no statement scope: it is the selection, or the line it came from changed.
+            } else if session.endpoint.engine.has_console() {
+                // A console command has no statement scope: it is the selection, or the text it came from changed.
                 let selection = field.partial_code_selection().and_then(|range| draft.get(range)).map(str::trim);
                 if selection == Some(result.statement.as_str()) { t("Selection results") } else { t("Results from previous command") }
             } else {
@@ -504,6 +512,7 @@ impl DatabasePage {
                 // DuckDB runs any read-only statement; the scope note describes SQL Server's single-SELECT reads.
                 let hint = match session.endpoint.engine {
                     Engine::Redis => redis_query_scope(),
+                    Engine::MongoDb => mongodb_query_scope(),
                     Engine::DuckDb => t("Run SQL to see results."),
                     _ if full_sql => t("Run SQL to see results."),
                     _ => sql_server_query_scope(),

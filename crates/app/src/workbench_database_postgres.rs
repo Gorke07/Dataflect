@@ -179,6 +179,14 @@ enum Engine {
     /// relationships, grid filters or sorts. Every other path is refused for it, in the companion and here
     /// (`validate_wire`).
     Redis,
+    /// MongoDB, through the companion's official driver with verified TLS. It is not relational: databases stand in
+    /// for schemas and collections and views for objects, and a page of documents is a grid whose columns are the
+    /// page's top-level fields (`docs/design/2026-12-22-mongodb.md`). It has a read-only workspace: listing and
+    /// searching collections, documents page by page with a JSON filter and sorts, their structure, a console of
+    /// allowlisted reads with plans, and exports. It has no SQL, relationships or column filters. Every other path is
+    /// refused for it, in the companion and here (`validate_wire`).
+    #[serde(rename = "mongodb")]
+    MongoDb,
 }
 
 impl Engine {
@@ -194,6 +202,8 @@ impl Engine {
             Self::DuckDb => None,
             // Redis persists through its own RDB and AOF files, and the companion only reads it.
             Self::Redis => None,
+            // MongoDB has its own mongodump and mongorestore, which the companion does not run; it only reads.
+            Self::MongoDb => None,
         }
     }
 
@@ -208,9 +218,10 @@ impl Engine {
     }
 
     /// Whether the engine has foreign keys for the companion to read: the relationships diagram and following a
-    /// foreign key are offered only then. ClickHouse and Redis have none, and the companion does not read DuckDB's.
+    /// foreign key are offered only then. ClickHouse, Redis and MongoDB have none, and the companion does not read
+    /// DuckDB's.
     fn has_relationships(self) -> bool {
-        !matches!(self, Self::ClickHouse | Self::DuckDb | Self::Redis)
+        !matches!(self, Self::ClickHouse | Self::DuckDb | Self::Redis | Self::MongoDb)
     }
 
     /// Whether the engine holds keys rather than relations: Redis. Its objects are keys with a type, its queries are
@@ -218,6 +229,19 @@ impl Engine {
     /// interface hides everything that assumes SQL or columns for it.
     fn is_key_value(self) -> bool {
         self == Self::Redis
+    }
+
+    /// Whether the engine holds documents rather than rows: MongoDB. Its queries are console commands rather than SQL,
+    /// its grids' columns are the top-level fields of a page, its search box holds a JSON filter document, and it has
+    /// no column filters. Unlike Redis it can sort and explain.
+    fn is_document(self) -> bool {
+        self == Self::MongoDb
+    }
+
+    /// Whether the engine's editor is a console of its own rather than SQL: Redis and MongoDB. The notebook, the SQL
+    /// catalog, "Open as SQL", SQL inserts and other SQL-shaped paths are hidden for them.
+    fn has_console(self) -> bool {
+        self.is_key_value() || self.is_document()
     }
 
     /// Whether the engine reads a local file rather than a server: DuckDB. Such a connection is never saved, and has
@@ -235,6 +259,7 @@ impl Engine {
             Self::ClickHouse => "ClickHouse",
             Self::DuckDb => "DuckDB",
             Self::Redis => "Redis",
+            Self::MongoDb => "MongoDB",
         }
     }
 
@@ -251,6 +276,8 @@ impl Engine {
             // Redis's one port, which the companion reads with TLS (`tls-port`, often moved to 6380 beside a plain
             // 6379; the user changes it then).
             Self::Redis => 6379,
+            // mongod's one port; the companion always speaks TLS on it.
+            Self::MongoDb => 27017,
         }
     }
 }
@@ -451,9 +478,10 @@ impl PostgresPreview {
         self.session.as_ref().map(workspace::Session::connection_id)
     }
 
-    /// The notebook runs SQL cells; a key-value connection reads through its own console and has no SQL to run.
+    /// The notebook runs SQL cells; Redis and MongoDB connections read through their own consoles and have no SQL to
+    /// run.
     pub(super) fn notebook_unavailable(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.endpoint.engine.is_key_value())
+        self.session.as_ref().is_some_and(|session| session.endpoint.engine.has_console())
     }
 
     pub(super) fn notebook_query(
@@ -510,7 +538,7 @@ impl PostgresPreview {
             .or_else(|| session.catalog.relations.first().map(|relation| relation.schema.clone()))
             .unwrap_or_else(|| match endpoint.engine {
                 // Unreachable for ClickHouse, DuckDB and Redis: `supports_schema_snapshot` refuses them above.
-                Engine::Mysql | Engine::ClickHouse | Engine::Redis => endpoint.database.clone(),
+                Engine::Mysql | Engine::ClickHouse | Engine::Redis | Engine::MongoDb => endpoint.database.clone(),
                 Engine::SqlServer => "dbo".into(),
                 Engine::Postgres | Engine::Cockroach => "public".into(),
                 Engine::DuckDb => endpoint::DUCKDB_DEFAULT_SCHEMA.into(),
@@ -554,7 +582,7 @@ impl PostgresPreview {
             Engine::Mysql => database::SqlDialect::Mysql,
             Engine::SqlServer => database::SqlDialect::SqlServer,
             // Designs become DDL a workspace applies; CockroachDB, ClickHouse, DuckDB and Redis have no write path here.
-            Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => return None,
+            Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => return None,
         };
         let schema = session
             .data
@@ -792,7 +820,7 @@ impl PostgresPreview {
         } else if self
             .session
             .as_ref()
-            .is_some_and(|session| matches!(session.endpoint.engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis))
+            .is_some_and(|session| matches!(session.endpoint.engine, Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb))
         {
             // CockroachDB, ClickHouse, DuckDB and Redis connections only read: no policy or environment can enable writes.
             t("Read-only")
@@ -1016,7 +1044,8 @@ impl DatabasePage {
     }
 
     fn prompt_database_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let engines = [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach, Engine::ClickHouse, Engine::DuckDb, Engine::Redis];
+        let engines =
+            [Engine::Postgres, Engine::Mysql, Engine::SqlServer, Engine::Cockroach, Engine::ClickHouse, Engine::DuckDb, Engine::Redis, Engine::MongoDb];
         let mut items: Vec<_> = engines.iter().map(|engine| pick_item(engine.label(), None)).collect();
         let recovery = (!self.postgres.connected()).then_some(items.len());
         if recovery.is_some() {
@@ -1438,9 +1467,9 @@ impl DatabasePage {
             .collect::<Vec<_>>();
         let relation_matcher = Arc::new(completion_matcher(&session.endpoint, &tables, false));
         session.set_completion(relation_matcher, cx);
-        // Redis's console completes its allowlisted command names, which the app already holds: there is no SQL
-        // catalog to ask the companion for, and it refuses `sql-catalog` for Redis.
-        if session.endpoint.engine == Engine::Redis {
+        // Redis's and MongoDB's consoles complete names the app already holds: there is no SQL catalog to ask the
+        // companion for, and it refuses `sql-catalog` for both.
+        if session.endpoint.engine.has_console() {
             self.postgres.completion_note = None;
             self.postgres.completion_load = None;
             return;
@@ -1527,6 +1556,8 @@ fn completion_matcher(endpoint: &Endpoint, tables: &[PostgresCompletionRelation]
         // Redis has no SQL or relations to complete: its console offers the allowlisted command names
         // (`load_postgres_completion` never asks the companion for a catalog for it).
         Engine::Redis => PostgresCompletion::for_redis(&driver::redis::COMMANDS),
+        // MongoDB's console completes its methods, command names, stages and operators, which the app holds.
+        Engine::MongoDb => PostgresCompletion::for_mongodb(driver::mongodb::completion_names()),
     }
 }
 

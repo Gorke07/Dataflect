@@ -25,6 +25,8 @@ const COCKROACH_CATALOG_VERSION: u8 = 7;
 const CLICKHOUSE_CATALOG_VERSION: u8 = 8;
 /// The first catalog that may hold a Redis profile, for the same reason.
 const REDIS_CATALOG_VERSION: u8 = 9;
+/// The first catalog that may hold a MongoDB profile, for the same reason.
+const MONGODB_CATALOG_VERSION: u8 = 10;
 const MAX_PROFILES: usize = 32;
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 const CATALOG_NAME: &str = "profiles.json";
@@ -34,6 +36,7 @@ const SQL_SERVER_CLEANUP_VERSION: u8 = 2;
 const COCKROACH_CLEANUP_VERSION: u8 = 3;
 const CLICKHOUSE_CLEANUP_VERSION: u8 = 4;
 const REDIS_CLEANUP_VERSION: u8 = 5;
+const MONGODB_CLEANUP_VERSION: u8 = 6;
 const MAX_CLEANUP_INTENTS: usize = 64;
 const MAX_CLEANUP_BYTES: u64 = 96 * 1024;
 
@@ -348,6 +351,7 @@ impl Store {
             // Unreachable: a DuckDB connection is never saved (`Profile::validate`) and has no password to keep.
             Engine::DuckDb => "duckdb",
             Engine::Redis => "redis",
+            Engine::MongoDb => "mongodb",
         };
         crate::fsutil::profile_key(&format!("dataflect-native-{backend}:{id}"), Some(&self.directory))
     }
@@ -366,7 +370,7 @@ impl Store {
             return Err(invalid_catalog().into());
         }
         let mut catalog: Catalog = serde_json::from_slice(&data).map_err(|_| invalid_catalog())?;
-        if !matches!(catalog.version, 1..=REDIS_CATALOG_VERSION) || catalog.profiles.len() > MAX_PROFILES {
+        if !matches!(catalog.version, 1..=MONGODB_CATALOG_VERSION) || catalog.profiles.len() > MAX_PROFILES {
             return Err(invalid_catalog().into());
         }
         let mut names = HashSet::new();
@@ -379,6 +383,7 @@ impl Store {
                 || (catalog.version < COCKROACH_CATALOG_VERSION && profile.endpoint.engine == Engine::Cockroach)
                 || (catalog.version < CLICKHOUSE_CATALOG_VERSION && profile.endpoint.engine == Engine::ClickHouse)
                 || (catalog.version < REDIS_CATALOG_VERSION && profile.endpoint.engine == Engine::Redis)
+                || (catalog.version < MONGODB_CATALOG_VERSION && profile.endpoint.engine == Engine::MongoDb)
                 || (catalog.version < TLS_ROLLOVER_CATALOG_VERSION && profile.recovery_binding.is_some())
                 || (catalog.version < MYSQL_TIME_ZONE_CATALOG_VERSION && profile.endpoint.mysql_session_time_zone().is_some())
                 || !ids.insert(profile.id.as_str())
@@ -655,7 +660,9 @@ impl CatalogTransaction {
     }
 
     fn write_profiles(&self, profiles: Vec<Profile>) -> gpui::Result<()> {
-        let version = if profiles.iter().any(|profile| profile.endpoint.engine == Engine::Redis) {
+        let version = if profiles.iter().any(|profile| profile.endpoint.engine == Engine::MongoDb) {
+            MONGODB_CATALOG_VERSION
+        } else if profiles.iter().any(|profile| profile.endpoint.engine == Engine::Redis) {
             REDIS_CATALOG_VERSION
         } else if profiles.iter().any(|profile| profile.endpoint.engine == Engine::ClickHouse) {
             CLICKHOUSE_CATALOG_VERSION
@@ -734,7 +741,9 @@ impl CatalogTransaction {
 }
 
 fn cleanup_version(intents: &[CleanupIntent]) -> u8 {
-    if intents.iter().any(|intent| intent.engine == Engine::Redis) {
+    if intents.iter().any(|intent| intent.engine == Engine::MongoDb) {
+        MONGODB_CLEANUP_VERSION
+    } else if intents.iter().any(|intent| intent.engine == Engine::Redis) {
         REDIS_CLEANUP_VERSION
     } else if intents.iter().any(|intent| intent.engine == Engine::ClickHouse) {
         CLICKHOUSE_CLEANUP_VERSION
@@ -1221,6 +1230,42 @@ mod tests {
         // SSH routes and client certificates are not offered for Redis.
         let direct = Endpoint::parse_for(Engine::Redis, "default@cache.example 0").unwrap();
         assert!(direct.with_ssh_bastion(Some("edge")).is_none());
+    }
+
+    /// A MongoDB profile raises the catalog and cleanup journal past Redis's, keeps its own credential key, never
+    /// authorizes a write, and a catalog that claims an older version with one is refused.
+    #[test]
+    fn mongodb_profiles_raise_the_catalog_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let path = directory.path().join(CATALOG_NAME);
+        let endpoint = Endpoint::parse_for(Engine::MongoDb, "reader@db.example admin").unwrap();
+        assert_eq!(endpoint.port, 27017);
+        let mongodb = Profile::new("MongoDB fixture", endpoint, None, Environment::Production).unwrap();
+        let transaction = store.transaction().unwrap();
+        let intent = transaction.stage_save(&mongodb).unwrap();
+        let key = transaction.credential_key(&intent);
+        assert!(key.starts_with("dataflect-native-mongodb@"), "{key}");
+        let journal = serde_json::from_slice::<serde_json::Value>(&fs::read(directory.path().join(CLEANUP_NAME)).unwrap()).unwrap();
+        assert_eq!(journal["version"], MONGODB_CLEANUP_VERSION);
+        transaction.save(&mongodb).unwrap();
+        transaction.finish_cleanup(&intent).unwrap();
+        drop(transaction);
+        let document = serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(document["version"], MONGODB_CATALOG_VERSION);
+        assert_eq!(document["profiles"][0]["endpoint"]["engine"], "mongodb");
+        assert_eq!(store.load().unwrap(), [mongodb.clone()]);
+        assert!(store.with_current_profile(&mongodb, || panic!("MongoDB cannot authorize writes")).is_err());
+        let mut previous_version = document.clone();
+        previous_version["version"] = REDIS_CATALOG_VERSION.into();
+        fs::write(&path, serde_json::to_vec(&previous_version).unwrap()).unwrap();
+        assert!(store.load().is_err());
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        assert_eq!(store.load().unwrap(), [mongodb]);
+        // SSH routes are not offered for MongoDB, and its database is a MongoDB database name.
+        let direct = Endpoint::parse_for(Engine::MongoDb, "reader@db.example admin").unwrap();
+        assert!(direct.with_ssh_bastion(Some("edge")).is_none());
+        assert!(Endpoint::parse_for(Engine::MongoDb, "reader@db.example a.b").is_none());
     }
 
     /// A profile keeps its jump hosts through the catalog, a profile without them saves no key for them, and a chain

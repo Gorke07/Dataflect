@@ -189,6 +189,16 @@ mod tests {
         assert!(!Engine::Redis.has_relationships());
     }
 
+    /// MongoDB documents declare no references between collections: the app never asks, before the companion starts.
+    #[test]
+    fn mongodb_has_no_relationships_to_ask_for() {
+        let endpoint = Endpoint::parse_for(Engine::MongoDb, "reader@db.example admin").unwrap();
+        let relation = RemoteRelation { schema: "shop".into(), name: "orders".into(), kind: "collection".into() };
+        let refused = relationships(endpoint, "secret".into(), None, &relation, &QueryCancellation::default());
+        assert_eq!(refused.err(), Some(ProbeError::Rejected));
+        assert!(!Engine::MongoDb.has_relationships());
+    }
+
     #[test]
     fn er_receipt_preserves_exact_composite_edges_and_reports_limits() {
         let focal = RemoteRelation { schema: "S".into(), name: "focal".into(), kind: "table".into() };

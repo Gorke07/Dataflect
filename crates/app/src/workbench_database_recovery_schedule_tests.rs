@@ -485,7 +485,9 @@ fn recovery_scheduler_publishes_a_saved_server_backup_without_opening_database_m
     let (suffix, expected_magic) = match engine {
         Engine::Postgres => ("dump", b"PGDMP".as_slice()),
         Engine::Mysql => ("cydb", b"CYMYSQL1".as_slice()),
-        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis => panic!("{engine:?} is outside the recovery fixture"),
+        Engine::SqlServer | Engine::Cockroach | Engine::ClickHouse | Engine::DuckDb | Engine::Redis | Engine::MongoDb => {
+            panic!("{engine:?} is outside the recovery fixture")
+        }
     };
     let artifact = path.join(format!("dataflect-backup-{}-{}.{suffix}", job.id, run.id));
     let mut archive = std::fs::File::open(&artifact).expect("success implies published archive");

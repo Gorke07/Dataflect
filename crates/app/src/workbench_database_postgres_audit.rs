@@ -516,6 +516,7 @@ fn fingerprint(endpoint: &Endpoint) -> String {
         Engine::ClickHouse => "clickhouse",
         Engine::DuckDb => "duckdb",
         Engine::Redis => "redis",
+        Engine::MongoDb => "mongodb",
     };
     let mut digest = Context::new(&SHA256);
     digest.update(b"codeyard-database-audit-endpoint-v1");

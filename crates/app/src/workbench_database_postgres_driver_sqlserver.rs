@@ -68,6 +68,11 @@ impl Request<'_> {
         if self.source.engine == "redis" {
             return self.validate_redis_wire();
         }
+        // MongoDB has its own fixed surface: reads of collections and allowlisted console commands only
+        // (`driver_mongodb.rs`).
+        if self.source.engine == "mongodb" {
+            return self.validate_mongodb_wire();
+        }
         if self.source.engine != "sqlserver" {
             return Ok(());
         }

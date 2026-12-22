@@ -43,6 +43,14 @@ pub enum Issue {
     /// A Redis console command that is not on the driver's read-only allowlist, or that the server itself does not
     /// flag read-only.
     RedisCommandRefused,
+    /// The endpoint of a MongoDB profile answered the protocol but is not MongoDB's own server: FerretDB or another
+    /// server that imitates it, or one whose build does not name a MongoDB release.
+    NotMongoDb,
+    /// A MongoDB server the driver was not built for: a release other than 7.0 or 8.x, or a router (mongos) or arbiter
+    /// rather than a data-bearing server.
+    UnsupportedMongoDbServer,
+    /// A MongoDB console command, stage or operator outside the driver's read-only allowlist.
+    MongoDbCommandRefused,
     /// An SSH bastion failure, which the Go driver replies with as `ssh_issue` and its text instead of a read issue.
     Ssh(crate::ssh::SshIssue),
 }
@@ -70,6 +78,9 @@ impl Issue {
             Self::NotRedis => "not_redis",
             Self::UnsupportedRedisServer => "unsupported_redis_server",
             Self::RedisCommandRefused => "redis_command_refused",
+            Self::NotMongoDb => "not_mongodb",
+            Self::UnsupportedMongoDbServer => "unsupported_mongodb_server",
+            Self::MongoDbCommandRefused => "mongodb_command_refused",
             Self::Ssh(crate::ssh::SshIssue::TlsRequired) => "tls_failed",
             Self::Ssh(_) => "connection_failed",
         }
